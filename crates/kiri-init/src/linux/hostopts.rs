@@ -1,6 +1,7 @@
 //! HostConfig settings applied when a container starts, from the `opts`
 //! lines of `Run` and `Exec`: resource limits (`--ulimit`), sysctls,
-//! devices and device rules, and supplementary groups (`--group-add`). The
+//! devices and device rules, supplementary groups (`--group-add`), and the
+//! AppArmor profile on a Linux host that has AppArmor. The
 //! daemon has checked them already; this side refuses anything malformed
 //! rather than trusting it.
 
@@ -62,6 +63,19 @@ pub struct HostOpts {
     pub rules: Vec<Rule>,
     /// `--group-add`: names (looked up in the container's /etc/group) or ids.
     pub groups: Vec<String>,
+    /// `MaskedPaths` and `ReadonlyPaths` when the API set them; `None` keeps
+    /// the default (Docker's lists, or nothing for a privileged container).
+    pub masked: Option<Vec<CString>>,
+    pub readonly: Option<Vec<CString>>,
+    /// `--cgroupns host`: share the agent's cgroup namespace instead of
+    /// unsharing one rooted at the container's cgroup.
+    pub cgroupns_host: bool,
+    /// Timer slack (`timerslack_ns`, in nanoseconds) applied to the container's
+    /// init process so high-frequency background pollers coalesce cleanly (#989).
+    pub timer_slack_ns: Option<u64>,
+    /// The AppArmor profile the process runs under (see `apparmor`); none
+    /// leaves it as the agent is.
+    pub apparmor: Option<String>,
 }
 
 fn bad(line: &str) -> io::Error {
@@ -110,10 +124,38 @@ pub fn parse(list: StrList<'_>) -> io::Result<HostOpts> {
             }
             ["devrule", kind, major, minor, perms] => o.rules.push(devices::parse_rule(kind, major, minor, perms).ok_or_else(|| bad(line))?),
             ["group", g] if !g.is_empty() => o.groups.push((*g).to_owned()),
+            [kind @ ("masked" | "readonly"), paths @ ..] => {
+                let paths = paths
+                    .iter()
+                    .map(|p| {
+                        if p.starts_with('/') && !p.split('/').any(|c| c == "..") {
+                            CString::new(*p).map_err(|_| bad(line))
+                        } else {
+                            Err(bad(line))
+                        }
+                    })
+                    .collect::<io::Result<Vec<_>>>()?;
+                *(if *kind == "masked" { &mut o.masked } else { &mut o.readonly }) = Some(paths);
+            }
+            ["cgroupns", "host"] => o.cgroupns_host = true,
+            ["timerslack", ns] => {
+                let ns: u64 = ns.parse().map_err(|_| bad(line))?;
+                if ns == 0 || ns > 1_000_000_000 {
+                    return Err(bad(line));
+                }
+                o.timer_slack_ns = Some(ns);
+            }
+            ["apparmor", p] if valid_profile(p) => o.apparmor = Some((*p).to_owned()),
             _ => return Err(bad(line)),
         }
     }
     Ok(o)
+}
+
+/// A profile name the kernel can be asked for: printable, no spaces (the
+/// request is `exec <name>`), not empty.
+fn valid_profile(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 255 && name.bytes().all(|b| b.is_ascii_graphic())
 }
 
 /// Docker's error for a device it cannot add.
@@ -200,44 +242,101 @@ pub fn add_net_defaults(sysctls: &mut Vec<Sysctl>) {
     sysctls.splice(0..0, mine);
 }
 
+thread_local! {
+    static OWN_NS: std::cell::RefCell<[Option<(fs::File, (u64, u64))>; 3]> = const { std::cell::RefCell::new([None, None, None]) };
+}
+
+fn own_ns_entry(ns: Ns) -> io::Result<(std::os::fd::RawFd, (u64, u64))> {
+    let (slot, name) = match ns {
+        Ns::Net => (0, "net"),
+        Ns::Ipc => (1, "ipc"),
+        Ns::Uts => (2, "uts"),
+    };
+    OWN_NS.with(|arr| {
+        let mut arr = arr.borrow_mut();
+        if let Some((f, id)) = &arr[slot] {
+            return Ok((f.as_raw_fd(), *id));
+        }
+        let f = fs::File::open(format!("/proc/self/ns/{name}"))?;
+        let m = f.metadata()?;
+        let id = (m.dev(), m.ino());
+        let raw = f.as_raw_fd();
+        arr[slot] = Some((f, id));
+        Ok((raw, id))
+    })
+}
+
 /// Writes the sysctls from the agent, inside the container's namespaces:
 /// /proc/sys shows the calling task's network, IPC and UTS namespace, so
 /// the agent joins the one each key belongs to, writes, and comes back.
 /// Runs after the network is set up, so per-interface keys (eth0) exist.
-pub fn apply_sysctls(pid: libc::pid_t, sysctls: &[Sysctl]) -> io::Result<()> {
-    for s in sysctls {
-        let (name, kind) = match s.ns {
+pub fn apply_sysctls(pid: libc::pid_t, netns: Option<&fs::File>, sysctls: &[Sysctl]) -> io::Result<()> {
+    let mut i = 0;
+    while i < sysctls.len() {
+        let ns = sysctls[i].ns;
+        let mut end = i + 1;
+        while end < sysctls.len() && sysctls[end].ns == ns {
+            end += 1;
+        }
+        let (name, kind) = match ns {
             Ns::Net => ("net", libc::CLONE_NEWNET),
             Ns::Ipc => ("ipc", libc::CLONE_NEWIPC),
             Ns::Uts => ("uts", libc::CLONE_NEWUTS),
         };
-        let own = fs::File::open(format!("/proc/self/ns/{name}"))?;
-        let theirs = fs::File::open(format!("/proc/{pid}/ns/{name}"))?;
+        let (own_fd, own_id) = own_ns_entry(ns)?;
+        let opened;
+        let theirs = match (ns, netns) {
+            (Ns::Net, Some(f)) => f,
+            _ => {
+                opened = fs::File::open(format!("/proc/{pid}/ns/{name}"))?;
+                &opened
+            }
+        };
+        let tm = theirs.metadata()?;
         // The container shares the agent's own namespace (host network,
         // directly or through `--network container:`): the key would change
         // the whole VM or Linux host. The daemon refuses this first.
-        if same_namespace(&own, &theirs)? {
+        if (tm.dev(), tm.ino()) == own_id {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                format!("sysctl {:?} not allowed in host {name} namespace", s.path.replace('/', ".")),
+                format!("sysctl {:?} not allowed in host {name} namespace", sysctls[i].path.replace('/', ".")),
             ));
         }
         sys::setns(theirs.as_raw_fd(), kind)?;
-        let written = fs::write(format!("/proc/sys/{}", s.path), &s.value);
+        let mut result = Ok(());
+        for s in &sysctls[i..end] {
+            if let Err(e) = fs::write(format!("/proc/sys/{}", s.path), &s.value) {
+                result = Err(io::Error::new(e.kind(), format!("write sysctl key {}: {}", s.path.replace('/', "."), errno_text(&e))));
+                break;
+            }
+        }
         // Coming back must work, or the agent itself is in the container.
-        if let Err(e) = sys::setns(own.as_raw_fd(), kind) {
+        if let Err(e) = sys::setns(own_fd, kind) {
             eprintln!("kiri-init: cannot leave a container's {name} namespace: {e}");
             std::process::abort();
         }
-        written.map_err(|e| io::Error::new(e.kind(), format!("write sysctl key {}: {}", s.path.replace('/', "."), errno_text(&e))))?;
+        result?;
+        i = end;
     }
     Ok(())
 }
 
-/// Two /proc/*/ns files name the same namespace when their inodes match.
-fn same_namespace(a: &fs::File, b: &fs::File) -> io::Result<bool> {
-    let (a, b) = (a.metadata()?, b.metadata()?);
-    Ok((a.dev(), a.ino()) == (b.dev(), b.ino()))
+/// The limits the engine's agent sets on itself as it starts, before it
+/// starts anything, so that every container and build step inherits them
+/// (a run's own `--ulimit` still replaces them in the child). In the VM the
+/// agent is PID 1 and has the kernel's defaults; in a WSL distro or a
+/// container it has whatever started it.
+///
+/// No process and no core-size limit, soft or hard: dockerd and containerd
+/// run with `LimitNPROC=infinity` and `LimitCORE=infinity`, so a container
+/// or a BuildKit RUN says unlimited to `ulimit -u` and `ulimit -c`. The
+/// kernel gives PID 1 a process limit from the memory (32142 in an 8 GiB
+/// VM) and a soft core size of 0. The process limit counts a user's
+/// processes in the whole VM, never root's; what holds a fork bomb back is
+/// a container's pids limit (`--pids-limit`), unset by default as with
+/// Docker.
+pub fn agent_rlimits() -> Vec<(u32, u64, u64)> {
+    vec![(libc::RLIMIT_NPROC as u32, u64::MAX, u64::MAX), (libc::RLIMIT_CORE as u32, u64::MAX, u64::MAX)]
 }
 
 /// Sets the resource limits in the child, before it drops capabilities
@@ -265,16 +364,25 @@ pub fn errno_text(e: &io::Error) -> String {
     c.next().map(|f| f.to_lowercase().chain(c).collect()).unwrap_or(s)
 }
 
-/// The supplementary groups for a user, read from the container's
-/// /etc/passwd and /etc/group as runc does: every group that lists the
-/// user, unless the run named a group (`user:group`), then `--group-add`.
-pub fn supplementary_groups(user: &str, uid: u32, add: &[String]) -> io::Result<Vec<libc::gid_t>> {
+/// The supplementary groups for a user, as Docker gives them: the user's
+/// own group `gid` first, then, read from the container's /etc/passwd and
+/// /etc/group as runc does, every group that lists the user, unless the run
+/// named a group (`user:group`), then `--group-add`.
+pub fn supplementary_groups(user: &str, uid: u32, gid: u32, add: &[String]) -> io::Result<Vec<libc::gid_t>> {
     let group_file = fs::read_to_string("/etc/group").unwrap_or_default();
+    groups_from(&group_file, user, || user_name(uid), gid, add)
+}
+
+/// [`supplementary_groups`] over `group_file`'s text; `uid_name` gives the
+/// name /etc/passwd has for a numeric user.
+fn groups_from(group_file: &str, user: &str, uid_name: impl FnOnce() -> Option<String>, gid: u32, add: &[String]) -> io::Result<Vec<libc::gid_t>> {
     let groups: Vec<Vec<&str>> = group_file.lines().map(|l| l.split(':').collect()).filter(|f: &Vec<&str>| f.len() >= 3).collect();
-    let mut out = Vec::new();
+    // Docker always lists the primary group, so getgroups() includes it
+    // (moby's getUser starts AdditionalGids with the user's gid).
+    let mut out = vec![gid];
     let (name, group) = user.split_once(':').map_or((user, None), |(u, g)| (u, Some(g)));
     if group.is_none() {
-        let name = if name.is_empty() || name.parse::<u32>().is_ok() { user_name(uid) } else { Some(name.to_owned()) };
+        let name = if name.is_empty() || name.parse::<u32>().is_ok() { uid_name() } else { Some(name.to_owned()) };
         if let Some(name) = name {
             for f in &groups {
                 if f.get(3).is_some_and(|members| members.split(',').any(|m| m.trim() == name)) {
@@ -296,6 +404,7 @@ pub fn supplementary_groups(user: &str, uid: u32, add: &[String]) -> io::Result<
         };
         out.push(gid);
     }
+    out.sort_unstable();
     out.dedup();
     Ok(out)
 }
@@ -312,6 +421,35 @@ fn user_name(uid: u32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steps_and_containers_get_no_process_or_core_size_limit_as_with_docker() {
+        // dockerd and containerd run with LimitNPROC=infinity and
+        // LimitCORE=infinity, and a container or a BuildKit RUN inherits
+        // them: `ulimit -u` and `ulimit -c` say unlimited. The kernel gives
+        // PID 1 a process limit from the memory (32142 in an 8 GiB VM) and a
+        // soft core size of 0.
+        const INF: u64 = u64::MAX;
+        assert_eq!(agent_rlimits(), [(libc::RLIMIT_NPROC as u32, INF, INF), (libc::RLIMIT_CORE as u32, INF, INF)]);
+    }
+
+    #[test]
+    fn the_users_own_group_is_a_supplementary_group_as_with_docker() {
+        let group = "root:x:0:root\nwheel:x:10:root,app\napp:x:1000:\nextra:x:2000:\n";
+        let groups = |user: &str, gid: u32, add: &[&str]| {
+            let add: Vec<String> = add.iter().map(|g| g.to_string()).collect();
+            groups_from(group, user, || Some("app".to_owned()), gid, &add).unwrap()
+        };
+        // --user 1000:1000: the named group, nothing from /etc/group.
+        assert_eq!(groups("1000:1000", 1000, &[]), [1000]);
+        // --user app (and its uid alone): its group, then its memberships.
+        assert_eq!(groups("app", 1000, &[]), [10, 1000]);
+        assert_eq!(groups("1000", 1000, &[]), [10, 1000]);
+        // --group-add beside it; a group given twice is listed once.
+        assert_eq!(groups("1000:1000", 1000, &["2000", "app"]), [1000, 2000]);
+        assert_eq!(groups("65534:1234", 1234, &[]), [1234]);
+        assert!(groups_from(group, "1000:1000", || None, 1000, &["nope".to_owned()]).is_err());
+    }
 
     fn list(lines: &[&str]) -> Vec<u8> {
         let mut buf = Vec::new();
@@ -341,7 +479,46 @@ mod tests {
         assert_eq!(o.devices[0].container, "/dev/fuse");
         assert_eq!(o.rules.len(), 1);
         assert_eq!(o.groups, ["video"]);
-        for bad in ["sysctl\tnet\tkernel/core_pattern\t|x", "sysctl\tipc\tkernel/../x\t1", "sysctl\tuts\tkernel/hostname\tx", "rlimit\t99\t1\t1", "device\tdev\t/x\trwm", "nope"] {
+        assert!(o.masked.is_none() && o.readonly.is_none());
+        assert!(!o.cgroupns_host);
+        let buf = list(&["masked", "readonly\t/proc/sys\t/data", "cgroupns\thost"]);
+        let kiri_proto::Msg::Retain(l) = kiri_proto::decode(&buf).unwrap() else { panic!() };
+        let o = parse(l).unwrap();
+        assert_eq!(o.masked, Some(vec![]));
+        assert_eq!(o.readonly, Some(vec![c"/proc/sys".to_owned(), c"/data".to_owned()]));
+        assert!(o.cgroupns_host);
+        assert_eq!(o.timer_slack_ns, None);
+        let buf = list(&["timerslack\t10000000", "apparmor\tkiri-default"]);
+        let kiri_proto::Msg::Retain(l) = kiri_proto::decode(&buf).unwrap() else { panic!() };
+        let o = parse(l).unwrap();
+        assert_eq!(o.timer_slack_ns, Some(10_000_000));
+        assert_eq!(o.apparmor.as_deref(), Some("kiri-default"));
+        let buf = list(&["group\tvideo"]);
+        let kiri_proto::Msg::Retain(l) = kiri_proto::decode(&buf).unwrap() else { panic!() };
+        assert_eq!(parse(l).unwrap().apparmor, None);
+        for bad_path in ["masked\tproc/kcore", "masked\t/../etc", "readonly\t/proc/../etc"] {
+            let buf = list(&[bad_path]);
+            let kiri_proto::Msg::Retain(l) = kiri_proto::decode(&buf).unwrap() else { panic!() };
+            assert!(parse(l).is_err(), "{bad_path}");
+        }
+        for bad in [
+            "apparmor\t",
+            "apparmor\ttwo words",
+            "apparmor\ta\tb",
+            "sysctl\tnet\tkernel/core_pattern\t|x",
+            "sysctl\tipc\tkernel/../x\t1",
+            "sysctl\tuts\tkernel/hostname\tx",
+            "rlimit\t99\t1\t1",
+            "device\tdev\t/x\trwm",
+            "cgroupns",
+            "cgroupns\tprivate",
+            "cgroupns\tbogus",
+            "timerslack",
+            "timerslack\t0",
+            "timerslack\t1000000001",
+            "timerslack\tnope",
+            "nope",
+        ] {
             let buf = list(&[bad]);
             let kiri_proto::Msg::Retain(l) = kiri_proto::decode(&buf).unwrap() else { panic!() };
             assert!(parse(l).is_err(), "{bad}");
@@ -352,11 +529,13 @@ mod tests {
     fn own_namespace_is_refused() {
         // A "container" that is this very process shares every namespace.
         let me = std::process::id() as libc::pid_t;
-        let own = fs::File::open("/proc/self/ns/net").unwrap();
-        assert!(same_namespace(&own, &fs::File::open(format!("/proc/{me}/ns/net")).unwrap()).unwrap());
-        assert!(!same_namespace(&own, &fs::File::open("/proc/self/ns/ipc").unwrap()).unwrap());
+        let (_, own_net) = own_ns_entry(Ns::Net).unwrap();
+        let me_net = fs::File::open(format!("/proc/{me}/ns/net")).unwrap().metadata().unwrap();
+        let me_ipc = fs::File::open("/proc/self/ns/ipc").unwrap().metadata().unwrap();
+        assert_eq!(own_net, (me_net.dev(), me_net.ino()));
+        assert_ne!(own_net, (me_ipc.dev(), me_ipc.ino()));
         let s = Sysctl { ns: Ns::Net, path: "net/ipv4/ip_unprivileged_port_start".into(), value: "77".into() };
-        let e = apply_sysctls(me, &[s]).unwrap_err();
+        let e = apply_sysctls(me, None, &[s]).unwrap_err();
         assert_eq!(e.to_string(), "sysctl \"net.ipv4.ip_unprivileged_port_start\" not allowed in host net namespace");
     }
 }

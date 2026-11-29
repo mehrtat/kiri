@@ -32,6 +32,11 @@ pub struct Volume {
     /// `type`, `device`, `o`. Empty for a plain directory.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub options: BTreeMap<String, String>,
+    /// Integrated WSL distro that created this volume (if any), so a local
+    /// bind volume (`o=bind`) resolves relative to `/mnt/wsl/kiri/roots/<distro>`
+    /// while keeping `options["device"]` unchanged in `volume inspect`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wsl_distro: Option<String>,
 }
 
 #[derive(Debug)]
@@ -76,11 +81,26 @@ impl Volumes {
     /// [`Volumes::ensure`] with the local driver's options for a new volume.
     /// An existing volume keeps its own, as Docker's local driver does.
     pub fn ensure_with(&mut self, name: &str, labels: serde_json::Value, anonymous: bool, options: BTreeMap<String, String>) -> Result<Volume, String> {
+        self.ensure_with_distro(name, labels, anonymous, options, None)
+    }
+
+    pub fn ensure_with_distro(
+        &mut self,
+        name: &str,
+        labels: serde_json::Value,
+        anonymous: bool,
+        options: BTreeMap<String, String>,
+        wsl_distro: Option<String>,
+    ) -> Result<Volume, String> {
         if !valid_name(name) {
             return Err(format!("invalid volume name {name:?}: only [a-zA-Z0-9][a-zA-Z0-9_.-] are allowed"));
         }
         if let Some(v) = self.get(name) {
             return Ok(v.clone());
+        }
+        // Docker's local driver refuses a new one-character name.
+        if name.len() == 1 {
+            return Err("volume name is too short, names should be at least two alphanumeric characters".into());
         }
         let v = Volume {
             name: name.to_owned(),
@@ -88,6 +108,7 @@ impl Volumes {
             labels,
             anonymous,
             options,
+            wsl_distro,
         };
         self.list.push(v.clone());
         self.save();
@@ -209,7 +230,9 @@ pub fn guest_mount_fields(options: &BTreeMap<String, String>, host_path: impl Fn
     } else {
         device
     };
-    if kind.starts_with("nfs") {
+    // Docker resolves `addr=` for nfs and cifs alike; the kernel takes only
+    // an address there.
+    if kind.starts_with("nfs") || kind == "cifs" {
         data = data
             .split(',')
             .map(|w| match w.strip_prefix("addr=") {
@@ -287,5 +310,37 @@ mod tests {
             guest_mount_fields(&opts(json!({"type": "cifs", "device": "//nas.local/share", "o": "username=u,password=p"})), mac, dns),
             "\tcifs\t//10.0.0.9/share\t0\tusername=u,password=p"
         );
+    }
+
+    #[test]
+    fn a_cifs_addr_is_resolved_like_an_nfs_one() {
+        let opts = |v: serde_json::Value| local_options(&v).unwrap();
+        let dns = |h: &str| (h == "nas.local").then(|| "10.0.0.9".to_owned());
+        assert_eq!(
+            guest_mount_fields(&opts(json!({"type": "cifs", "device": "//nas.local/share", "o": "addr=nas.local,username=u,password=p"})), str::to_owned, dns),
+            "\tcifs\t//10.0.0.9/share\t0\taddr=10.0.0.9,username=u,password=p"
+        );
+        assert_eq!(
+            guest_mount_fields(&opts(json!({"type": "cifs", "device": "//10.0.0.9/share", "o": "addr=gone,username=u"})), str::to_owned, dns),
+            "\tcifs\t//10.0.0.9/share\t0\taddr=gone,username=u"
+        );
+    }
+
+    #[test]
+    fn a_new_one_character_name_is_refused_as_docker_does() {
+        let d = std::env::temp_dir().join(format!("kiri-volumes-short-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let mut v = Volumes::load(&d).unwrap();
+        assert_eq!(v.ensure("a", json!({}), false).unwrap_err(), "volume name is too short, names should be at least two alphanumeric characters");
+        assert!(v.get("a").is_none());
+        v.ensure("ab", json!({}), false).unwrap();
+        // One made before this rule keeps working.
+        let file = d.join("volumes.json");
+        let saved = std::fs::read_to_string(&file).unwrap().replace("\"ab\"", "\"a\"");
+        std::fs::write(&file, saved).unwrap();
+        let mut v = Volumes::load(&d).unwrap();
+        assert_eq!(v.ensure("a", json!({}), false).unwrap().name, "a");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

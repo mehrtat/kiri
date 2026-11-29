@@ -1,19 +1,43 @@
 //! HostConfig settings the guest applies when a container starts:
-//! `--ulimit`, `--sysctl`, `--device`, `--device-cgroup-rule` and
-//! `--group-add`. They are kept as the API gave them (for inspect), checked
+//! `--ulimit`, `--sysctl`, `--device`, `--device-cgroup-rule`,
+//! `--group-add`, `--cgroupns`, `MaskedPaths` and `ReadonlyPaths`. They are kept as the API gave them (for inspect), checked
 //! at create with Docker's errors, and handed to the guest at every start as
 //! the `opts` lines of `Run` and `Exec` (see [`kiri_proto::RunSpec::opts`]).
 
 use serde_json::{Value, json};
 
 /// The HostConfig keys kept with a container.
-const KEYS: [&str; 5] = ["Ulimits", "Sysctls", "Devices", "DeviceCgroupRules", "GroupAdd"];
+const KEYS: [&str; 8] = ["Ulimits", "Sysctls", "Devices", "DeviceCgroupRules", "GroupAdd", "MaskedPaths", "ReadonlyPaths", "CgroupnsMode"];
+
+/// Docker's default `MaskedPaths` and `ReadonlyPaths`, as inspect shows them.
+const MASKED: [&str; 12] = [
+    "/proc/acpi",
+    "/proc/asound",
+    "/proc/interrupts",
+    "/proc/kcore",
+    "/proc/keys",
+    "/proc/latency_stats",
+    "/proc/sched_debug",
+    "/proc/scsi",
+    "/proc/timer_list",
+    "/proc/timer_stats",
+    "/sys/devices/virtual/powercap",
+    "/sys/firmware",
+];
+const READONLY: [&str; 5] = ["/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"];
 
 /// `nofile` when the run sets none: what containers get on Docker Desktop
 /// and on Docker Engine under containerd's `LimitNOFILE=infinity`. Without
 /// it a container inherits the guest init's kernel default (1024:4096), and
 /// Elasticsearch, OpenSearch and Cassandra refuse to start.
 pub const DEFAULT_NOFILE: u64 = 1_048_576;
+
+/// Soft `nofile` limit for `RUN` build steps when no `--ulimit nofile=...` is
+/// passed: matches BuildKit / OCI `runc` (`1024` soft, `1048576` hard) so
+/// tools that close `[3..sysconf(_SC_OPEN_MAX))` on fork (`dpkg`, `autoconf`,
+/// `shtool`, `tar`, `rpm`, `fakeroot`) do 1,024 syscalls instead of 1,048,576,
+/// while Go/Rust/JVM compilers can still raise `rlim_cur` up to `DEFAULT_NOFILE`.
+pub const STEP_DEFAULT_NOFILE_SOFT: u64 = 1024;
 
 /// Linux's RLIMIT_* numbers by Docker's ulimit names.
 const RLIMITS: [(&str, u32); 16] = [
@@ -46,6 +70,21 @@ pub fn from_host(host: &Value) -> Value {
             m.insert(k.to_owned(), host[k].clone());
         }
     }
+    let mut unconfined = host["Privileged"].as_bool().unwrap_or(false);
+    for opt in strings(&host["SecurityOpt"]) {
+        if let Some(v) = opt.strip_prefix("systempaths=").or_else(|| opt.strip_prefix("systempaths:")) {
+            if v == "unconfined" {
+                unconfined = true;
+            } else {
+                m.entry("SecurityOpt".to_owned()).or_insert_with(|| Value::String(opt));
+            }
+        }
+    }
+    if unconfined {
+        for k in ["MaskedPaths", "ReadonlyPaths"] {
+            m.insert(k.to_owned(), json!([]));
+        }
+    }
     Value::Object(m)
 }
 
@@ -53,8 +92,22 @@ pub fn from_host(host: &Value) -> Value {
 pub fn inspect(opts: &Value, key: &str) -> Value {
     match (&opts[key], key) {
         (Value::Null, "Ulimits" | "Devices") => json!([]),
+        (Value::Null, "CgroupnsMode") => json!("private"),
+        (Value::String(s), "CgroupnsMode") if s.is_empty() => json!("private"),
         (Value::Null, _) => Value::Null,
         (v, _) => v.clone(),
+    }
+}
+
+/// `MaskedPaths` or `ReadonlyPaths` for inspect: empty for a privileged
+/// container, else as given or Docker's defaults.
+pub fn system_paths(opts: &Value, key: &str, privileged: bool) -> Value {
+    if privileged {
+        return json!([]);
+    }
+    match &opts[key] {
+        Value::Null => json!(if key == "MaskedPaths" { &MASKED[..] } else { &READONLY[..] }),
+        v => v.clone(),
     }
 }
 
@@ -70,6 +123,42 @@ pub fn check_device_requests(host: &Value) -> Result<(), String> {
     ))
 }
 
+enum RlimitError {
+    Name,
+    Order,
+}
+
+/// The guest's `rlimit` line for one ulimit (RLIM_INFINITY as u64::MAX),
+/// with its RLIMIT_* number.
+fn rlimit_line(name: &str, soft: u64, hard: u64) -> Result<(u32, String), RlimitError> {
+    let res = RLIMITS.iter().find(|(n, _)| *n == name).map(|(_, r)| *r).ok_or(RlimitError::Name)?;
+    if soft > hard {
+        return Err(RlimitError::Order);
+    }
+    Ok((res, format!("rlimit\t{res}\t{soft}\t{hard}")))
+}
+
+/// A build step's lines for its `--ulimit` values (-1 unlimited), plus
+/// Docker's default `nofile` when the step does not set one (matching
+/// [`guest_lines`] without raising `LimitNOFILE` on the unit or agent).
+pub fn step_rlimit_lines(ulimits: &[crate::forge_rpc::Ulimit]) -> Result<Vec<String>, String> {
+    let n = |v: i64| if v < 0 { UNLIMITED } else { v as u64 };
+    let mut out = Vec::with_capacity(ulimits.len() + 1);
+    let mut nofile = false;
+    for u in ulimits {
+        let (res, line) = rlimit_line(&u.name, n(u.soft), n(u.hard)).map_err(|e| match e {
+            RlimitError::Name => format!("invalid ulimit type: {}", u.name),
+            RlimitError::Order => format!("ulimit soft limit must be less than or equal to hard limit: {} > {}", u.soft, u.hard),
+        })?;
+        nofile |= res == 7;
+        out.push(line);
+    }
+    if !nofile {
+        out.push(format!("rlimit\t7\t{STEP_DEFAULT_NOFILE_SOFT}\t{DEFAULT_NOFILE}"));
+    }
+    Ok(out)
+}
+
 /// The guest's lines for `opts` (from [`from_host`]), or Docker's error for
 /// the first bad setting. `net_host`: the container shares the host's (the
 /// VM's) network namespace, so `net.*` sysctls are not its own.
@@ -79,12 +168,15 @@ pub fn guest_lines(opts: &Value, net_host: bool) -> Result<Vec<String>, String> 
     for u in opts["Ulimits"].as_array().into_iter().flatten() {
         let name = u["Name"].as_str().unwrap_or("");
         let res = RLIMITS.iter().find(|(n, _)| *n == name).map(|(_, r)| *r).ok_or_else(|| format!("invalid ulimit type: {name}"))?;
-        let value = |k: &str| match u[k].as_i64() {
-            Some(v) if v < 0 => UNLIMITED,
-            Some(v) => v as u64,
-            None => u[k].as_u64().unwrap_or(0),
+        // Docker decodes Soft and Hard as int64: a missing one is 0, and a
+        // string or fraction is refused rather than read as 0.
+        let value = |k: &str| match (&u[k], u[k].as_i64()) {
+            (_, Some(v)) if v < 0 => Ok(UNLIMITED),
+            (_, Some(v)) => Ok(v as u64),
+            (Value::Null, None) => Ok(0),
+            (v, None) => v.as_u64().ok_or_else(|| format!("invalid ulimit {name} {k}: {v} is not an integer")),
         };
-        let (soft, hard) = (value("Soft"), value("Hard"));
+        let (soft, hard) = (value("Soft")?, value("Hard")?);
         if soft > hard {
             return Err(format!("ulimit soft limit must be less than or equal to hard limit: {} > {}", u["Soft"], u["Hard"]));
         }
@@ -130,6 +222,33 @@ pub fn guest_lines(opts: &Value, net_host: bool) -> Result<Vec<String>, String> 
             return Err(format!("invalid group {g:?}"));
         }
         out.push(format!("group\t{g}"));
+    }
+    if let Some(opt) = opts["SecurityOpt"].as_str() {
+        return Err(format!("invalid --security-opt: {opt:?}"));
+    }
+    // `--security-opt systempaths=unconfined` and `--privileged` arrive as both set to [].
+    for (key, kind) in [("MaskedPaths", "masked"), ("ReadonlyPaths", "readonly")] {
+        let paths = match &opts[key] {
+            Value::Null => continue,
+            Value::Array(a) => a
+                .iter()
+                .map(|p| {
+                    p.as_str().filter(|p| {
+                        p.starts_with('/') && !p.contains(['\t', '\n', '\r', '\0']) && !p.split('/').any(|c| c == "..")
+                    })
+                })
+                .collect::<Option<Vec<_>>>(),
+            _ => None,
+        };
+        let paths = paths.ok_or_else(|| format!("invalid {key}: each entry must be an absolute path"))?;
+        out.push(std::iter::once(kind).chain(paths).collect::<Vec<_>>().join("\t"));
+    }
+    match &opts["CgroupnsMode"] {
+        Value::Null => {}
+        Value::String(m) if m.is_empty() || m == "private" => {}
+        Value::String(m) if m == "host" => out.push("cgroupns\thost".to_owned()),
+        Value::String(m) => return Err(format!("invalid cgroup namespace mode: {m}")),
+        other => return Err(format!("invalid cgroup namespace mode: {other}")),
     }
     Ok(out)
 }
@@ -203,6 +322,16 @@ fn sysctl(key: &str, net_host: bool) -> Result<(&'static str, String), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_build_steps_ulimits_and_the_nofile_default() {
+        let u = |name: &str, soft, hard| crate::forge_rpc::Ulimit { name: name.into(), soft, hard };
+        assert_eq!(step_rlimit_lines(&[]).unwrap(), ["rlimit\t7\t1024\t1048576"]);
+        assert_eq!(step_rlimit_lines(&[u("nproc", 10, 20)]).unwrap(), ["rlimit\t6\t10\t20", "rlimit\t7\t1024\t1048576"]);
+        assert_eq!(step_rlimit_lines(&[u("nofile", 1062, 1062), u("memlock", -1, -1)]).unwrap(), ["rlimit\t7\t1062\t1062", &format!("rlimit\t8\t{UNLIMITED}\t{UNLIMITED}")]);
+        assert_eq!(step_rlimit_lines(&[u("bogus", 1, 1)]).unwrap_err(), "invalid ulimit type: bogus");
+        assert!(step_rlimit_lines(&[u("nproc", 5, 4)]).is_err());
+    }
 
     #[test]
     fn ulimits_and_the_nofile_default() {
@@ -306,5 +435,65 @@ mod tests {
         assert_eq!(inspect(&kept, "Devices"), json!([]));
         assert_eq!(inspect(&kept, "GroupAdd"), Value::Null);
         assert_eq!(inspect(&Value::Null, "Ulimits"), json!([]));
+    }
+
+    #[test]
+    fn masked_and_readonly_paths() {
+        // Not set: no line, so the guest keeps its defaults.
+        assert_eq!(guest_lines(&json!({}), false).unwrap().len(), 1);
+        let kept = from_host(&json!({"MaskedPaths": [], "ReadonlyPaths": []}));
+        assert_eq!(guest_lines(&kept, false).unwrap()[1..], ["masked", "readonly"]);
+        for opt in ["systempaths=unconfined", "systempaths:unconfined"] {
+            let kept = from_host(&json!({"SecurityOpt": [opt], "MaskedPaths": ["/proc/kcore"], "ReadonlyPaths": ["/proc/sys"]}));
+            assert_eq!(kept, json!({"MaskedPaths": [], "ReadonlyPaths": []}));
+            assert_eq!(guest_lines(&kept, false).unwrap()[1..], ["masked", "readonly"]);
+        }
+        let priv_kept = from_host(&json!({"Privileged": true, "MaskedPaths": ["/proc/kcore"], "ReadonlyPaths": ["/proc/sys"]}));
+        assert_eq!(priv_kept, json!({"MaskedPaths": [], "ReadonlyPaths": []}));
+        assert_eq!(guest_lines(&priv_kept, false).unwrap()[1..], ["masked", "readonly"]);
+        let kept = from_host(&json!({"MaskedPaths": ["/proc/kcore", "/etc/secret"]}));
+        assert_eq!(guest_lines(&kept, false).unwrap()[1..], ["masked\t/proc/kcore\t/etc/secret"]);
+        for bad in [json!(["proc/kcore"]), json!(["/../etc"]), json!(["/proc/../etc"]), json!(["/a\tb"]), json!(["/a\rb"]), json!([1]), json!("/proc/kcore")] {
+            assert!(guest_lines(&json!({"MaskedPaths": bad}), false).is_err(), "{bad}");
+        }
+        assert_eq!(
+            guest_lines(&from_host(&json!({"SecurityOpt": ["systempaths=bogus"]})), false).unwrap_err(),
+            "invalid --security-opt: \"systempaths=bogus\""
+        );
+        assert_eq!(system_paths(&json!({}), "ReadonlyPaths", false), json!(READONLY));
+        assert_eq!(system_paths(&json!({}), "MaskedPaths", true), json!([]));
+        assert_eq!(system_paths(&kept, "MaskedPaths", true), json!([]));
+    }
+
+    #[test]
+    fn cgroupns_mode() {
+        assert_eq!(inspect(&json!({}), "CgroupnsMode"), json!("private"));
+        assert_eq!(inspect(&from_host(&json!({"CgroupnsMode": Value::Null})), "CgroupnsMode"), json!("private"));
+        assert_eq!(inspect(&from_host(&json!({"CgroupnsMode": ""})), "CgroupnsMode"), json!("private"));
+        assert_eq!(inspect(&from_host(&json!({"CgroupnsMode": "private"})), "CgroupnsMode"), json!("private"));
+        assert_eq!(inspect(&from_host(&json!({"CgroupnsMode": "host"})), "CgroupnsMode"), json!("host"));
+        assert_eq!(guest_lines(&from_host(&json!({"CgroupnsMode": Value::Null})), false).unwrap(), ["rlimit\t7\t1048576\t1048576"]);
+        assert_eq!(guest_lines(&from_host(&json!({"CgroupnsMode": ""})), false).unwrap(), ["rlimit\t7\t1048576\t1048576"]);
+        assert_eq!(guest_lines(&from_host(&json!({"CgroupnsMode": "private"})), false).unwrap(), ["rlimit\t7\t1048576\t1048576"]);
+        assert_eq!(guest_lines(&from_host(&json!({"CgroupnsMode": "host"})), false).unwrap()[1..], ["cgroupns\thost"]);
+        for bad in ["bogus", "container:abc", "none"] {
+            assert_eq!(
+                guest_lines(&from_host(&json!({"CgroupnsMode": bad})), false).unwrap_err(),
+                format!("invalid cgroup namespace mode: {bad}")
+            );
+        }
+        assert!(guest_lines(&from_host(&json!({"CgroupnsMode": 123})), false).is_err());
+        assert!(guest_lines(&from_host(&json!({"CgroupnsMode": true})), false).is_err());
+    }
+
+    #[test]
+    fn a_ulimit_that_is_not_an_integer_is_refused() {
+        let opts = json!({"Ulimits": [{"Name": "nofile", "Soft": "65536", "Hard": "65536"}]});
+        assert_eq!(guest_lines(&opts, false).unwrap_err(), "invalid ulimit nofile Soft: \"65536\" is not an integer");
+        let opts = json!({"Ulimits": [{"Name": "nproc", "Soft": 10, "Hard": 65536.5}]});
+        assert_eq!(guest_lines(&opts, false).unwrap_err(), "invalid ulimit nproc Hard: 65536.5 is not an integer");
+        // A missing value is Docker's zero, as before.
+        let opts = json!({"Ulimits": [{"Name": "core", "Hard": 0}]});
+        assert_eq!(guest_lines(&opts, false).unwrap(), ["rlimit\t4\t0\t0", "rlimit\t7\t1048576\t1048576"]);
     }
 }

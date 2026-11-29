@@ -148,6 +148,16 @@ jobs:
       - name: Build tools
         run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends python3-venv rpm pkg-config libwebkit2gtk-4.1-dev
       - run: sh scripts/ci/linux-build.sh
+      # The feed `kiri update --check` and the Linux window read (only its
+      # version counts there): this fork's, so they never point at upstream.
+      - name: Update feed
+        run: |
+          v=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          deb=$(ls target/packages/kiri_*_amd64.deb)
+          sha=$(sha256sum "$deb" | cut -d' ' -f1)
+          printf '{"version":"%s","url":"https://github.com/%s/releases/download/%s/%s","sha256":"%s"}\n' \
+            "$v" "$GITHUB_REPOSITORY" "$TAG" "$(basename "$deb")" "$sha" > target/packages/latest.json
+          cat target/packages/latest.json
       - uses: actions/upload-artifact@v4
         with:
           name: linux-packages
@@ -155,4 +165,4 @@ jobs:
           if-no-files-found: error
       - name: Upload to the release
         if: ${{ env.PUBLISH == 'true' }}
-        run: gh release upload "$TAG" target/packages/*.deb target/packages/*.rpm target/packages/SHA256SUMS-linux --clobber
+        run: gh release upload "$TAG" target/packages/*.deb target/packages/*.rpm target/packages/SHA256SUMS-linux target/packages/latest.json --clobber

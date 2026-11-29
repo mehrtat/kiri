@@ -9,11 +9,19 @@
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 install -m 755 "$here/kiri" "$here/kiri-init" /usr/local/bin/
+if [ -x "$here/kiri-forge" ]; then
+  install -m 755 "$here/kiri-forge" /usr/local/bin/
+elif [ ! -e /usr/local/bin/kiri-forge ] && [ ! -L /usr/local/bin/kiri-forge ]; then
+  ln -s kiri /usr/local/bin/kiri-forge
+fi
+if [ ! -e /usr/local/bin/kfg ] && [ ! -L /usr/local/bin/kfg ]; then
+  ln -s kiri-forge /usr/local/bin/kfg
+fi
 if [ -d /run/systemd/system ]; then
   cat > /etc/systemd/system/kiri.service <<UNIT
 [Unit]
 Description=Kiri container engine
-After=network-online.target
+After=network-online.target docker.service
 [Service]
 ExecStart=/usr/local/bin/kiri daemon
 Environment=HOME=/var/lib/kiri-daemon
