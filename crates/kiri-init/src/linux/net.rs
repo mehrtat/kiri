@@ -467,6 +467,13 @@ fn local_addrs() -> Vec<[u8; 4]> {
 /// The Linux host's uplink interface, once `host_uplink` found it.
 static HOST_UPLINK_INDEX: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
 
+/// Linux host: whether `host_uplink` has found the uplink. Until then the
+/// agent tries again (a laptop's Wi-Fi often connects after the engine
+/// starts, network-online.target or not), or containers reach nothing.
+pub fn host_uplink_found() -> bool {
+    HOST_UPLINK_INDEX.get().is_some()
+}
+
 /// Linux host: makes these, and only these, the published ports the kernel
 /// forwards (see `netlink::Dnat`).
 pub fn publish(dnat: &[netlink::Dnat]) -> io::Result<()> {
