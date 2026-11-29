@@ -35,7 +35,7 @@ use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -131,6 +131,8 @@ pub fn run(args: &[String]) -> io::Result<()> {
         Some(s) => s,
         None => crate::daemon::socket_path()?,
     };
+    // Every docker connection holds two descriptors here while it lasts.
+    crate::daemon::raise_open_files();
     let out: Out = Arc::new(Mutex::new(BufWriter::with_capacity(64 * 1024, io::stdout())));
     let mut starter = Starter::new(socket, Box::new(start_engine), PathBuf::from(LOG));
     starter.tell = Some(teller(out.clone()));
@@ -155,6 +157,8 @@ struct Conn {
     queued: Arc<AtomicUsize>,
     /// Credit for its replies, when kiri-win asked for flow control.
     window: Option<Arc<Window>>,
+    /// Its writer has ended: the connection is gone, and its entry can go.
+    done: Arc<AtomicBool>,
 }
 
 /// Relays the frames on `input` until it ends (kiri-win has gone; its
@@ -173,9 +177,17 @@ fn serve(mut input: impl Read, out: &Out, starter: &Arc<Starter>) -> io::Result<
                 let (tx, rx) = channel::<Op>();
                 let queued = Arc::new(AtomicUsize::new(0));
                 let window = credit.then(|| Arc::new(Window::default()));
-                conns.insert(id, Conn { tx, queued: queued.clone(), window: window.clone() });
+                // Connections that ended on their own (done both ways, which
+                // kiri-win closes with no word) leave their entries here.
+                conns.retain(|_, c| !c.done.load(Ordering::SeqCst));
+                let done = Arc::new(AtomicBool::new(false));
+                let ended = tx.clone();
+                conns.insert(id, Conn { tx, queued: queued.clone(), window: window.clone(), done: done.clone() });
                 let (out, starter) = (out.clone(), starter.clone());
-                std::thread::Builder::new().name("kiri-bridge-w".into()).spawn(move || writer(id, &starter, &rx, &queued, &out, credit, window))?;
+                std::thread::Builder::new().name("kiri-bridge-w".into()).spawn(move || {
+                    writer(id, &starter, &rx, ended, &queued, &out, credit, window);
+                    done.store(true, Ordering::SeqCst);
+                })?;
             }
             PING => send(out, PING, 0, &[])?,
             ACK => {
@@ -193,12 +205,15 @@ fn serve(mut input: impl Read, out: &Out, starter: &Arc<Starter>) -> io::Result<
                 let len = if let Op::Data(d) = &op { d.len() } else { 0 };
                 // Past the window: kiri-win sent beyond its credit, or (without
                 // credit) the daemon is not taking this connection's input.
-                // Dropping the sender ends its writer, which closes it.
+                // Its writer closes it once it gets to the Close.
                 let overflow = c.queued.fetch_add(len, Ordering::SeqCst) + len > LIMIT;
                 // Its writer has ended (it could not reach the daemon, and
                 // has closed the connection with why): nothing is counted
                 // or closed again.
                 let ended = !overflow && c.tx.send(op).is_err();
+                if overflow {
+                    let _ = c.tx.send(Op::Close);
+                }
                 if overflow || ended || kind == CLOSE {
                     if let Some(c) = conns.remove(&id)
                         && let Some(w) = c.window {
@@ -213,6 +228,7 @@ fn serve(mut input: impl Read, out: &Out, starter: &Arc<Starter>) -> io::Result<
         }
     }
     for c in conns.into_values() {
+        let _ = c.tx.send(Op::Close);
         if let Some(w) = c.window {
             w.close();
         }
@@ -225,6 +241,8 @@ enum Op {
     Data(Vec<u8>),
     /// kiri-win's client half-closed: no more input, replies may still flow.
     Eof,
+    /// The daemon's replies have ended (from the thread copying them).
+    Replied,
     Close,
 }
 
@@ -235,11 +253,18 @@ enum Op {
 /// Once the daemon's side has gone, input is still taken and acknowledged,
 /// unwritten, so kiri-win's sender never waits on credit that cannot come.
 /// A daemon it cannot reach closes the connection with why.
-fn writer(id: u32, starter: &Arc<Starter>, rx: &Receiver<Op>, queued: &AtomicUsize, out: &Out, credit: bool, window: Option<Arc<Window>>) {
+#[allow(clippy::too_many_arguments)]
+fn writer(id: u32, starter: &Arc<Starter>, rx: &Receiver<Op>, ended: Sender<Op>, queued: &AtomicUsize, out: &Out, credit: bool, window: Option<Arc<Window>>) {
     let reached = starter.connect().and_then(|s| {
         let reader = s.try_clone().map_err(|e| e.to_string())?;
         let (o, st) = (out.clone(), starter.clone());
-        std::thread::Builder::new().name("kiri-bridge".into()).spawn(move || replies(id, reader, &o, window.as_deref(), &st)).map_err(|e| e.to_string())?;
+        std::thread::Builder::new()
+            .name("kiri-bridge".into())
+            .spawn(move || {
+                replies(id, reader, &o, window.as_deref(), &st);
+                let _ = ended.send(Op::Replied);
+            })
+            .map_err(|e| e.to_string())?;
         Ok(s)
     });
     let mut s = match reached {
@@ -254,6 +279,9 @@ fn writer(id: u32, starter: &Arc<Starter>, rx: &Receiver<Op>, queued: &AtomicUsi
     let acks = credit.then_some(out);
     let mut broken = false;
     let mut done = 0usize;
+    // Done both ways (the client's EOF and the daemon's): nothing more can
+    // pass, and kiri-win sends no CLOSE for it, so it ends here.
+    let (mut eof, mut replied) = (false, false);
     for op in rx {
         match op {
             Op::Data(d) => {
@@ -273,8 +301,13 @@ fn writer(id: u32, starter: &Arc<Starter>, rx: &Receiver<Op>, queued: &AtomicUsi
             }
             Op::Eof => {
                 let _ = s.shutdown(Shutdown::Write);
+                eof = true;
             }
+            Op::Replied => replied = true,
             Op::Close => break,
+        }
+        if eof && replied {
+            break;
         }
     }
     let _ = s.shutdown(Shutdown::Both);
@@ -725,6 +758,35 @@ mod tests {
             }
         }
         done
+    }
+
+    /// A connection that ends cleanly (the client's EOF, then the daemon's)
+    /// gets no CLOSE from kiri-win, which has nothing more to say: the
+    /// bridge lets go of it itself. Each one kept a socket and a thread, and
+    /// a busy build machine ran the bridge out of descriptors (EMFILE).
+    #[test]
+    fn a_connection_done_both_ways_is_let_go() {
+        let open_fds = || std::fs::read_dir("/proc/self/fd").unwrap().count();
+        let dir = temp("done");
+        let sock = dir.join("d.sock");
+        echo_daemon(&sock);
+        let starter = Arc::new(Starter::new(sock, Box::new(|_| panic!("started a daemon that was up")), dir.join("log")));
+        let (mut to_bridge, mut from_bridge) = bridge_to(starter);
+        let _ = read_frame(&mut from_bridge).unwrap();
+        let before = open_fds();
+        const N: u32 = 200;
+        for id in 1..=N {
+            frame(&mut to_bridge, OPEN, id, &[]);
+            frame(&mut to_bridge, DATA, id, b"ping");
+            frame(&mut to_bridge, EOF, id, &[]);
+        }
+        let done = outcomes(&mut from_bridge, N as usize);
+        assert!(done.values().all(|r| r.as_deref() == Ok(&b"ping"[..])));
+        let wait = Instant::now();
+        while open_fds() > before + 50 && wait.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(open_fds() <= before + 50, "{} descriptors still open for {N} finished connections", open_fds() - before);
     }
 
     /// The daemon has gone (a socket file left, nothing on it): the first

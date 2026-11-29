@@ -112,7 +112,7 @@ fn socket_path_for(override_path: Option<&std::ffi::OsStr>, linux_root: bool, ho
 /// launchd starts the daemon with 256, and each relayed connection holds
 /// four or five descriptors: a LAN client opening ~60 connections to a
 /// published port ran it out, and the daemon fell over with its VM.
-fn raise_open_files() {
+pub(crate) fn raise_open_files() {
     // SAFETY: rlimit is plain data; get/setrlimit read and write it.
     unsafe {
         let mut lim: libc::rlimit = std::mem::zeroed();
