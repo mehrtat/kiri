@@ -862,7 +862,8 @@ mod tests {
         assert!(parse(&["bridge"]).is_none());
         #[cfg(target_os = "linux")]
         {
-            assert!(matches!(parse(&["setup"]), Some(Command::Setup(_))), "`kiri setup` is the Linux first-run checklist");
+            let setup = ["setup".to_owned()];
+            assert!(matches!(Command::parse(&setup), Some(Command::Setup(_))), "`kiri setup` is the Linux first-run checklist");
             for mac_cmd in ["vm", "import", "bench", "boot"] {
                 assert!(parse(&[mac_cmd]).is_none(), "`kiri {mac_cmd}` should not dispatch on Linux");
             }
