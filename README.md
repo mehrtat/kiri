@@ -16,7 +16,7 @@
   <a href="https://github.com/libracoder/kiri/releases/latest"><img src="https://img.shields.io/github/v/release/libracoder/kiri?style=for-the-badge&label=release&color=2f6feb" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=for-the-badge" alt="Apache 2.0 License"></a>
   <a href="https://discord.gg/K5A8wuqcC"><img src="https://img.shields.io/badge/Discord-Join%20Us-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord"></a>
-  <a href="crates/kiri/src/ui/lang"><img src="https://img.shields.io/badge/languages-38-2ea043?style=for-the-badge" alt="38 languages"></a>
+  <a href="crates/kiri/src/ui/lang"><img src="https://img.shields.io/badge/languages-42-2ea043?style=for-the-badge" alt="42 languages"></a>
 </p>
 
 <p align="center">
@@ -24,9 +24,10 @@
     <a href="#quick-start">Quickstart</a> ·
     <a href="https://docs.runkiri.com">Docs</a> ·
     <a href="docs/features.md">Features</a> ·
-    <a href="https://runkiri.com/releases/">Download</a> ·
+    <a href="#install-this-fork">Install</a> ·
     <a href="SECURITY.md">Security</a> ·
-    <a href="#about-this-fork">About this fork</a>
+    <a href="#about-this-fork">About this fork</a> ·
+    <a href="README.zh-CN.md">简体中文</a>
   </strong>
 </p>
 
@@ -47,10 +48,8 @@ answer 403. None of it is specific to one project: it helps anyone whose
 networks come and go, whose Linux host ran Docker Engine before, or who
 cannot reach Docker Hub.
 
-Get it from [the fork's releases](https://github.com/mehrtat/kiri/releases):
-`Kiri-<version>-x86_64.msi` for Windows, `.deb` and `.rpm` for Linux, each
-with a `SHA256SUMS` file. The fork numbers its own releases (0.3.0 on), so
-its version numbers do not match upstream's.
+The fork numbers its own releases (0.3.0 on), so its version numbers do not
+match upstream's. To install it, see [Install this fork](#install-this-fork).
 
 ### What it adds
 
@@ -97,6 +96,15 @@ Fixes:
   free on the drive that holds the distro's ext4.vhdx, the engine starts no
   new containers, pulls or builds ("host drive C: is full"), and the engine
   writes no core dumps to that drive.
+- **Windows: a failed Kiri Linux disk can rebuild itself.** When WSL reports
+  the disk read-only or broken, Kiri says what failed and how to repair it.
+  On a machine whose engine data you can lose (a build PC), turn on
+  `"autoRebuild": true` in `%LOCALAPPDATA%\Kiri\ui.json` (or set
+  `KIRI_AUTO_REBUILD=1`): Kiri then makes a fresh disk on its own, at most
+  once an hour, and only with 5 GB or more free on that drive. Images, containers and
+  volumes on the old disk are lost.
+- **Windows: Kiri's Linux goes on the internal drive with the most room**,
+  not always on C:. USB and SD drives are never used.
 - **Windows installer** built on GitHub with every release.
 
 Each release's notes are in [docs/releases](docs/releases).
@@ -116,44 +124,102 @@ Each release's notes are in [docs/releases](docs/releases).
   container (`buildx_buildkit_default`, say) does not get Kiri's mirrors; use
   `--builder kiri-build`, or `docker buildx use kiri-build`.
 
-## Before you begin
+## Install this fork
 
-Make sure you have one of:
+The fork ships Windows and Linux builds. macOS users get Kiri from upstream
+(`brew install --cask libracoder/kiri/kiri`), without this fork's changes.
 
-- macOS 14 or later, on Apple silicon or Intel
-- Windows 10 or 11 with WSL 2, on x86-64 or Arm
-- Linux (Ubuntu, Fedora and others)
+Every file is on [the fork's releases page](https://github.com/mehrtat/kiri/releases/latest).
+Take the newest release; `<version>` below is its number (for example `0.4.9`).
 
-## Step 1: Install and start Kiri
+### Windows 10 or 11 (x86-64)
 
-macOS, with Homebrew:
+1. Download `Kiri-<version>-x86_64.msi`.
+2. Optional: check the download. In PowerShell, in the download folder, run
+   `Get-FileHash Kiri-<version>-x86_64.msi`, and compare the hash with the
+   line for that file in `SHA256SUMS-windows`.
+3. Run the `.msi`. It needs no administrator rights. The installer is not
+   signed, so SmartScreen can ask first: click **More info**, then
+   **Run anyway**.
+4. Kiri opens when the installer ends. Its first-run setup does the rest:
+   - It installs WSL 2 if WSL is missing. That step asks for administrator
+     rights once and can ask for a restart. After a restart, open Kiri from
+     the Start menu and it continues.
+   - It puts Kiri's Linux on the internal drive with the most free space.
+   - It puts `docker` on your PATH and makes a `kiri` Docker context.
+5. Open a new terminal and run your first container:
+   ```powershell
+   docker --context kiri run --rm alpine echo hello
+   ```
 
-```bash
-brew install --cask libracoder/kiri/kiri
+### Ubuntu, Debian and other `.deb` systems
+
+1. Download `kiri_<version>_amd64.deb` (`arm64` on Arm). The `kiri-lite`
+   package is the engine only, without the docker CLI and without the window;
+   most people want `kiri`.
+2. Install it with apt, so its dependencies come too:
+   ```sh
+   sudo apt install ./kiri_<version>_amd64.deb
+   ```
+3. Give your user access to Kiri and start the engine:
+   ```sh
+   sudo kiri host-access $USER
+   ```
+   Or open Kiri from the applications menu and follow its checklist.
+4. Log out and log in again, once. Your user is now in the `kiri` group.
+5. Run your first container:
+   ```sh
+   docker --context kiri run --rm alpine echo hello
+   ```
+
+### Fedora, RHEL and other `.rpm` systems
+
+Same as above. Download `kiri-<version>-1.x86_64.rpm` (`aarch64` on Arm),
+then install it with:
+
+```sh
+sudo dnf install ./kiri-<version>-1.x86_64.rpm
 ```
 
-Or download the installer for your system:
+Then do steps 3 to 5 of the `.deb` steps.
 
-| Platform | Get it |
-|----------|--------|
-| macOS 14+ (Apple silicon or Intel) | `.dmg` from [runkiri.com/releases](https://runkiri.com/releases/), or `brew install --cask libracoder/kiri/kiri` |
-| Windows 10 and 11 (x86-64 or Arm, through WSL 2) | `.msi` from [runkiri.com/releases](https://runkiri.com/releases/) |
-| Linux (Ubuntu, Fedora and others) | `.deb` or `.rpm` from [runkiri.com/releases](https://runkiri.com/releases/) |
+### Arch Linux
 
-The first time you open Kiri, it sets up a `kiri` Docker context. Kiri updates itself, and checks each new release's signature first.
+The fork has no Arch package yet. The AUR's `kiri-bin` is upstream's Kiri,
+without this fork's changes.
 
-Then run your first container:
+### Check that it works
 
-```bash
-docker --context kiri run --rm alpine echo hello
+```sh
+kiri setup                    # Linux: the first-run checklist, and what is still missing
+kiri registry mirror order    # the Docker Hub mirrors a pull tries, fastest first
+docker --context kiri info    # the engine answers
 ```
+
+If something fails, `kiri diag report` writes a file with Kiri's logs (tokens
+removed) that you can attach to an issue.
+
+### Update
+
+- Windows: run the newer `.msi` over the old one. Your containers, images
+  and volumes stay.
+- Linux: install the newer package the same way (`apt install ./…deb` or
+  `dnf install ./…rpm`). The engine restarts on the new version.
+
+### Remove
+
+- Windows: **Settings > Apps > Installed apps > Kiri > Uninstall**. This
+  deletes Kiri's Linux from WSL, and with it every image, container and
+  volume in Kiri. Save what you need first (`docker save`, or copy the
+  volumes out).
+- Linux: `sudo apt remove kiri` or `sudo dnf remove kiri`.
 
 ---
 
 ## Table of Contents
 
-- [Before you begin](#before-you-begin)
-- [Install and start Kiri](#step-1-install-and-start-kiri)
+- [About this fork](#about-this-fork)
+- [Install this fork](#install-this-fork)
 - [Why Kiri?](#why-kiri)
 - [Quick Start](#quick-start)
 - [Features](#features)
@@ -181,7 +247,7 @@ comes from the Igbo word *ntakịrị*, "small".
 - **Local domains**: `http://<name>.kiri.local`, with HTTPS from Kiri's own certificate authority.
 - **More than containers**: a one-command Kubernetes cluster and Linux machines.
 - **A native window** for containers, images, volumes and networks, plus a menu bar item.
-- **In your language**: the window comes in 38 languages, on macOS, Windows and Linux alike.
+- **In your language**: the window comes in 42 languages, on macOS, Windows and Linux alike.
 
 ---
 
@@ -260,17 +326,21 @@ Kiri's own commands:
 | Command | What it does |
 |---------|--------------|
 | `kiri start` | Start Kiri again after a Stop, as Start in the window does |
-| `kiri k8s start \| stop \| status \| delete` | A single-node Kubernetes cluster |
-| `kiri machine create NAME [--distro D] \| list \| shell NAME \| stop \| delete NAME` | Linux machines |
+| `kiri k8s start \| stop \| status [--json] \| delete` | A single-node Kubernetes cluster |
+| `kiri machine create NAME [--distro D] \| list [--json] \| shell NAME \| stop \| delete NAME` | Linux machines |
 | `kiri share PORT\|CONTAINER [--name N]` | Share a local port or container on the internet |
 | `kiri import [orbstack \| desktop-linux]` | Bring images, volumes and containers over |
-| `kiri domains [set --http N --https N \| reset]` | The ports local domains answer on |
-| `kiri usb [list] \| attach DEVICE \| detach DEVICE` | USB devices for containers (beta) |
+| `kiri domains [set --http N --https N \| reset] [--json]` | The ports local domains answer on |
+| `kiri usb [list [--json]] \| attach DEVICE \| detach DEVICE` | USB devices for containers (beta) |
 | `kiri build-with [docker \| kiri]` | Which builder `docker build` uses |
+| `kiri builder use [kiri \| buildkit]` | Which builder `kiri build` uses: Kiri's own builder in the engine (`kiri`, off by default; a build it cannot do yet goes to BuildKit), or Kiri's BuildKit (`buildkit`). `kiri build --builder kiri\|buildkit` picks for one build. It does not change `docker build` |
 | `kiri update [--check]` | Install the newest release |
+| `kiri doctor [--json]` | Whether Kiri works here, one line per part, and what to run when one doesn't |
 | `kiri diag logs \| report` | Logs, and a report file to send with a bug |
 | `kiri bench [--runs N] [--network none\|bridge]` | Measure container start on your machine |
 | `kiri ui` | Open the window |
+
+`--json` prints one line of JSON for scripts, as the window gets it; `kiri registry` and `kiri share status` take it too.
 
 ---
 

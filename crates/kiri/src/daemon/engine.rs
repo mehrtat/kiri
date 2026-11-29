@@ -5,7 +5,7 @@
 //! ps -a` survives a daemon restart. Every state change notifies one
 //! condition variable, which is what `wait` blocks on.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -21,55 +21,115 @@ use super::network::Networks;
 use super::vmlink::{Event, VmLink};
 
 /// Dynamic memory: the VM boots with a ceiling, and the balloon keeps the
-/// guest at what it uses plus this much, returning the rest to macOS.
-const MEMORY_HEADROOM: u64 = 256 << 20;
-const MEMORY_FLOOR: u64 = 256 << 20;
+/// guest at what it uses plus proportional headroom, returning the rest to
+/// macOS.
+const MEMORY_HEADROOM_MIN: u64 = 512 << 20;
+const MEMORY_HEADROOM_MAX: u64 = 2 << 30;
+const MEMORY_FLOOR_IDLE: u64 = 256 << 20;
+const MEMORY_FLOOR_ACTIVE_MIN: u64 = 1 << 30;
+const COMMIT_OVERHEAD_MAX: u64 = 4 << 30;
 /// How much more the guest gets at once when it reports pressure.
 const MEMORY_GROW: u64 = 1 << 30;
-const MEMORY_SHRINK_STEP: u64 = 256 << 20;
+const MEMORY_SHRINK_STEP: u64 = 128 << 20;
 const MEMORY_DEADBAND: u64 = 64 << 20;
+/// Hold working-set peak this long after any grow, pressure event, or new peak
+/// before decaying it gently.
+const SHRINK_COOLDOWN: Duration = Duration::from_secs(60);
+const WS_PEAK_DECAY_INTERVAL: Duration = Duration::from_secs(5);
+const WS_PEAK_DECAY_STEP: u64 = 64 << 20;
 
-/// The balloon's next target, in bytes, or None to leave it.
-///
-/// The guest keeps `MEMORY_HEADROOM` of usable memory (`MemAvailable`) beyond
-/// everything Linux cannot hand out: the boot-time kernel reserve (`ceiling`
-/// less `MemTotal`, mostly `struct page`), zone reclaim watermarks and
-/// `lowmem_reserve`, uncharged kernel memory, container memory and the share
-/// of page cache Linux excludes from `MemAvailable` (up to `wmark_low`). On
-/// an 8 GiB VM the boot reserve alone is ~173 MiB, and on a 24 GiB VM zone
-/// watermarks, `lowmem_reserve` and uncharged kernel memory add another
-/// ~265 MiB — enough to leave `MemAvailable` at zero even when idle if only
-/// `used` and the boot reserve are counted (#509).
-///
-/// When the guest reports its live balloon size (`balloon`), `ceiling` less
-/// `balloon + mem_available` is that exact non-available total, independent
-/// of inflation or deflation lag while `mem_available` stays above zero.
-/// Whenever `mem_available` is below `MEMORY_HEADROOM` (such as right after
-/// `grow_memory()`, before the balloon finishes deflating, or with an older
-/// agent that reports no balloon size), `target` is never shrunk. Without a
-/// balloon reading, fall back to `used + (ceiling - mem_total)` and never
-/// shrink past `MEMORY_HEADROOM` of `mem_available`. Shrinks in steps, so the
-/// guest's caches go gradually, and grows at once.
-fn next_memory_target(
+/// Proportional `MemAvailable` headroom `H(C) = (C / 4).clamp(512 MiB, 2 GiB)`.
+fn memory_headroom(ceiling: u64) -> u64 {
+    (ceiling / 4).clamp(MEMORY_HEADROOM_MIN, MEMORY_HEADROOM_MAX)
+}
+
+/// Active vs idle memory floor `F(C)`, honoring optional `memory_min` (clamped
+/// to `0..=ceiling`).
+fn memory_floor(ceiling: u64, active_containers: usize, memory_min: u64) -> u64 {
+    let base = if active_containers > 0 {
+        (ceiling / 4).max(MEMORY_FLOOR_ACTIVE_MIN).min(ceiling)
+    } else {
+        MEMORY_FLOOR_IDLE.min(ceiling)
+    };
+    base.max(memory_min.min(ceiling))
+}
+
+/// Live non-available guest memory `U_live`, accounting for boot-time kernel
+/// reserve, zone watermarks, uncharged kernel memory, and balloon lag.
+fn live_memory_need(used: u64, mem_total: u64, mem_available: u64, balloon: Option<u64>, ceiling: u64) -> u64 {
+    let reserved = if mem_total > 0 { ceiling.saturating_sub(mem_total) } else { 0 };
+    let floor_need = used.saturating_add(reserved);
+    match balloon {
+        Some(b) if mem_total > 0 => ceiling.saturating_sub(b.saturating_add(mem_available)).max(floor_need),
+        _ => floor_need,
+    }
+}
+
+/// Committed address-space need `U_commit = min(committed_as, used + min(C / 2, 4 GiB)) + R`.
+/// The overhead cap keeps pathological sparse overcommits from pinning 100% of
+/// VM RAM indefinitely.
+fn committed_memory_need(used: u64, mem_total: u64, committed_as: Option<u64>, ceiling: u64) -> u64 {
+    let Some(committed) = committed_as else { return 0 };
+    let reserved = if mem_total > 0 { ceiling.saturating_sub(mem_total) } else { 0 };
+    let cap = used.saturating_add((ceiling / 2).min(COMMIT_OVERHEAD_MAX));
+    committed.min(cap).saturating_add(reserved)
+}
+
+#[derive(Clone, Copy)]
+struct BalloonPolicy {
+    ceiling: u64,
+    active_containers: usize,
+    memory_min: u64,
+}
+
+impl BalloonPolicy {
+    fn headroom(self) -> u64 {
+        memory_headroom(self.ceiling)
+    }
+
+    fn floor(self) -> u64 {
+        memory_floor(self.ceiling, self.active_containers, self.memory_min)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct MemorySample {
     used: u64,
     mem_total: u64,
     mem_available: u64,
     balloon: Option<u64>,
-    ceiling: u64,
-    target: u64,
-) -> Option<u64> {
-    let reserved = if mem_total > 0 { ceiling.saturating_sub(mem_total) } else { 0 };
-    let floor_need = used.saturating_add(reserved);
-    let need = match balloon {
-        Some(b) if mem_total > 0 => ceiling.saturating_sub(b.saturating_add(mem_available)).max(floor_need),
-        _ => floor_need,
-    };
-    let want = need.saturating_add(MEMORY_HEADROOM).clamp(MEMORY_FLOOR.min(ceiling), ceiling);
-    let want = if mem_total > 0 {
-        let min_target = match balloon {
-            Some(_) if mem_available < MEMORY_HEADROOM => target.min(ceiling),
+    committed_as: Option<u64>,
+    ws_peak: u64,
+}
+
+/// The balloon's next target, in bytes, or None to leave it.
+///
+/// The guest keeps proportional `MemAvailable` headroom `H(C)` beyond
+/// `need = max(U_live, U_commit, ws_peak)` — covering the boot-time kernel
+/// reserve (`ceiling` less `MemTotal`, mostly `struct page`), zone reclaim
+/// watermarks and `lowmem_reserve`, uncharged kernel memory, container memory,
+/// bounded `Committed_AS`, and the working-set peak (#509, #608, #891).
+///
+/// When the guest reports its live balloon size (`balloon`), `ceiling` less
+/// `balloon + mem_available` is the exact live non-available total, independent
+/// of inflation or deflation lag while `mem_available` stays above zero.
+/// Whenever `mem_available` is below `H(C)` (such as right after
+/// `grow_memory()`, before the balloon finishes deflating, or with an older
+/// agent that reports no balloon size), `target` is never shrunk. Shrinks in
+/// 128 MiB steps, so the guest's caches go gradually, and grows at once.
+fn next_memory_target(sample: MemorySample, policy: BalloonPolicy, target: u64) -> Option<u64> {
+    let ceiling = policy.ceiling;
+    let headroom = policy.headroom();
+    let floor = policy.floor();
+    let u_live = live_memory_need(sample.used, sample.mem_total, sample.mem_available, sample.balloon, ceiling);
+    let u_commit = committed_memory_need(sample.used, sample.mem_total, sample.committed_as, ceiling);
+    let need = u_live.max(u_commit).max(sample.ws_peak);
+    let want = need.saturating_add(headroom).clamp(floor, ceiling);
+    let want = if sample.mem_total > 0 {
+        let min_target = match sample.balloon {
+            Some(_) if sample.mem_available < headroom => target.min(ceiling),
             Some(_) => 0,
-            None => target.min(ceiling).saturating_sub(mem_available.saturating_sub(MEMORY_HEADROOM)),
+            None => target.min(ceiling).saturating_sub(sample.mem_available.saturating_sub(headroom)),
         };
         want.max(min_target)
     } else {
@@ -114,75 +174,156 @@ enum PendingFallback {
 struct BalloonState {
     last_target: Option<u64>,
     pending: Option<PendingFallback>,
+    ws_peak: u64,
+    hold_until: Option<std::time::Instant>,
+    last_decay: Option<std::time::Instant>,
 }
 
 impl BalloonState {
     fn reset(&mut self) {
         self.last_target = None;
         self.pending = None;
+        self.ws_peak = 0;
+        self.hold_until = None;
+        self.last_decay = None;
     }
 
-    fn next_target(&mut self, stats: &kiri_proto::Stats, used: u64, ceiling: u64, target: u64) -> Option<u64> {
+    fn next_target_at(
+        &mut self,
+        stats: &kiri_proto::Stats,
+        used: u64,
+        policy: BalloonPolicy,
+        target: u64,
+        pressure: bool,
+        now: std::time::Instant,
+    ) -> Option<u64> {
+        let ceiling = policy.ceiling;
+        let headroom = policy.headroom();
         let mem_total = stats.mem_total_kib.saturating_mul(1024);
         let mem_available = stats.mem_available_kib.saturating_mul(1024);
         let balloon = stats.mem_balloon_kib.map(|k| k.saturating_mul(1024));
+        let committed_as = stats.mem_committed_kib.map(|k| k.saturating_mul(1024));
         let legacy_fallback = stats.mem_used_kib == 0 && balloon.is_none() && mem_total > 0;
+        let external_grow = self.last_target.is_some_and(|prev| target > prev);
 
-        if !legacy_fallback {
-            self.pending = None;
-            let next = next_memory_target(used, mem_total, mem_available, balloon, ceiling, target);
-            self.last_target = Some(next.unwrap_or(target));
-            return next;
-        }
+        if legacy_fallback {
+            // An external grow (e.g. `grow_memory()` on pressure) raised `target`
+            // since the last poll: wait for deflation to show up in `MemAvailable`
+            // before allowing the target-derived fallback to grow again.
+            if external_grow {
+                self.pending = Some(PendingFallback::Grow { avail: mem_available, peak: mem_available });
+            }
 
-        // An external grow (e.g. `grow_memory()` on pressure) raised `target`
-        // since the last poll: wait for deflation to show up in `MemAvailable`
-        // before allowing the target-derived fallback to grow again.
-        if self.last_target.is_some_and(|prev| target > prev) {
-            self.pending = Some(PendingFallback::Grow { avail: mem_available, peak: mem_available });
-        }
-
-        match self.pending {
-            Some(PendingFallback::Grow { avail, mut peak }) => {
-                if mem_available > peak {
-                    peak = mem_available;
+            match self.pending {
+                Some(PendingFallback::Grow { avail, mut peak }) => {
+                    if mem_available > peak {
+                        peak = mem_available;
+                    }
+                    let recovered = mem_available >= headroom
+                        || (peak >= avail.saturating_add(MEMORY_DEADBAND)
+                            && mem_available.saturating_add(MEMORY_DEADBAND) <= peak);
+                    self.pending = (!recovered).then_some(PendingFallback::Grow { avail, peak });
                 }
-                let recovered = mem_available >= MEMORY_HEADROOM
-                    || (peak >= avail.saturating_add(MEMORY_DEADBAND)
-                        && mem_available.saturating_add(MEMORY_DEADBAND) <= peak);
-                self.pending = (!recovered).then_some(PendingFallback::Grow { avail, peak });
+                Some(PendingFallback::Shrink { avail, expected_avail, ticks }) => {
+                    let settled = mem_available < headroom
+                        || mem_available <= expected_avail.saturating_add(MEMORY_DEADBAND)
+                        || mem_available >= avail.saturating_add(MEMORY_DEADBAND)
+                        || ticks >= FALLBACK_SHRINK_SETTLE_TICKS;
+                    self.pending = (!settled).then_some(PendingFallback::Shrink {
+                        avail,
+                        expected_avail,
+                        ticks: ticks.saturating_add(1),
+                    });
+                }
+                None => {}
             }
-            Some(PendingFallback::Shrink { avail, expected_avail, ticks }) => {
-                let settled = mem_available < MEMORY_HEADROOM
-                    || mem_available <= expected_avail.saturating_add(MEMORY_DEADBAND)
-                    || mem_available >= avail.saturating_add(MEMORY_DEADBAND)
-                    || ticks >= FALLBACK_SHRINK_SETTLE_TICKS;
-                self.pending = (!settled).then_some(PendingFallback::Shrink {
-                    avail,
-                    expected_avail,
-                    ticks: ticks.saturating_add(1),
-                });
-            }
-            None => {}
+        } else {
+            self.pending = None;
         }
 
-        let next = next_memory_target(used, mem_total, mem_available, None, ceiling, target);
-        let next = match (next, &self.pending) {
-            (Some(n), Some(PendingFallback::Grow { .. })) if n > target => None,
-            (Some(n), Some(PendingFallback::Shrink { .. })) if n < target => None,
-            (next, _) => next,
+        let u_live = live_memory_need(used, mem_total, mem_available, balloon, ceiling).min(ceiling);
+        let u_commit = committed_memory_need(used, mem_total, committed_as, ceiling);
+
+        // Hold working-set peak for `SHRINK_COOLDOWN` after any grow, pressure
+        // event, or new peak, then decay gently (at most 64 MiB per 5 s).
+        // During legacy fallback deflation lag (`PendingFallback::Grow`),
+        // `used` is temporarily inflated by `ceiling - target`, so don't raise
+        // `ws_peak` from that lag reading.
+        let legacy_grow_lag = legacy_fallback && matches!(self.pending, Some(PendingFallback::Grow { .. }));
+        if external_grow || pressure {
+            self.ws_peak = self.ws_peak.max(target.min(ceiling).saturating_sub(headroom));
+            self.hold_until = Some(now + SHRINK_COOLDOWN);
+            self.last_decay = None;
+        }
+        if !legacy_grow_lag && u_live > self.ws_peak {
+            self.ws_peak = u_live;
+            self.hold_until = Some(now + SHRINK_COOLDOWN);
+            self.last_decay = None;
+        }
+        if !legacy_grow_lag && self.ws_peak > u_live {
+            if let Some(hold_until) = self.hold_until {
+                if now >= hold_until {
+                    let decay_from = self.last_decay.map_or(hold_until, |t| t.max(hold_until));
+                    let elapsed = now.saturating_duration_since(decay_from);
+                    let steps = (elapsed.as_nanos() / WS_PEAK_DECAY_INTERVAL.as_nanos()) as u64;
+                    if steps > 0 {
+                        let drop = steps.saturating_mul(WS_PEAK_DECAY_STEP);
+                        if self.ws_peak.saturating_sub(drop) <= u_live {
+                            self.ws_peak = u_live;
+                            self.last_decay = Some(now);
+                        } else {
+                            self.ws_peak -= drop;
+                            let next_anchor = u32::try_from(steps)
+                                .ok()
+                                .and_then(|s| WS_PEAK_DECAY_INTERVAL.checked_mul(s))
+                                .and_then(|d| decay_from.checked_add(d))
+                                .unwrap_or(now);
+                            self.last_decay = Some(next_anchor);
+                        }
+                    }
+                }
+            }
+        }
+
+        let sample = MemorySample {
+            used,
+            mem_total,
+            mem_available,
+            balloon: if legacy_fallback { None } else { balloon },
+            committed_as,
+            ws_peak: self.ws_peak,
+        };
+        let next = next_memory_target(sample, policy, target);
+        let next = if legacy_fallback {
+            match (next, &self.pending) {
+                (Some(n), Some(PendingFallback::Grow { .. })) if n > target => None,
+                (Some(n), Some(PendingFallback::Shrink { .. })) if n < target => None,
+                (next, _) => next,
+            }
+        } else {
+            next
         };
 
         if let Some(n) = next {
-            self.pending = if n > target {
-                Some(PendingFallback::Grow { avail: mem_available, peak: mem_available })
-            } else {
-                Some(PendingFallback::Shrink {
-                    avail: mem_available,
-                    expected_avail: mem_available.saturating_sub(target.saturating_sub(n)),
-                    ticks: 0,
-                })
-            };
+            if n > target {
+                let demand = u_live.max(u_commit).min(ceiling);
+                if demand.saturating_add(headroom) > target {
+                    self.ws_peak = self.ws_peak.max(demand);
+                }
+                self.hold_until = Some(now + SHRINK_COOLDOWN);
+                self.last_decay = None;
+            }
+            if legacy_fallback {
+                self.pending = if n > target {
+                    Some(PendingFallback::Grow { avail: mem_available, peak: mem_available })
+                } else {
+                    Some(PendingFallback::Shrink {
+                        avail: mem_available,
+                        expected_avail: mem_available.saturating_sub(target.saturating_sub(n)),
+                        ticks: 0,
+                    })
+                };
+            }
         }
         self.last_target = Some(next.unwrap_or(target));
         next
@@ -250,6 +391,103 @@ pub fn resources_path() -> Option<std::path::PathBuf> {
 
 pub fn resources() -> serde_json::Value {
     resources_path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(serde_json::Value::Null)
+}
+
+/// Parses a boolean environment flag (`1`/`on`/`true`/`yes` or `0`/`off`/`false`/`no`).
+pub fn parse_bool_env(raw: &str) -> Option<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" | "yes" => Some(true),
+        "0" | "off" | "false" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+/// Configured `shared_nat` from `vm.json`, if present.
+pub fn vm_shared_nat_config() -> Option<bool> {
+    resources()["shared_nat"].as_bool()
+}
+
+/// Explicit `KIRI_SHARED_NAT` override from the environment, if valid.
+pub fn shared_nat_env() -> Option<bool> {
+    std::env::var("KIRI_SHARED_NAT").ok().and_then(|v| parse_bool_env(&v))
+}
+
+pub fn shared_nat_for(env: Option<&str>, configured: Option<bool>) -> bool {
+    env.and_then(parse_bool_env).or(configured).unwrap_or(true)
+}
+
+/// Whether the macOS VM attaches `VZNATNetworkDeviceAttachment` (`KIRI_SHARED_NAT`,
+/// else `vm.json`'s `shared_nat`, else `true`). Setting this to `false` avoids
+/// starting macOS `InternetSharing` (#383, #350).
+pub fn shared_nat() -> bool {
+    if !cfg!(target_os = "macos") {
+        return false;
+    }
+    let env = std::env::var("KIRI_SHARED_NAT").ok();
+    shared_nat_for(env.as_deref(), vm_shared_nat_config())
+}
+
+/// The most swap Settings → Resources offers, in MiB.
+pub const MAX_SWAP_MIB: u64 = 16 << 10;
+
+/// The VM's swap file on its data disk, in MiB (#326): `KIRI_SWAP_MIB`,
+/// else Settings → Resources (`vm.json`'s `swap_mib`), else 1 GiB, as
+/// Docker Desktop has. 0 is no swap.
+pub fn vm_swap_mib() -> u64 {
+    swap_mib_for(std::env::var("KIRI_SWAP_MIB").ok().as_deref(), resources()["swap_mib"].as_u64())
+}
+
+pub fn swap_mib_for(env: Option<&str>, configured: Option<u64>) -> u64 {
+    env.and_then(|v| v.trim().parse().ok()).or(configured).unwrap_or(1024).min(MAX_SWAP_MIB)
+}
+
+/// Configured `balloon` from `vm.json`, if present.
+pub fn vm_balloon_config() -> Option<bool> {
+    resources()["balloon"].as_bool()
+}
+
+/// Configured `memory_min_mib` from `vm.json`, if present.
+pub fn vm_memory_min_mib_config() -> Option<u64> {
+    resources()["memory_min_mib"].as_u64()
+}
+
+/// Whether dynamic memory ballooning is enabled given `KIRI_NO_BALLOON` and
+/// `vm.json`'s `balloon` setting (defaults to `true`).
+pub fn balloon_enabled_for(no_balloon_env: Option<&str>, configured: Option<bool>) -> bool {
+    if let Some(raw) = no_balloon_env {
+        match parse_bool_env(raw) {
+            Some(no_balloon) => return !no_balloon,
+            None if !raw.trim().is_empty() => return false,
+            None => {}
+        }
+    }
+    configured.unwrap_or(true)
+}
+
+/// Whether the macOS VM dynamically adjusts its memory balloon
+/// (`KIRI_NO_BALLOON`, else `vm.json`'s `balloon`, else `true`).
+pub fn balloon_enabled() -> bool {
+    if !cfg!(target_os = "macos") {
+        return false;
+    }
+    match std::env::var_os("KIRI_NO_BALLOON") {
+        Some(v) => match v.to_str() {
+            Some(s) => balloon_enabled_for(Some(s), vm_balloon_config()),
+            None => false,
+        },
+        None => balloon_enabled_for(None, vm_balloon_config()),
+    }
+}
+
+/// Effective minimum memory floor in bytes from optional `memory_min_mib` in
+/// `vm.json`, clamped to `0..=ceiling`.
+pub fn memory_min_bytes_for(configured_mib: Option<u64>, ceiling: u64) -> u64 {
+    configured_mib.map_or(0, |mib| mib.saturating_mul(1 << 20).min(ceiling))
+}
+
+/// Effective minimum memory floor in bytes for `ceiling`, read from `vm.json`.
+pub fn memory_min_bytes(ceiling: u64) -> u64 {
+    memory_min_bytes_for(vm_memory_min_mib_config(), ceiling)
 }
 
 /// The VM's persistent data disk size from `vm.json`, if valid.
@@ -349,7 +587,7 @@ pub struct RestartPolicy {
     pub max_retries: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Spec {
     pub image: String,
     pub image_id: String,
@@ -488,6 +726,10 @@ pub struct Spec {
     /// `container:<full id>`.
     #[serde(default)]
     pub pid_mode: String,
+    /// WSL 2 distro that created this container (`Caller::Wsl` or the engine's
+    /// own WSL distro on `Caller::Host`), when created in WSL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wsl_distro: Option<String>,
 }
 
 /// Normalizes an ExposedPorts key (`"53"`, `"53/UDP"`, `"132/sctp"`) to
@@ -547,7 +789,7 @@ pub struct Limits {
     #[serde(default)]
     pub shm_size: u64,
     /// `--cpu-shares` as asked for, which `inspect` reports back; the
-    /// kernel gets `cpu_weight`. 0 when not set, or saved before 0.2.3.
+    /// kernel gets `cpu_weight`. 0 when not set, or saved before 0.3.0.
     #[serde(default)]
     pub cpu_shares: u64,
     /// `--memory-swap`, as Docker's `HostConfig.MemorySwap`: memory plus
@@ -597,22 +839,23 @@ impl Spec {
         self.network_mode == network || (network == "bridge" && matches!(self.network_mode.as_str(), "default" | ""))
     }
 
-    /// Leaves the first network of a container that is not running, as
+    /// Leaves the first network of a container (running or stopped), as
     /// `docker network disconnect` does on Docker for any of its networks.
     /// Kiri keeps the first network apart (`network_mode`, `aliases`,
     /// `ipv4_address`, `ipv6_address`, `mac_address`) because only it gives
     /// the default route and the main address, so one of the others takes
     /// its place, with its own aliases, fixed addresses and MAC: none of the
     /// left network's settings follow, or a fixed `--ip` would be asked for
-    /// on a network it does not belong to. The one picked is the one Docker
-    /// gives the default route to: a network that reaches outside before an
-    /// `internal` one (which gives no default route), then by name, as
-    /// libnetwork orders a container's endpoints when none has a gateway
-    /// priority (Kiri keeps none), and as create picks the primary of
-    /// several endpoints. `internal` says whether a network is internal.
-    /// With no other network it is left with none, as with `--network none`.
+    /// on a network it does not belong to. The one picked is the first
+    /// remaining network in attachment order that reaches outside (not
+    /// `internal`), or the first one if every remaining network is
+    /// `internal`, matching `kiri-init`'s `route_holders` (which keeps the
+    /// first-plugged non-internal uplink on the default route) and
+    /// `start_on_vm` (which attaches `network_mode` then `extra_networks` in
+    /// order). `internal` says whether a network is internal. With no other
+    /// network it is left with none, as with `--network none`.
     pub fn leave_first_network(&mut self, internal: impl Fn(&str) -> bool) {
-        let next = self.extra_networks.iter().enumerate().min_by(|(_, a), (_, b)| internal(&a.name).cmp(&internal(&b.name)).then_with(|| a.name.cmp(&b.name))).map(|(i, _)| i);
+        let next = self.extra_networks.iter().position(|x| !internal(&x.name)).or_else(|| (!self.extra_networks.is_empty()).then_some(0));
         match next {
             Some(i) => {
                 let x = self.extra_networks.remove(i);
@@ -663,6 +906,38 @@ impl Spec {
             return Ok(Vec::new());
         };
         super::seccomp::compile(json, super::api::profile_caps(self.caps, self.privileged)).map_err(Error::BadRequest)
+    }
+
+    /// The guest's `opts` lines for its start: [`Self::guest_opts`], and the
+    /// AppArmor profile on a Linux host that confines containers (an error
+    /// when the profile it needs is not loaded).
+    pub fn start_opts(&self, net_host: bool) -> Result<Vec<String>, Error> {
+        let mut lines = self.guest_opts(net_host)?;
+        let host = super::apparmor::host();
+        if host.confines() {
+            let loaded = |name: &str| super::apparmor::listed(&super::apparmor::loaded_profiles(), name);
+            if let Some(p) = super::apparmor::profile_for(&self.security_opt, self.privileged, host, loaded).map_err(Error::BadRequest)? {
+                lines.push(super::apparmor::guest_line(&p));
+            }
+        }
+        Ok(lines)
+    }
+
+    /// The guest's `opts` lines for an exec: the container's ulimits and
+    /// groups, and its AppArmor profile. Never unconfined by mistake: a
+    /// profile that cannot be worked out is asked for as the default, which
+    /// the guest then refuses if it is not loaded.
+    pub fn exec_opts(&self) -> Vec<String> {
+        let mut lines = self.guest_opts(false).unwrap_or_default();
+        let host = super::apparmor::host();
+        if host.confines() {
+            match super::apparmor::profile_for(&self.security_opt, self.privileged, host, |_| true) {
+                Ok(None) => {}
+                Ok(Some(p)) => lines.push(super::apparmor::guest_line(&p)),
+                Err(_) => lines.push(super::apparmor::guest_line(super::apparmor::DEFAULT_PROFILE)),
+            }
+        }
+        lines
     }
 
     /// The security flags for the guest: seccomp, no-new-privileges, read-only root.
@@ -871,6 +1146,11 @@ pub struct Container {
     pub paused: bool,
     /// Addresses on `spec.extra_networks` while running, as (network, ip).
     pub extra_ips: Vec<(String, [u8; 4])>,
+    /// The interface `spec.network_mode` is plugged in as while running, as
+    /// `n` for `eth{n}`: `Some(0)` at start on a bridge network, or the
+    /// promoted network's number after leaving the first; `None` when stopped
+    /// or after leaving all networks.
+    pub first_if: Option<u32>,
     /// The interface each extra network is plugged in as while running,
     /// as (network, n) for `eth{n}`. A disconnect leaves a gap, so the
     /// number can't be worked out from the network's place in the list.
@@ -969,7 +1249,7 @@ fn lock_log(l: &Mutex<super::logfile::Log>) -> MutexGuard<'_, super::logfile::Lo
 }
 
 /// What `containers.json` holds for one container.
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Saved {
     id: String,
     name: String,
@@ -990,6 +1270,84 @@ struct Saved {
     health: Option<super::health::Health>,
 }
 
+#[cfg(test)]
+impl Saved {
+    fn from_container(c: &Container, health: Option<&super::health::Health>) -> Self {
+        Saved {
+            id: c.id.clone(),
+            name: c.name.clone(),
+            spec: c.spec.clone(),
+            layers: c.layers.clone(),
+            created_ns: ns(c.created),
+            status: c.status,
+            started_ns: c.started.map(ns),
+            finished_ns: c.finished.map(ns),
+            exit_code: c.exit_code,
+            oom_killed: c.oom_killed,
+            vm_stopped: c.vm_stopped,
+            stopped_by_user: c.stopped_by_user,
+            restart_count: c.restart_count,
+            health: health.cloned(),
+        }
+    }
+}
+
+#[cfg(test)]
+impl From<&Container> for Saved {
+    fn from(c: &Container) -> Self {
+        Self::from_container(c, None)
+    }
+}
+
+/// Borrowed view of [`Saved`] for zero-clone serialization in [`Engine::save`].
+#[derive(Serialize)]
+struct SavedRef<'a> {
+    id: &'a str,
+    name: &'a str,
+    spec: &'a Spec,
+    layers: &'a [String],
+    created_ns: u64,
+    status: Status,
+    started_ns: Option<u64>,
+    finished_ns: Option<u64>,
+    exit_code: i32,
+    #[serde(default)]
+    oom_killed: bool,
+    #[serde(default)]
+    vm_stopped: bool,
+    stopped_by_user: bool,
+    restart_count: u32,
+    #[serde(default)]
+    health: Option<&'a super::health::Health>,
+}
+
+impl<'a> SavedRef<'a> {
+    fn from_container(c: &'a Container, health: Option<&'a super::health::Health>) -> Self {
+        SavedRef {
+            id: &c.id,
+            name: &c.name,
+            spec: &c.spec,
+            layers: &c.layers,
+            created_ns: ns(c.created),
+            status: c.status,
+            started_ns: c.started.map(ns),
+            finished_ns: c.finished.map(ns),
+            exit_code: c.exit_code,
+            oom_killed: c.oom_killed,
+            vm_stopped: c.vm_stopped,
+            stopped_by_user: c.stopped_by_user,
+            restart_count: c.restart_count,
+            health,
+        }
+    }
+}
+
+impl<'a> From<&'a Container> for SavedRef<'a> {
+    fn from(c: &'a Container) -> Self {
+        Self::from_container(c, None)
+    }
+}
+
 /// What `load` reads of `containers.json`.
 struct Records {
     saved: Vec<Saved>,
@@ -1000,6 +1358,81 @@ struct Records {
     /// What is in `containers.json` after the read ([`fingerprint`]): what
     /// was read, or the recovered list written over the damaged one.
     on_disk: Option<(usize, u64)>,
+}
+
+/// The highest interface `free_eth` will scan to (there is never more than
+/// one per network, but a damaged `containers.json` could claim any number:
+/// the bound keeps a broken file from a near-u32 scan under the engine lock).
+/// The caller turns running out into a Conflict, so `connect` fails, not hangs.
+const MAX_ETH_IFS: u32 = 4095;
+
+/// The lowest unused `eth{n}` interface index at or above `min`; `None` when
+/// nothing in the range is free.
+fn free_eth(c: &Container, min: u32) -> Option<u32> {
+    (min..=MAX_ETH_IFS).find(|n| c.first_if != Some(*n) && !c.extra_ifs.iter().any(|(_, x)| x == n))
+}
+
+/// Reconstructs port bindings to target a newly promoted network IP while
+/// preserving ephemeral host ports already bound for `0` entries.
+fn rebind_bindings(ports: &[super::ports::Binding], bound: &[(super::ports::Binding, String, u16)]) -> Vec<super::ports::Binding> {
+    ports
+        .iter()
+        .map(|b| {
+            let host_port = if b.host_port == 0 {
+                bound.iter().find(|(bb, ..)| bb == b).map_or(0, |(_, _, p)| *p)
+            } else {
+                b.host_port
+            };
+            super::ports::Binding { host_port, ..b.clone() }
+        })
+        .collect()
+}
+
+/// Restores the request identity after rebinding to allocated host ports.
+/// The address and port reported by the listener stay as bound.
+fn restore_binding_host_ports(
+    requested: &[super::ports::Binding],
+    effective: &[super::ports::Binding],
+    bound: &mut [(super::ports::Binding, String, u16)],
+) {
+    for (binding, ..) in bound {
+        if let Some((original, _)) = requested.iter().zip(effective).find(|(_, effective)| *effective == &*binding) {
+            binding.host_port = original.host_port;
+        }
+    }
+}
+
+/// The host address a container's published ports without one of their own
+/// bind on `net` (its `host_binding_ipv4`); None off bridge networks or when
+/// every binding names its address. A bad stored value is an error, never
+/// every address.
+fn bridge_host_binding(net: Option<&super::network::Network>, ports: &[super::ports::Binding]) -> Result<Option<std::net::IpAddr>, String> {
+    if !ports.iter().any(|b| b.host_ip.is_empty()) {
+        return Ok(None);
+    }
+    match net {
+        Some(n) if n.driver == "bridge" => n.host_binding_ip(),
+        _ => Ok(None),
+    }
+}
+
+/// The guest IPv4 address that host-side port forwards for a running container
+/// target, or `None` when the container's network mode publishes no host forwards.
+///
+/// On macOS (`!host_shares_netns`), a `--network host` container runs inside the
+/// Linux VM's network namespace rather than macOS's own kernel, so Mac-side `-p`
+/// listeners still bind on the Mac and forward to `127.0.0.1` in the guest (#732).
+/// On Linux (`host_shares_netns`), `--network host` is the daemon's own network
+/// namespace, so published `PortBindings` are discarded at runtime as Docker does
+/// and the container binds its ports directly without `EADDRINUSE` (#764).
+fn port_forward_target(network_mode: &str, ip: Option<[u8; 4]>, host_shares_netns: bool) -> Option<[u8; 4]> {
+    if network_mode == "none" || network_mode.starts_with("container:") {
+        None
+    } else if network_mode == "host" {
+        (!host_shares_netns).then_some([127, 0, 0, 1])
+    } else {
+        ip.filter(|&a| a != [0; 4])
+    }
 }
 
 /// Length and hash of a file's bytes, enough to tell whether it is the one
@@ -1204,6 +1637,9 @@ struct State {
     /// until the container is inserted into `containers`), with refcounts so
     /// concurrent `prune_layers` never deletes a layer being unpacked (#722).
     pinned_layers: HashMap<String, usize>,
+    /// Build steps running now, by id: where their output and exit go.
+    /// Not containers: `docker ps` never lists them.
+    steps: HashMap<String, Sender<StepEvent>>,
 }
 
 /// Keeps layer digests in `retained_layers` until dropped (see `Engine::pin_layers`).
@@ -1227,6 +1663,144 @@ impl Drop for LayerPin<'_> {
             }
         }
     }
+}
+
+/// Unpacks pulled layers in the guest as they download (see
+/// [`Engine::layer_tee`]).
+pub struct GuestUnpack {
+    vm: Arc<VmLink>,
+    diff_ids: kiri_image::store::DiffIds,
+}
+
+impl kiri_image::registry::LayerTee for GuestUnpack {
+    fn open(&self, layer: &kiri_image::Layer) -> Option<Box<dyn kiri_image::registry::LayerSink>> {
+        let stream = self.vm.connect(kiri_proto::COPY_PORT).ok()?;
+        let mut f = std::fs::File::from(stream.fd.try_clone().ok()?);
+        let mut out = Vec::new();
+        kiri_proto::encode_copy::<&str>(&mut out, kiri_proto::copy_op::LAYER_UNPACK, "-", &format!("{}\n{}", layer.digest, layer.media_type), kiri_proto::copy_flags::CHUNKED, &[], &[]);
+        std::io::Write::write_all(&mut f, &out).ok()?;
+        Some(Box::new(UnpackSink { _stream: stream, f, digest: layer.digest.clone(), diff_ids: self.diff_ids.clone() }))
+    }
+}
+
+/// Whether the guest's answer to a layer unpack matches the diff_id the
+/// image's config names. `present` (the guest had the layer already, and
+/// unpacked nothing now) matches only when this store has itself seen the
+/// blob unpack to that diff_id: the guest's word that it has the blob
+/// says nothing about what the config claims.
+fn unpack_matches(line: &str, diff_id: &str, known: Option<&str>) -> bool {
+    match line {
+        "present" => known == Some(diff_id),
+        computed => computed == diff_id,
+    }
+}
+
+/// One layer on its way to the guest's unpack, as `len: u32 LE | bytes`
+/// chunks. Dropped unfinished, the connection closes and the guest keeps
+/// nothing of it.
+struct UnpackSink {
+    _stream: kiri_vmm::VsockStream,
+    f: std::fs::File,
+    digest: String,
+    diff_ids: kiri_image::store::DiffIds,
+}
+
+impl std::io::Write for UnpackSink {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = buf.len().min(u32::MAX as usize);
+        self.f.write_all(&(n as u32).to_le_bytes())?;
+        self.f.write_all(&buf[..n])?;
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl kiri_image::registry::LayerSink for UnpackSink {
+    fn finish(mut self: Box<Self>, diff_id: &str) {
+        use std::io::{BufRead, Write};
+        let result = (|| -> io::Result<()> {
+            self.f.write_all(&0u32.to_le_bytes())?;
+            let frame = super::api::guest_frame(&mut self.f)?;
+            match kiri_proto::decode(&frame) {
+                Ok(kiri_proto::Msg::CopyDone) => {}
+                Ok(kiri_proto::Msg::Error(m)) => return Err(io::Error::other(m.to_owned())),
+                other => return Err(io::Error::other(format!("unexpected answer: {other:?}"))),
+            }
+            let mut line = String::new();
+            let mut r = io::BufReader::new(&self.f);
+            r.read_line(&mut line)?;
+            drop(r);
+            let line = line.trim_end();
+            // The unpacked tar must be the one the config names.
+            let known = self.diff_ids.get(&self.digest);
+            let keep = unpack_matches(line, diff_id, known.as_deref());
+            self.f.write_all(if keep { b"y" } else { b"n" })?;
+            let frame = super::api::guest_frame(&mut self.f)?;
+            let answer = kiri_proto::decode(&frame);
+            if keep && line != "present" {
+                // Computed by the guest from the blob's bytes as they came.
+                self.diff_ids.record(&self.digest, line);
+            }
+            match answer {
+                Ok(kiri_proto::Msg::CopyDone) if keep => Ok(()),
+                Ok(kiri_proto::Msg::Error(m)) => Err(io::Error::other(m.to_owned())),
+                _ if !keep && line == "present" => Err(io::Error::other(format!("the guest had the layer already; that it unpacks to {diff_id}, as the image's config says, is not known here"))),
+                _ if !keep => Err(io::Error::other(format!("unpacks to {line}, the image's config says {diff_id}"))),
+                other => Err(io::Error::other(format!("unexpected answer: {other:?}"))),
+            }
+        })();
+        if let Err(e) = result {
+            crate::diag::warn!("a pulled layer was not unpacked on the way; it is sent at first use", layer = self.digest, error = e);
+        }
+    }
+}
+
+/// Where a Linux host's guest (the agent, a process of this machine) keeps
+/// its containers (kiri-init's data folder).
+#[cfg(target_os = "linux")]
+const LINUX_GUEST_CONTAINERS: &str = "/var/lib/kiri/containers";
+
+/// Every build step's container id starts with this.
+pub const STEP_ID_PREFIX: &str = "step-";
+
+/// What a running build step reports.
+pub enum StepEvent {
+    Output(Stream, Vec<u8>),
+    Exited { code: i32, oom: bool },
+}
+
+/// The network a build step runs on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepNetwork {
+    /// The default bridge, as `docker run` without `--network`.
+    Bridge,
+    None,
+    Host,
+}
+
+/// A build step to run: argv, env, user and working directory resolved,
+/// its root the layers given (blob digest, media type), top first.
+pub struct StepSpec<'a> {
+    pub id: &'a str,
+    pub layers: &'a [(String, String)],
+    pub argv: &'a [String],
+    pub env: &'a [String],
+    pub cwd: &'a str,
+    pub user: &'a str,
+    pub hostname: &'a str,
+    pub network: StepNetwork,
+    /// Guest mount lines (`source\ttarget\tflags`, see kiri-init
+    /// `stepmounts` for a step's own flags).
+    pub mounts: &'a [String],
+    /// Layers the mounts read (blob digest, media type), sent to the guest
+    /// with the root's.
+    pub mount_layers: &'a [(String, String)],
+    /// Guest host-option lines (`rlimit` only, for `--ulimit`).
+    pub opts: &'a [String],
+    /// `RUN --security=insecure` with its entitlement: a privileged step.
+    pub privileged: bool,
 }
 
 /// Set while the daemon shuts down: exits then are not restarts.
@@ -1258,6 +1832,25 @@ fn rename_names(names: Vec<String>) -> Vec<String> {
     names.into_iter().filter(|n| !n.is_empty() && seen.insert(n.to_ascii_lowercase())).take(kiri_proto::MAX_DNS_NAMES).collect()
 }
 
+/// A native build's hold on the VM ([`Engine::hold_awake`]): while any
+/// is held the VM does not sleep as idle. Released when dropped, on every
+/// way out of the build.
+#[must_use = "the VM is held awake only while the hold is kept"]
+pub struct AwakeHold(Arc<Engine>);
+
+impl Drop for AwakeHold {
+    fn drop(&mut self) {
+        self.0.touch();
+        self.0.awake_holds.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl std::fmt::Debug for AwakeHold {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AwakeHold")
+    }
+}
+
 pub struct Engine {
     pub volumes: Mutex<super::volumes::Volumes>,
     /// The VM, while it is awake. It sleeps (powers off, freeing all its
@@ -1269,6 +1862,9 @@ pub struct Engine {
     boot_attempts: std::sync::atomic::AtomicUsize,
     /// Unix seconds of the last API request; drives the idle sleep.
     last_activity: std::sync::atomic::AtomicU64,
+    /// Native builds in progress, each holding the VM awake
+    /// ([`Engine::hold_awake`]).
+    awake_holds: std::sync::atomic::AtomicUsize,
     /// Set while the VM is being put to sleep, so its stop is not an error.
     sleeping: std::sync::atomic::AtomicBool,
     /// Stopped from the window: the VM stays off, whatever asks for it
@@ -1328,6 +1924,19 @@ pub struct Engine {
     cpus: std::sync::atomic::AtomicUsize,
     /// Data disk capacity in GiB the running VM booted with (macOS).
     disk_gb: std::sync::atomic::AtomicU64,
+    /// Swap in MiB the running VM booted with (macOS).
+    swap_mib: std::sync::atomic::AtomicU64,
+    /// Whether the running macOS VM booted with `VZNATNetworkDeviceAttachment`.
+    shared_nat: std::sync::atomic::AtomicBool,
+    /// Whether the running macOS VM dynamically adjusts its memory balloon
+    /// (`KIRI_NO_BALLOON`, else `vm.json`'s `balloon`, else `true`).
+    balloon_enabled: std::sync::atomic::AtomicBool,
+    /// Optional minimum memory floor in bytes (`vm.json`'s `memory_min_mib`,
+    /// clamped to `0..=ceiling`).
+    memory_min: std::sync::atomic::AtomicU64,
+    /// Monotonic count of guest `Event::Pressure` notifications so the balloon
+    /// loop refreshes its shrink cooldown even when `target == ceiling`.
+    pressure_events: std::sync::atomic::AtomicU64,
     memory_target: Mutex<u64>,
     /// What the guest last used, in bytes (0 while asleep): the balloon's
     /// measure, without the pages the balloon itself holds.
@@ -1365,6 +1974,52 @@ pub struct Engine {
     image_labels: Mutex<HashMap<String, serde_json::Value>>,
     /// The running VM's uplink status for `/info` and `kiri diag report` (#435).
     uplink: Mutex<serde_json::Value>,
+    /// Persisted and short-TTL cached volume byte sizes (`GET /kiri/volumes/sizes`
+    /// and `<state_dir>/volume-sizes.json`), tracking volumes dirtied since the
+    /// last guest disk measurement while leaving `GET /system/df` live.
+    volume_sizes_cache: Mutex<VolumeSizesCache>,
+}
+
+struct VolumeSizesCache {
+    path: PathBuf,
+    generation: u64,
+    measured_at: Option<std::time::Instant>,
+    sizes: HashMap<String, u64>,
+    dirty: HashSet<String>,
+}
+
+pub(super) struct VolumeSizesSnapshot {
+    pub generation: u64,
+    pub fresh_ttl: bool,
+    pub sizes: HashMap<String, u64>,
+    pub dirty: HashSet<String>,
+}
+
+impl VolumeSizesCache {
+    fn load(root: &std::path::Path, current: &[super::volumes::Volume]) -> VolumeSizesCache {
+        let path = root.join("volume-sizes.json");
+        let mut sizes: HashMap<String, u64> = match std::fs::read(&path) {
+            Ok(b) => serde_json::from_slice(&b).unwrap_or_default(),
+            Err(_) => HashMap::new(),
+        };
+        sizes.retain(|k, _| current.iter().any(|v| v.name == *k && v.options.is_empty()));
+        VolumeSizesCache {
+            path,
+            generation: 0,
+            measured_at: None,
+            sizes,
+            dirty: HashSet::new(),
+        }
+    }
+
+    fn save(&self) {
+        if let Ok(json) = serde_json::to_vec(&self.sizes) {
+            let tmp = self.path.with_extension("json.tmp");
+            if let Err(e) = std::fs::write(&tmp, json).and_then(|()| std::fs::rename(&tmp, &self.path)) {
+                crate::diag::error!("saving volume sizes failed", error = e);
+            }
+        }
+    }
 }
 
 /// k3s's pod and service ranges, which `kiri k8s` leaves at their defaults.
@@ -1453,7 +2108,9 @@ impl Engine {
         let records = store.root().join("containers.json");
         let ceiling = memory_ceiling();
         let networks = Mutex::new(Networks::load(store.root())?);
-        let volumes = Mutex::new(super::volumes::Volumes::load(store.root())?);
+        let loaded_volumes = super::volumes::Volumes::load(store.root())?;
+        let volume_sizes_cache = Mutex::new(VolumeSizesCache::load(store.root(), loaded_volumes.all()));
+        let volumes = Mutex::new(loaded_volumes);
         let engine = Arc::new(Engine {
             volumes,
             link: Mutex::new(None),
@@ -1461,6 +2118,7 @@ impl Engine {
             #[cfg(test)]
             boot_attempts: std::sync::atomic::AtomicUsize::new(0),
             last_activity: std::sync::atomic::AtomicU64::new(now_secs()),
+            awake_holds: std::sync::atomic::AtomicUsize::new(0),
             sleeping: std::sync::atomic::AtomicBool::new(false),
             stopped: std::sync::atomic::AtomicBool::new(stopped_marker().is_some_and(|f| f.exists())),
             networks,
@@ -1482,6 +2140,11 @@ impl Engine {
             ceiling: std::sync::atomic::AtomicU64::new(ceiling),
             cpus: std::sync::atomic::AtomicUsize::new(vm_cpus()),
             disk_gb: std::sync::atomic::AtomicU64::new(vm_disk_gb()),
+            swap_mib: std::sync::atomic::AtomicU64::new(vm_swap_mib()),
+            shared_nat: std::sync::atomic::AtomicBool::new(shared_nat()),
+            balloon_enabled: std::sync::atomic::AtomicBool::new(balloon_enabled()),
+            memory_min: std::sync::atomic::AtomicU64::new(memory_min_bytes(ceiling)),
+            pressure_events: std::sync::atomic::AtomicU64::new(0),
             memory_target: Mutex::new(ceiling),
             memory_used: std::sync::atomic::AtomicU64::new(0),
             mem_available_kib: std::sync::atomic::AtomicU64::new(0),
@@ -1495,6 +2158,7 @@ impl Engine {
             k8s_fwd: Mutex::new(HashMap::new()),
             image_labels: Mutex::new(HashMap::new()),
             uplink: Mutex::new(serde_json::Value::Null),
+            volume_sizes_cache,
         });
         let _ = engine.me.set(Arc::downgrade(&engine));
         engine.start_syncer();
@@ -1506,7 +2170,34 @@ impl Engine {
         engine.start_k8s_lb();
         #[cfg(target_os = "macos")]
         super::watch::start(Arc::downgrade(&engine));
+        #[cfg(target_os = "linux")]
+        engine.clean_left_steps();
         Ok(engine)
+    }
+
+    /// On a Linux host the guest is started only for the first container,
+    /// and its start is what clears a killed engine's leftovers (its sweep,
+    /// then `Retain`). Build steps a killed daemon left behind (their
+    /// folders, mounts and cgroups) would then stay until a container ran:
+    /// when there are any, the guest is started now, in the background.
+    /// Only with the native builder in use: switched off, start-up does
+    /// what it did before the builder (a step's leftovers then go with the
+    /// guest's own sweep, at the first container).
+    #[cfg(target_os = "linux")]
+    fn clean_left_steps(self: &Arc<Self>) {
+        if !self.store.native_checks() {
+            return;
+        }
+        let left = std::fs::read_dir(LINUX_GUEST_CONTAINERS).map(|d| d.flatten().any(|e| e.file_name().to_string_lossy().starts_with(STEP_ID_PREFIX))).unwrap_or(false);
+        if !left {
+            return;
+        }
+        let me = Arc::downgrade(self);
+        let _ = std::thread::Builder::new().name("kiri-clean-steps".into()).spawn(move || {
+            if let Some(engine) = me.upgrade() {
+                let _ = engine.vm();
+            }
+        });
     }
 
     /// Why the container list may be missing containers, for `docker info`.
@@ -1514,10 +2205,23 @@ impl Engine {
         self.records_damage.lock().unwrap_or_else(|e| e.into_inner()).message(&self.records).into_iter().collect()
     }
 
+    /// Actionable error when Kiri's Linux / WSL 2 storage filesystem is
+    /// mounted read-only (`ST_RDONLY`, `ro`, or ext4 `emergency_ro`, #768).
+    pub fn storage_readonly(&self) -> Option<String> {
+        super::rofs::check_daemon_storage(Some(self.store.root()))
+    }
+
+    /// Whether Kiri's Linux volumes directory sits on ZFS (#607).
+    pub fn storage_zfs(&self) -> bool {
+        super::rofs::is_daemon_storage_zfs(Some(self.store.root()))
+    }
+
     /// What the agent found wrong with a Linux host, for `docker info`
-    /// (`VmLink::host_warnings`), or a Mac VM uplink fallback failure.
+    /// (`VmLink::host_warnings`), a read-only storage filesystem, or a Mac VM
+    /// uplink fallback failure.
     pub fn host_warnings(&self) -> Vec<String> {
-        let mut out = self.awake().map(|vm| vm.host_warnings()).unwrap_or_default();
+        let mut out: Vec<String> = self.storage_readonly().into_iter().collect();
+        out.extend(self.awake().map(|vm| vm.host_warnings()).unwrap_or_default());
         if let Some(w) = self.uplink.lock().unwrap_or_else(|e| e.into_inner())["warning"].as_str() {
             out.push(w.to_owned());
         }
@@ -1641,9 +2345,15 @@ impl Engine {
         if recovery && !self.lock().containers.values().any(recover_after_vm_loss) {
             return Err(io::Error::new(io::ErrorKind::WouldBlock, "VM recovery was canceled"));
         }
-        let (ceiling, cpus, disk_cfg) = (memory_ceiling(), vm_cpus(), vm_disk_gb_config());
+        let (ceiling, cpus, disk_cfg, shared_nat, balloon, swap) = (memory_ceiling(), vm_cpus(), vm_disk_gb_config(), shared_nat(), balloon_enabled(), vm_swap_mib());
+        let memory_min = memory_min_bytes(ceiling);
         self.ceiling.store(ceiling, std::sync::atomic::Ordering::Relaxed);
         self.cpus.store(cpus, std::sync::atomic::Ordering::Relaxed);
+        self.swap_mib.store(swap, std::sync::atomic::Ordering::Relaxed);
+        self.shared_nat.store(shared_nat, std::sync::atomic::Ordering::Relaxed);
+        self.balloon_enabled.store(balloon, std::sync::atomic::Ordering::Relaxed);
+        self.memory_min.store(memory_min, std::sync::atomic::Ordering::Relaxed);
+        super::ports::set_shared_nat_active(Some(shared_nat));
         let t0 = std::time::Instant::now();
         #[cfg(test)]
         self.boot_attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1653,9 +2363,18 @@ impl Engine {
             memory_mib: Some(ceiling >> 20),
             cpus: Some(cpus),
             disk_gb: disk_cfg,
+            shared_nat: Some(shared_nat),
+            swap_mib: Some(swap),
             ..Default::default()
         })
-        .inspect_err(|e| crate::diag::error!("VM did not boot", error = e))?;
+        .map_err(|e| match self.storage_readonly() {
+            Some(ro) => io::Error::new(e.kind(), ro),
+            None => e,
+        })
+        .inspect_err(|e| {
+            super::ports::set_shared_nat_active(None);
+            crate::diag::error!("VM did not boot", error = e);
+        })?;
         self.disk_gb.store(crate::guest::disk::current_gb(), std::sync::atomic::Ordering::Relaxed);
         let (vm, conn) = guest.into_parts();
         let me = self.me.get().cloned().unwrap_or_default();
@@ -1666,10 +2385,16 @@ impl Engine {
         })?);
         // host.docker.internal: the guest dials back for each connection.
         vm.listen(super::ports::HOST_BOUND_PORT, Box::new(super::ports::serve_host_bound))?;
+        if !super::ports::host_loopback() {
+            crate::diag::info!("containers don't reach this Mac's loopback through host.docker.internal (KIRI_HOST_LOOPBACK=off)");
+        }
         // Outbound container TCP to VPN tunnel routes or under host egress.
         vm.listen(kiri_proto::EGRESS_TCP_PORT, Box::new(super::ports::serve_egress))?;
         // SSH agent forwarding, for containers that mount /run/host-services/ssh-auth.sock.
         vm.listen(super::ports::SSH_AGENT_PORT, Box::new(super::ports::serve_ssh_agent))?;
+        // A build step's `RUN --mount=type=ssh`: relayed to the agent the
+        // build's client hands over (buildssh.rs).
+        vm.listen(super::buildssh::BUILD_SSH_PORT, Box::new(super::buildssh::serve_step))?;
         // The engine's API, for containers that mount /var/run/docker.sock
         // (a Linux host's containers mount the daemon's socket itself).
         if cfg!(target_os = "macos") {
@@ -1683,8 +2408,9 @@ impl Engine {
         }
         // The VM's own NAT subnet, which the host egress dialer must refuse
         // (VM only). Without a lease yet the default subnet still covers it,
-        // and publishing a port learns it again.
-        if cfg!(target_os = "macos") {
+        // and publishing a port learns it again. Skipped when shared NAT is
+        // disabled (no `VZNATNetworkDeviceAttachment` / `eth0`).
+        if cfg!(target_os = "macos") && shared_nat {
             match vm.uplink() {
                 Ok((_ip, gateway)) => super::ports::set_vm_subnet(gateway, super::ports::VM_UPLINK_PREFIX),
                 Err(e) => crate::diag::debug!("VM uplink not known yet", error = e),
@@ -1711,9 +2437,13 @@ impl Engine {
         self.sleeping.store(false, std::sync::atomic::Ordering::SeqCst);
         self.lock().vm_booted_at = Some(std::time::Instant::now());
         #[cfg(target_os = "macos")]
-        self.ensure_uplink(&vm);
+        if shared_nat {
+            self.ensure_uplink(&vm);
+        } else {
+            *self.uplink.lock().unwrap_or_else(|e| e.into_inner()) = serde_json::json!({"mode": "host-egress"});
+        }
         *self.link.lock().unwrap_or_else(|e| e.into_inner()) = Some(vm.clone());
-        crate::diag::info!("VM booted", ms = t0.elapsed().as_millis(), cpus = cpus, memory_mib = ceiling >> 20);
+        crate::diag::info!("VM booted", ms = t0.elapsed().as_millis(), cpus = cpus, memory_mib = ceiling >> 20, shared_nat = shared_nat);
         drop(waking);
         self.recover_vm();
         Ok(vm)
@@ -1821,6 +2551,25 @@ impl Engine {
         self.last_activity.store(now_secs(), std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Holds the VM awake until the hold is dropped. A native build takes
+    /// one when its request comes in and keeps it until it has answered:
+    /// between its steps (a context read, a layer streamed from the guest
+    /// or written to the store, a fetch, an export) no container, exec or
+    /// step runs, and a build with no progress shown (`-q`) makes no
+    /// request, so nothing else says the engine is in use. Its end counts
+    /// as activity: the idle time starts when the build ends.
+    pub fn hold_awake(self: &Arc<Self>) -> AwakeHold {
+        self.awake_holds.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.touch();
+        AwakeHold(Arc::clone(self))
+    }
+
+    /// What keeps the VM awake however long it has been quiet: a native
+    /// build in progress, a build step, an attached USB device.
+    fn awake_needed(&self, st: &State) -> bool {
+        self.awake_holds.load(std::sync::atomic::Ordering::SeqCst) > 0 || !st.steps.is_empty() || usb_attached()
+    }
+
     /// Powers the VM off after `KIRI_IDLE_SECS` (default 60; 0 = never)
     /// with no running containers or execs and no API requests. A VM that
     /// boots in a tenth of a second can afford to sleep, and sleeping is the
@@ -1853,8 +2602,9 @@ impl Engine {
     /// `kiri k8s`: every LoadBalancer service gets its port on the Mac's
     /// localhost, as OrbStack and Docker Desktop do. k3s's service load
     /// balancer already serves the port on the node, so a forward to the
-    /// node container is all it takes. Checked every few seconds while the
-    /// cluster runs; forwards go when services or the cluster do.
+    /// node container is all it takes. Reconciled once on cluster start and
+    /// then driven by a single `kubectl get svc -A --watch-only` stream so an
+    /// idle cluster never spawns periodic `/bin/k3s` processes (#989).
     fn start_k8s_lb(self: &Arc<Self>) {
         let me = Arc::downgrade(self);
         // `kiri k8s set --lan on` puts them on every interface; a change rebinds them.
@@ -1862,54 +2612,116 @@ impl Engine {
         let _ = std::thread::Builder::new().name("kiri-k8s-lb".into()).spawn(move || loop {
             std::thread::sleep(Duration::from_secs(3));
             let Some(engine) = me.upgrade() else { return };
-            let node = engine.lock().containers.values().find(|c| c.status == Status::Running && c.spec.labels.get("dev.kiri.k8s").is_some()).map(|c| (c.id.clone(), c.ip));
+            let node = engine.lock().containers.values().find(|c| c.status == Status::Running && is_k8s_node(c)).map(|c| (c.id.clone(), c.ip));
             let Some((id, Some(ip))) = node else {
-                engine.k8s_lb.lock().unwrap_or_else(|e| e.into_inner()).clear();
-                engine.k8s_fwd.lock().unwrap_or_else(|e| e.into_inner()).clear();
-                if let Some((_, via)) = engine.k8s_routes.lock().unwrap_or_else(|e| e.into_inner()).take()
-                    && let Some(vm) = engine.awake()
-                {
-                    for (net, bits) in K8S_RANGES {
-                        let _ = vm.route(net, bits, via, false);
-                    }
-                }
+                engine.clear_k8s_lb();
                 continue;
             };
-            engine.route_k8s(ip);
-            let query = r#"jsonpath={range .items[?(@.spec.type=="LoadBalancer")]}{range .spec.ports[*]}{.port}/{.protocol} {end}{end}"#;
-            let Ok((0, out)) = engine.exec_capture(&id, &["timeout", "-s", "KILL", "20", "kubectl", "get", "svc", "-A", "-o", query]) else { continue };
-            let wanted: Vec<(u16, String)> = out
-                .split_whitespace()
-                .filter_map(|p| {
-                    let (port, proto) = p.split_once('/')?;
-                    Some((port.parse().ok()?, proto.to_ascii_lowercase()))
-                })
-                .collect();
-            let Some(vm) = engine.awake() else { continue };
-            let host_ip = if crate::k8s::config().lan { "0.0.0.0" } else { "127.0.0.1" };
-            let mut lb = engine.k8s_lb.lock().unwrap_or_else(|e| e.into_inner());
-            if vm.is_disconnected() {
+            if !engine.reconcile_k8s_lb(&id, ip, &mut bound_on) {
                 continue;
             }
-            if bound_on != host_ip {
-                lb.clear();
-                bound_on = host_ip.to_owned();
-            }
-            lb.retain(|k, _| wanted.contains(k));
-            for (port, proto) in wanted {
-                if lb.contains_key(&(port, proto.clone())) {
-                    continue;
-                }
-                let b = super::ports::Binding { container_port: port, proto: proto.clone(), host_ip: host_ip.into(), host_port: port };
-                match super::ports::start(vm.clone(), &format!("lb-{port}-{proto}"), &[b], ip) {
-                    Ok(fw) => {
-                        crate::diag::info!("Kubernetes service published", at = format!("{host_ip}:{port}/{proto}"));
-                        lb.insert((port, proto), fw);
+            let watch_cfg = ExecConfig {
+                console_size: None,
+                argv: ["kubectl", "get", "svc", "-A", "--watch-only", "--no-headers"].map(String::from).to_vec(),
+                env: Vec::new(),
+                cwd: "/".into(),
+                user: String::new(),
+                tty: false,
+                stdin: false,
+                privileged: false,
+                internal: true,
+            };
+            let Ok(watch_id) = engine.exec_create(&id, watch_cfg) else { continue };
+            let Ok((_, rx)) = engine.exec_start(&watch_id) else {
+                engine.lock().execs.remove(&watch_id);
+                continue;
+            };
+            loop {
+                match rx.recv_timeout(Duration::from_secs(5)) {
+                    Ok(_) => {
+                        // Coalesce bursts of service updates into a single reconciliation.
+                        while rx.recv_timeout(Duration::from_millis(150)).is_ok() {}
+                        let Some(engine) = me.upgrade() else { return };
+                        let still_up = engine.lock().containers.get(&id).is_some_and(|c| c.status == Status::Running && c.ip == Some(ip));
+                        if !still_up {
+                            engine.clear_k8s_lb();
+                            break;
+                        }
+                        let _ = engine.reconcile_k8s_lb(&id, ip, &mut bound_on);
                     }
-                    Err(e) => crate::diag::warn!("Kubernetes service port not published", port = format!("{port}/{proto}"), error = e),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        let Some(engine) = me.upgrade() else { return };
+                        let still_up = engine.lock().containers.get(&id).is_some_and(|c| c.status == Status::Running && c.ip == Some(ip));
+                        if !still_up {
+                            engine.clear_k8s_lb();
+                            break;
+                        }
+                        let want_ip = if crate::k8s::config().lan { "0.0.0.0" } else { "127.0.0.1" };
+                        if bound_on != want_ip {
+                            let _ = engine.reconcile_k8s_lb(&id, ip, &mut bound_on);
+                        }
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                 }
+            }
+            if let Some(engine) = me.upgrade() {
+                engine.lock().execs.remove(&watch_id);
+            } else {
+                return;
             }
         });
+    }
+
+    fn clear_k8s_lb(&self) {
+        self.k8s_lb.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.k8s_fwd.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        if let Some((_, via)) = self.k8s_routes.lock().unwrap_or_else(|e| e.into_inner()).take()
+            && let Some(vm) = self.awake()
+        {
+            for (net, bits) in K8S_RANGES {
+                let _ = vm.route(net, bits, via, false);
+            }
+        }
+    }
+
+    fn reconcile_k8s_lb(&self, id: &str, ip: [u8; 4], bound_on: &mut String) -> bool {
+        self.route_k8s(ip);
+        let query = r#"jsonpath={range .items[?(@.spec.type=="LoadBalancer")]}{range .spec.ports[*]}{.port}/{.protocol} {end}{end}"#;
+        let Ok((0, out)) = self.exec_capture(id, &["timeout", "-s", "KILL", "20", "kubectl", "get", "svc", "-A", "-o", query]) else {
+            return false;
+        };
+        let wanted: Vec<(u16, String)> = out
+            .split_whitespace()
+            .filter_map(|p| {
+                let (port, proto) = p.split_once('/')?;
+                Some((port.parse().ok()?, proto.to_ascii_lowercase()))
+            })
+            .collect();
+        let Some(vm) = self.awake() else { return false };
+        let host_ip = if crate::k8s::config().lan { "0.0.0.0" } else { "127.0.0.1" };
+        let mut lb = self.k8s_lb.lock().unwrap_or_else(|e| e.into_inner());
+        if vm.is_disconnected() {
+            return false;
+        }
+        if bound_on != host_ip {
+            lb.clear();
+            *bound_on = host_ip.to_owned();
+        }
+        lb.retain(|k, _| wanted.contains(k));
+        for (port, proto) in wanted {
+            if lb.contains_key(&(port, proto.clone())) {
+                continue;
+            }
+            let b = super::ports::Binding { container_port: port, proto: proto.clone(), host_ip: host_ip.into(), host_port: port };
+            match super::ports::start(vm.clone(), &format!("lb-{port}-{proto}"), &[b], ip, None) {
+                Ok(fw) => {
+                    crate::diag::info!("Kubernetes service published", at = format!("{host_ip}:{port}/{proto}"));
+                    lb.insert((port, proto), fw);
+                }
+                Err(e) => crate::diag::warn!("Kubernetes service port not published", port = format!("{port}/{proto}"), error = e),
+            }
+        }
+        true
     }
 
     /// Routes the cluster's pod and service ranges to the node, so the
@@ -1941,12 +2753,12 @@ impl Engine {
         if !in_k8s_ranges(ip) || port == 0 {
             return Err(Error::BadRequest("not an address in the Kubernetes cluster".into()));
         }
-        let node = self.lock().containers.values().find(|c| c.status == Status::Running && c.spec.labels.get("dev.kiri.k8s").is_some()).and_then(|c| c.ip);
+        let node = self.lock().containers.values().find(|c| c.status == Status::Running && is_k8s_node(c)).and_then(|c| c.ip);
         let Some(node) = node else { return Err(Error::Conflict("Kubernetes isn't running".into())) };
         self.route_k8s(node);
         let vm = self.vm()?;
         let b = super::ports::Binding { container_port: port, proto: "tcp".into(), host_ip: "127.0.0.1".into(), host_port: 0 };
-        let fw = super::ports::start(vm.clone(), &format!("k8s-share-{port}"), &[b], ip)?;
+        let fw = super::ports::start(vm.clone(), &format!("k8s-share-{port}"), &[b], ip, None)?;
         let mac = fw.bound.first().map(|(_, _, p)| *p).unwrap_or(0);
         crate::diag::info!("Kubernetes address forwarded for sharing", to = format!("{}:{port}", std::net::Ipv4Addr::from(ip)), at = format!("127.0.0.1:{mac}"));
         let mut forwards = self.k8s_fwd.lock().unwrap_or_else(|e| e.into_inner());
@@ -1996,7 +2808,7 @@ impl Engine {
             let (busy, parked) = {
                 let st = engine.lock();
                 let parked: Vec<String> = st.containers.values().filter(|c| c.status == Status::Running && c.paused && is_builder(c)).map(|c| c.id.clone()).collect();
-                let busy = st.containers.values().any(|c| c.status == Status::Running && !(c.paused && is_builder(c))) || st.execs.values().any(|e| e.running) || usb_attached();
+                let busy = st.containers.values().any(|c| c.status == Status::Running && !(c.paused && is_builder(c))) || st.execs.values().any(|e| e.running) || engine.awake_needed(&st);
                 (busy, parked)
             };
             let quiet = quiet_for >= idle;
@@ -2020,13 +2832,21 @@ impl Engine {
     fn sleep_if_idle(&self) -> bool {
         let _waking = self.waking.lock().unwrap_or_else(|e| e.into_inner());
         // Check under the lock: a request may have woken it.
-        let idle = !self.lock().containers.values().any(|c| c.status == Status::Running) && !usb_attached();
+        let idle = {
+            let st = self.lock();
+            !st.containers.values().any(|c| c.status == Status::Running) && !self.awake_needed(&st)
+        };
         // Not `link.take().filter(..)`: that takes the VM first and drops it
         // when busy, which powers it off under whatever just started.
         if !idle {
             return false;
         }
         let Some(vm) = self.link.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return false };
+        if self.volume_list().iter().any(|v| v.options.is_empty())
+            && let Some(lines) = vm.usage(Duration::from_secs(15))
+        {
+            self.cache_volume_sizes(None, super::ops::parse_volume_usage(&lines));
+        }
         self.sleeping.store(true, std::sync::atomic::Ordering::SeqCst);
         self.memory_used.store(0, std::sync::atomic::Ordering::Relaxed);
         self.mem_available_kib.store(0, std::sync::atomic::Ordering::Relaxed);
@@ -2250,15 +3070,29 @@ impl Engine {
         self.disk_gb.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// Swap in MiB the VM has (or will boot with).
+    pub fn swap_mib(&self) -> u64 {
+        self.swap_mib.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether the running macOS VM booted with `VZNATNetworkDeviceAttachment`.
+    #[allow(dead_code)]
+    pub fn shared_nat(&self) -> bool {
+        self.shared_nat.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// The Mac folders and files that running containers bind-mount, as
-    /// the Mac keeps them (the guest sees them under /mnt/mac).
+    /// the Mac keeps them (the guest sees them under /mnt/mac). Excludes the
+    /// `kiri-k8s` node container (`dev.kiri.k8s`), which mounts `/Users` and
+    /// `/Volumes` whole for pod `hostPath` access and would otherwise attach a
+    /// 50 ms `FSEvents` stream across the entire Mac filesystem (#989).
     #[cfg(target_os = "macos")]
     pub fn mac_bind_sources(&self) -> Vec<String> {
         let mut out: Vec<String> = self
             .lock()
             .containers
             .values()
-            .filter(|c| c.status == Status::Running)
+            .filter(|c| watches_host_binds(c))
             .flat_map(|c| c.spec.mounts.iter())
             .filter_map(|m| m.split('\t').next()?.strip_prefix("/mnt/mac").filter(|p| p.starts_with('/')).map(str::to_owned))
             .collect();
@@ -2267,14 +3101,38 @@ impl Engine {
         out
     }
 
+    /// Active published port bindings across all running containers, for
+    /// `kiri-win`'s Windows UDP and host-IP port forwarder (`/kiri/win-ports`).
+    pub fn published_ports(&self) -> Vec<super::ports::PublishedPort> {
+        let st = self.lock();
+        let mut out = Vec::new();
+        for c in st.containers.values() {
+            if c.status != Status::Running {
+                continue;
+            }
+            let Some(fw) = &c.forwards else { continue };
+            for (b, host_ip, host_port) in &fw.bound {
+                out.push(super::ports::PublishedPort {
+                    proto: b.proto.clone(),
+                    host_ip: host_ip.clone(),
+                    host_port: *host_port,
+                });
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
     /// The WSL drive bind sources (`/mnt/<drive>` or `/mnt/<drive>/...`) of
-    /// running containers, under `automount_root` (e.g. `/mnt/`).
+    /// running containers, under `automount_root` (e.g. `/mnt/`). Excludes the
+    /// `kiri-k8s` node container (`dev.kiri.k8s`), which mounts `/mnt` whole.
     pub fn wsl_bind_sources(&self, automount_root: &str) -> Vec<String> {
         let mut out: Vec<String> = self
             .lock()
             .containers
             .values()
-            .filter(|c| c.status == Status::Running)
+            .filter(|c| watches_host_binds(c))
             .flat_map(|c| c.spec.mounts.iter())
             .filter_map(|m| {
                 let src = m.split('\t').next()?;
@@ -2300,9 +3158,122 @@ impl Engine {
     }
 
     /// The VM's link while it runs, without waking it.
-    #[cfg(target_os = "macos")]
     pub fn awake_link(&self) -> Option<Arc<VmLink>> {
         self.awake()
+    }
+
+    /// Snapshot of persisted + cached volume disk usage, TTL freshness, dirty
+    /// set, and generation counter.
+    pub(super) fn volume_sizes_snapshot(&self, ttl: Duration) -> VolumeSizesSnapshot {
+        let c = self.volume_sizes_cache.lock().unwrap_or_else(|e| e.into_inner());
+        VolumeSizesSnapshot {
+            generation: c.generation,
+            fresh_ttl: c.measured_at.is_some_and(|at| at.elapsed() < ttl),
+            sizes: c.sizes.clone(),
+            dirty: c.dirty.clone(),
+        }
+    }
+
+    /// Stores freshly measured volume sizes and persists `<state_dir>/volume-sizes.json`.
+    /// When `expected_gen` is `Some(g)`, skips writing if invalidated since `g`.
+    pub(super) fn cache_volume_sizes(&self, expected_gen: Option<u64>, du_volumes: HashMap<String, u64>) {
+        let volumes = self.volume_list();
+        let mut c = self.volume_sizes_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if expected_gen.is_some_and(|g| g != c.generation) {
+            return;
+        }
+        let mut next = HashMap::with_capacity(volumes.len());
+        for v in &volumes {
+            if v.options.is_empty() {
+                next.insert(v.name.clone(), du_volumes.get(&v.name).copied().unwrap_or(0));
+            }
+        }
+        c.measured_at = Some(std::time::Instant::now());
+        c.sizes = next;
+        c.dirty.clear();
+        c.save();
+    }
+
+    /// Initializes a newly created local volume's persisted size to `0` (unless
+    /// already measured) while bumping generation so an earlier in-flight scan
+    /// cannot clobber it.
+    fn record_new_volume(&self, v: &super::volumes::Volume) {
+        let mut c = self.volume_sizes_cache.lock().unwrap_or_else(|e| e.into_inner());
+        c.generation = c.generation.wrapping_add(1);
+        c.measured_at = None;
+        c.dirty.remove(&v.name);
+        if v.options.is_empty() {
+            c.sizes.entry(v.name.clone()).or_insert(0);
+            c.save();
+        }
+    }
+
+    /// Removes a deleted volume from the persisted size map and bumps generation.
+    fn forget_volume_size(&self, name: &str) {
+        let mut c = self.volume_sizes_cache.lock().unwrap_or_else(|e| e.into_inner());
+        c.generation = c.generation.wrapping_add(1);
+        c.measured_at = None;
+        c.dirty.remove(name);
+        if c.sizes.remove(name).is_some() {
+            c.save();
+        }
+    }
+
+    /// Marks mounted local volumes dirty when a container using them starts,
+    /// exits, is removed, or receives `docker cp` writes.
+    pub(super) fn mark_volumes_dirty<'a>(&self, names: impl IntoIterator<Item = &'a String>) {
+        let names: Vec<String> = names.into_iter().cloned().collect();
+        if names.is_empty() {
+            return;
+        }
+        let local_set: HashSet<String> = self
+            .volume_list()
+            .into_iter()
+            .filter(|v| v.options.is_empty())
+            .map(|v| v.name)
+            .collect();
+        let mut c = self.volume_sizes_cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut any = false;
+        for name in names {
+            if local_set.contains(&name) {
+                c.dirty.insert(name);
+                any = true;
+            }
+        }
+        if any {
+            c.generation = c.generation.wrapping_add(1);
+            c.measured_at = None;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_volume_sizes_cache_at(&self, at: std::time::Instant, du_volumes: HashMap<String, u64>) {
+        let volumes = self.volume_list();
+        let mut c = self.volume_sizes_cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut next = HashMap::with_capacity(volumes.len());
+        for v in &volumes {
+            if v.options.is_empty() {
+                next.insert(v.name.clone(), du_volumes.get(&v.name).copied().unwrap_or(0));
+            }
+        }
+        c.measured_at = Some(at);
+        c.sizes = next;
+        c.dirty.clear();
+        c.save();
+    }
+
+    /// Queries `(in_use, capacity)` of the guest data disk while the VM is
+    /// awake without waking a sleeping VM.
+    #[cfg(target_os = "macos")]
+    pub fn disk_usage_if_awake(&self) -> Option<(u64, u64)> {
+        self.awake()?.disk_usage().ok()
+    }
+
+    /// Wakes the VM if asleep and runs an online `FITRIM` on the guest data
+    /// disk without stopping containers. Returns `(trimmed, in_use, capacity)`.
+    #[cfg(target_os = "macos")]
+    pub fn trim_disk(&self) -> io::Result<(u64, u64, u64)> {
+        self.vm()?.trim_disk()
     }
 
     /// Whether the VM is running right now.
@@ -2357,6 +3328,7 @@ impl Engine {
                 start_owed: false,
                 paused: false,
                 extra_ips: Vec::new(),
+                first_if: None,
                 extra_ifs: Vec::new(),
                 ip6: None,
                 extra_ip6s: Vec::new(),
@@ -2434,26 +3406,11 @@ impl Engine {
         }
         let json = {
             let st = self.lock();
-            let saved: Vec<Saved> = st
+            let saved: Vec<SavedRef<'_>> = st
                 .containers
                 .values()
                 .filter(|c| !c.spec.auto_remove)
-                .map(|c| Saved {
-                    id: c.id.clone(),
-                    name: c.name.clone(),
-                    spec: c.spec.clone(),
-                    layers: c.layers.clone(),
-                    created_ns: ns(c.created),
-                    status: c.status,
-                    started_ns: c.started.map(ns),
-                    finished_ns: c.finished.map(ns),
-                    exit_code: c.exit_code,
-                    oom_killed: c.oom_killed,
-                    vm_stopped: c.vm_stopped,
-                    stopped_by_user: c.stopped_by_user,
-                    restart_count: c.restart_count,
-                    health: st.health.get(&c.id).map(|h| h.health.clone()),
-                })
+                .map(|c| SavedRef::from_container(c, st.health.get(&c.id).map(|h| &h.health)))
                 .collect();
             serde_json::to_vec(&saved)
         };
@@ -2579,91 +3536,114 @@ impl Engine {
                     log.append(stream, ns(SystemTime::now()), data);
                 } else if let Some(e) = st.execs.get_mut(id) {
                     e.attached.retain(|tx| tx.send((stream, data.to_vec())).is_ok());
+                } else if let Some(tx) = st.steps.get(id) {
+                    let _ = tx.send(StepEvent::Output(stream, data.to_vec()));
                 }
             }
             Event::Exited { id, code, oom } => {
-                let mut st = self.lock();
-                if let Some(e) = st.execs.get_mut(id) {
-                    e.running = false;
-                    e.exit_code = Some(code);
-                    e.pid = 0;
-                    e.attached.clear();
-                    let (container, exec_id, internal) = (e.container_id.clone(), e.id.clone(), e.config.internal);
+                // Drop and unpublish `c.forwards` outside `self.state` BEFORE
+                // transitioning `c.status` to `Exited` or notifying
+                // `self.changed`, so a rapid `docker restart` / `stop && start`
+                // never binds against still-open sockets or has its new DNAT
+                // rules wiped by a delayed `Forwards::drop` -> `Unpublish`
+                // (#649). Loop in case a concurrent `start`/`connect`/
+                // `set_ports` installed forwards while the lock was released.
+                let (restart_in, persist, exited_name, actor, start_owed, remove, anon, removed_log, removed_layers, touched_volumes) = loop {
+                    let mut st = self.lock();
+                    if let Some(tx) = st.steps.remove(id) {
+                        let _ = tx.send(StepEvent::Exited { code, oom });
+                        return;
+                    }
+                    if let Some(e) = st.execs.get_mut(id) {
+                        e.running = false;
+                        e.exit_code = Some(code);
+                        e.pid = 0;
+                        e.attached.clear();
+                        let (container, exec_id, internal) = (e.container_id.clone(), e.id.clone(), e.config.internal);
+                        drop(st);
+                        self.changed.notify_all();
+                        if !internal {
+                            self.emit_container("exec_die", &container, &[("execID", exec_id), ("exitCode", code.to_string())]);
+                        }
+                        return;
+                    }
+                    if let Some(closed_ports) = st.containers.get_mut(id).and_then(|c| c.forwards.take()) {
+                        drop(st);
+                        // Closing listeners joins their threads: never under the lock.
+                        drop(closed_ports);
+                        continue;
+                    }
+                    let mut restart_in = None;
+                    let mut persist = false;
+                    let mut exited_name = None;
+                    let actor = st.containers.get(id).map(|c| (c.spec.image.clone(), container_attrs(c)));
+                    // Exited before its start made it live: its `start` first.
+                    let start_owed = st.containers.get_mut(id).is_some_and(|c| std::mem::take(&mut c.start_owed));
+                    // Docker stops a container's healthcheck when it exits.
+                    if let Some(h) = st.health.get_mut(id) {
+                        close_monitor(h);
+                    }
+                    let mut touched_volumes = Vec::new();
+                    let remove = match st.containers.get_mut(id) {
+                        Some(c) => {
+                            touched_volumes = c.spec.volumes.iter().chain(&c.spec.anon_volumes).cloned().collect();
+                            c.status = Status::Exited;
+                            c.exit_code = code;
+                            c.pid = 0;
+                            c.oom_killed = oom;
+                            // Stopped by the daemon's shutdown, not by the app.
+                            c.vm_stopped = SHUTTING_DOWN.load(std::sync::atomic::Ordering::SeqCst);
+                            exited_name = Some(c.name.clone());
+                            c.exits += 1;
+                            c.live = false;
+                            if let Some(ip) = c.ip.take() {
+                                self.release_ip(&c.spec.network_mode, ip);
+                            }
+                            for (net, ip) in std::mem::take(&mut c.extra_ips) {
+                                self.release_ip(&net, ip);
+                            }
+                            c.first_if = None;
+                            c.extra_ifs.clear();
+                            self.release_ip6s(c);
+                            c.paused = false;
+                            c.finished = Some(SystemTime::now());
+                            // Dropping the senders ends every attach stream.
+                            c.attached.clear();
+                            lock_log(&c.log).end_follow();
+                            persist = !c.spec.auto_remove;
+                            let p = &c.spec.restart;
+                            let wants = match p.name.as_str() {
+                                "always" | "unless-stopped" => !c.stopped_by_user,
+                                "on-failure" => code != 0 && !c.stopped_by_user && (p.max_retries == 0 || c.restart_count < p.max_retries),
+                                _ => false,
+                            };
+                            // Not for the engine's own stop (Stop, the VM's sleep on
+                            // request): Start brings those back.
+                            let engine_stop = SHUTTING_DOWN.load(std::sync::atomic::Ordering::SeqCst) || self.parking.load(std::sync::atomic::Ordering::SeqCst) || self.is_stopped();
+                            if wants && !c.spec.auto_remove && !engine_stop {
+                                let backoff = restart_backoff(c.restart_count);
+                                c.restart_count = c.restart_count.saturating_add(1);
+                                c.restart_pending = true;
+                                restart_in = Some(backoff);
+                            }
+                            c.spec.auto_remove
+                        }
+                        None => false,
+                    };
+                    let mut anon = Vec::new();
+                    let mut removed_log = None;
+                    let mut removed_layers = Vec::new();
+                    if remove {
+                        if let Some(c) = st.containers.remove(id) {
+                            anon = c.spec.anon_volumes;
+                            removed_log = Some(c.log);
+                            removed_layers = c.layers;
+                        }
+                        note_removed(&mut st, id, code);
+                    }
                     drop(st);
-                    self.changed.notify_all();
-                    if !internal {
-                        self.emit_container("exec_die", &container, &[("execID", exec_id), ("exitCode", code.to_string())]);
-                    }
-                    return;
-                }
-                let mut restart_in = None;
-                let mut persist = false;
-                let mut closed_ports = None;
-                let mut exited_name = None;
-                let actor = st.containers.get(id).map(|c| (c.spec.image.clone(), container_attrs(c)));
-                // Exited before its start made it live: its `start` first.
-                let start_owed = st.containers.get_mut(id).is_some_and(|c| std::mem::take(&mut c.start_owed));
-                // Docker stops a container's healthcheck when it exits.
-                if let Some(h) = st.health.get_mut(id) {
-                    close_monitor(h);
-                }
-                let remove = match st.containers.get_mut(id) {
-                    Some(c) => {
-                        c.status = Status::Exited;
-                        c.exit_code = code;
-                        c.pid = 0;
-                        c.oom_killed = oom;
-                        // Stopped by the daemon's shutdown, not by the app.
-                        c.vm_stopped = SHUTTING_DOWN.load(std::sync::atomic::Ordering::SeqCst);
-                        exited_name = Some(c.name.clone());
-                        c.exits += 1;
-                        c.live = false;
-                        if let Some(ip) = c.ip.take() {
-                            self.release_ip(&c.spec.network_mode, ip);
-                        }
-                        for (net, ip) in std::mem::take(&mut c.extra_ips) {
-                            self.release_ip(&net, ip);
-                        }
-                        c.extra_ifs.clear();
-                        self.release_ip6s(c);
-                        c.paused = false;
-                        closed_ports = c.forwards.take();
-                        c.finished = Some(SystemTime::now());
-                        // Dropping the senders ends every attach stream.
-                        c.attached.clear();
-                        lock_log(&c.log).end_follow();
-                        persist = !c.spec.auto_remove;
-                        let p = &c.spec.restart;
-                        let wants = match p.name.as_str() {
-                            "always" | "unless-stopped" => !c.stopped_by_user,
-                            "on-failure" => code != 0 && !c.stopped_by_user && (p.max_retries == 0 || c.restart_count < p.max_retries),
-                            _ => false,
-                        };
-                        // Not for the engine's own stop (Stop, the VM's sleep on
-                        // request): Start brings those back.
-                        let engine_stop = SHUTTING_DOWN.load(std::sync::atomic::Ordering::SeqCst) || self.parking.load(std::sync::atomic::Ordering::SeqCst) || self.is_stopped();
-                        if wants && !c.spec.auto_remove && !engine_stop {
-                            let backoff = restart_backoff(c.restart_count);
-                            c.restart_count = c.restart_count.saturating_add(1);
-                            c.restart_pending = true;
-                            restart_in = Some(backoff);
-                        }
-                        c.spec.auto_remove
-                    }
-                    None => false,
+                    break (restart_in, persist, exited_name, actor, start_owed, remove, anon, removed_log, removed_layers, touched_volumes);
                 };
-                let mut anon = Vec::new();
-                let mut removed_log = None;
-                let mut removed_layers = Vec::new();
-                if remove {
-                    if let Some(c) = st.containers.remove(id) {
-                        anon = c.spec.anon_volumes;
-                        removed_log = Some(c.log);
-                        removed_layers = c.layers;
-                    }
-                    note_removed(&mut st, id, code);
-                }
-                drop(st);
                 // Relieve the balloon and log the exit outside `self.state` so
                 // neither `memory_target`, `link` nor `stopping_ops` is ever
                 // nested under it, and before the exit is reported to waiters.
@@ -2681,8 +3661,6 @@ impl Engine {
                         self.emit_container_with("destroy", id, &image, attrs, &[]);
                     }
                 }
-                // Closing listeners joins their threads: never under the lock.
-                drop(closed_ports);
                 if let Some(log) = removed_log {
                     lock_log(&log).remove();
                 }
@@ -2691,6 +3669,7 @@ impl Engine {
                 // reader), since that asks the VM, and vm() waits for this
                 // reader when the VM was just lost.
                 let forgotten: Vec<String> = self.unshared(anon).into_iter().filter(|v| self.forget_volume(v)).collect();
+                self.mark_volumes_dirty(&touched_volumes);
                 if !forgotten.is_empty() && let Some(me) = self.me.get().and_then(Weak::upgrade) {
                     let _ = std::thread::Builder::new().name("kiri-volume-rm".into()).spawn(move || {
                         if let Ok(vm) = me.vm() {
@@ -2737,12 +3716,15 @@ impl Engine {
             Event::Pressure { mem_available_kib, mem_stall } => {
                 self.mem_available_kib.store(mem_available_kib, std::sync::atomic::Ordering::Relaxed);
                 self.memory_stall.store(mem_stall, std::sync::atomic::Ordering::Relaxed);
+                self.pressure_events.fetch_add(1, std::sync::atomic::Ordering::Release);
                 self.grow_memory();
             }
             Event::Lost => {
                 let end = vm_end(self.sleeping.load(std::sync::atomic::Ordering::SeqCst), SHUTTING_DOWN.load(std::sync::atomic::Ordering::SeqCst));
                 let crashed = end == VmEnd::Crashed;
                 let mut st = self.lock();
+                // A step waiting on the VM hears it went: its channel closes.
+                st.steps.clear();
                 let mut closed = Vec::new();
                 for c in st.containers.values_mut() {
                     closed.extend(c.forwards.take());
@@ -2752,6 +3734,7 @@ impl Engine {
                     for (net, ip) in std::mem::take(&mut c.extra_ips) {
                         self.release_ip(&net, ip);
                     }
+                    c.first_if = None;
                     c.extra_ifs.clear();
                     self.release_ip6s(c);
                     c.paused = false;
@@ -2797,6 +3780,7 @@ impl Engine {
                 self.k8s_fwd.lock().unwrap_or_else(|e| e.into_inner()).clear();
                 self.k8s_routes.lock().unwrap_or_else(|e| e.into_inner()).take();
                 *self.uplink.lock().unwrap_or_else(|e| e.into_inner()) = serde_json::Value::Null;
+                super::ports::set_shared_nat_active(None);
                 self.changed.notify_all();
                 match end {
                     // sleep_if_idle says why it slept.
@@ -2818,46 +3802,86 @@ impl Engine {
         }
     }
 
-    /// Every second: read what the guest holds and, on the Mac, give it that
-    /// plus headroom through the balloon, the rest back to macOS. Pressure
-    /// events grow it at once in between. On a Linux host there is no
-    /// balloon and nothing to give back: the reading is all, and it takes in
-    /// this process too, which runs beside the containers there.
-    fn start_balloon(self: &Arc<Self>) {
-        if std::env::var_os("KIRI_NO_BALLOON").is_some() {
+    fn active_containers(&self) -> usize {
+        self.lock().containers.values().filter(|c| c.status == Status::Running).count()
+    }
+
+    fn balloon_enabled(&self) -> bool {
+        self.balloon_enabled.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn memory_min(&self) -> u64 {
+        self.memory_min.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Updates memory telemetry from a guest `Stats` sample and, when
+    /// `apply_balloon` is true, computes and applies the next balloon target.
+    fn record_balloon_stats(
+        &self,
+        balloon_state: &mut BalloonState,
+        stats: &kiri_proto::Stats,
+        active_containers: usize,
+        pressure: bool,
+        apply_balloon: bool,
+        now: std::time::Instant,
+        set_target: impl FnOnce(u64),
+    ) {
+        let mut target = self.memory_target.lock().unwrap_or_else(|e| e.into_inner());
+        let ceiling = self.ceiling();
+        let used = estimate_used(stats, ceiling, *target, if cfg!(target_os = "macos") { 0 } else { self_rss() });
+        self.memory_used.store(used, std::sync::atomic::Ordering::Relaxed);
+        self.mem_available_kib.store(stats.mem_available_kib, std::sync::atomic::Ordering::Relaxed);
+        self.memory_stall.store(stats.mem_stall, std::sync::atomic::Ordering::Relaxed);
+        self.oom_kills.store(stats.oom_kills, std::sync::atomic::Ordering::Relaxed);
+        if !apply_balloon {
+            balloon_state.reset();
             return;
         }
+        let policy = BalloonPolicy { ceiling, active_containers, memory_min: self.memory_min() };
+        if let Some(next) = balloon_state.next_target_at(stats, used, policy, *target, pressure, now) {
+            *target = next;
+            set_target(next);
+        }
+    }
+
+    /// Every second: read what the guest holds and, on the Mac (unless
+    /// ballooning is disabled via `vm.json`'s `"balloon": false` or
+    /// `KIRI_NO_BALLOON`), give it what it needs plus proportional headroom
+    /// through the balloon, returning the rest to macOS. Even when ballooning
+    /// is disabled, stats polling keeps updating `memory_used`,
+    /// `mem_available_kib`, `memory_stall` and `oom_kills`. Pressure events
+    /// grow it at once in between. On a Linux host there is no balloon and
+    /// nothing to give back: the reading is all, and it takes in this process
+    /// too, which runs beside the containers there.
+    fn start_balloon(self: &Arc<Self>) {
         let me = Arc::downgrade(self);
         let _ = std::thread::Builder::new().name("kiri-balloon".into()).spawn(move || {
             let mut balloon_state = BalloonState::default();
+            let mut last_pressure = 0u64;
             loop {
                 std::thread::sleep(Duration::from_secs(1));
                 let Some(engine) = me.upgrade() else { return };
                 let Some(vm) = engine.awake() else {
                     balloon_state.reset();
+                    last_pressure = engine.pressure_events.load(std::sync::atomic::Ordering::Acquire);
                     continue;
                 };
                 let Ok(stats) = vm.stats() else { continue };
-                let mut target = engine.memory_target.lock().unwrap_or_else(|e| e.into_inner());
-                let ceiling = engine.ceiling();
-                let used = estimate_used(&stats, ceiling, *target, if cfg!(target_os = "macos") { 0 } else { self_rss() });
-                engine.memory_used.store(used, std::sync::atomic::Ordering::Relaxed);
-                engine.mem_available_kib.store(stats.mem_available_kib, std::sync::atomic::Ordering::Relaxed);
-                engine.memory_stall.store(stats.mem_stall, std::sync::atomic::Ordering::Relaxed);
-                engine.oom_kills.store(stats.oom_kills, std::sync::atomic::Ordering::Relaxed);
-                if !cfg!(target_os = "macos") {
-                    continue;
-                }
-                if let Some(next) = balloon_state.next_target(&stats, used, ceiling, *target) {
-                    *target = next;
+                // Count running containers outside `memory_target` to preserve lock ordering.
+                let active_containers = engine.active_containers();
+                let cur_pressure = engine.pressure_events.load(std::sync::atomic::Ordering::Acquire);
+                let pressure = cur_pressure != last_pressure;
+                last_pressure = cur_pressure;
+                let apply_balloon = cfg!(target_os = "macos") && engine.balloon_enabled();
+                engine.record_balloon_stats(&mut balloon_state, &stats, active_containers, pressure, apply_balloon, std::time::Instant::now(), |next| {
                     vm.set_memory_target(next);
-                }
+                });
             }
         });
     }
 
     fn grow_memory(&self) {
-        if !cfg!(target_os = "macos") {
+        if !cfg!(target_os = "macos") || !self.balloon_enabled() {
             return;
         }
         // Take `link` before `memory_target`, matching `start_balloon`.
@@ -3042,6 +4066,18 @@ impl Engine {
         Ok(image_named(self.store.images()?, name))
     }
 
+    /// Finds an image by the name a client used, holding every blob it
+    /// references ([`kiri_image::Store::hold_image`]) before releasing the
+    /// index lock so a concurrent tag replacement or removal cannot delete
+    /// them before the caller reads the config or sends layers.
+    pub fn image_pinned(&self, name: &str) -> io::Result<Option<(Image, Vec<kiri_image::store::Pin>)>> {
+        self.store.with_images(|images| {
+            let image = image_named(images.to_vec(), name)?;
+            let pins = self.store.hold_image(&image);
+            Some((image, pins))
+        })
+    }
+
     /// The config Labels of each of `images`, which must be the whole image
     /// list (`store.images()`): a config is read from disk only the first
     /// time it is seen, and entries for images not in the list are dropped.
@@ -3156,53 +4192,65 @@ impl Engine {
         send(&keep)
     }
 
-    /// Sends the guest every layer of these (digest, media type) it doesn't
-    /// have unpacked, from the blob store.
+    /// Sends the guest every layer of these `(digest, expected_diff_id)` it
+    /// doesn't already have unpacked with the matching `diff_id`.
     fn ensure_layers<'a>(&self, vm: &VmLink, layers: impl Iterator<Item = (&'a str, &'a str)>) -> io::Result<()> {
         let _one_at_a_time = self.layers.lock().unwrap_or_else(|e| e.into_inner());
-        for (digest, media_type) in layers {
-            if !vm.has_layer(digest)? {
-                vm.send_layer(digest, media_type, &self.store.blob_path(digest)?)?;
+        for (digest, expected_diff_id) in layers {
+            let _blob_pin = self.store.pin(digest);
+            if !vm.has_layer(digest, expected_diff_id)? {
+                // Checked first: a blob changed on disk since it was
+                // verified is hashed again, and a damaged one is never sent.
+                vm.send_layer(digest, expected_diff_id, &self.store.verified_blob_path(digest)?)?;
             }
         }
         Ok(())
     }
 
-    /// A container's layers back in the guest before it runs again: the
-    /// guest deletes an unpacked layer at boot when it isn't whole (an unpack
-    /// cut short, or one from before layers were marked whole), and a
-    /// container created before that would otherwise fail to start with
-    /// "layer ... is not unpacked". The media type comes from any image with
-    /// the layer; a layer no image has any more can't be sent again.
+    /// Ensures a container's layers are unpacked in the guest with their
+    /// verified `diff_id`s before it starts again or is copied from.
     fn restore_layers(&self, vm: &VmLink, layers: &[String]) -> Result<(), Error> {
-        let mut missing = Vec::new();
+        let mut missing: Vec<(&str, String)> = Vec::new();
         for digest in layers {
-            if !vm.has_layer(digest)? {
-                missing.push(digest);
+            let expected = match self.store.known_diff_id(digest) {
+                Some(d) => Some(d),
+                None if self.store.blob_path(digest).is_ok_and(|p| p.is_file()) => Some(self.store.diff_id(digest).map_err(io::Error::from)?),
+                None => None,
+            };
+            let want = expected.as_deref().unwrap_or("");
+            if !vm.has_layer(digest, want)? {
+                let Some(want) = expected else {
+                    return Err(Error::Conflict(format!(
+                        "layer {digest} is gone from the engine and no image has it any more: remove this container and create it again"
+                    )));
+                };
+                missing.push((digest.as_str(), want));
             }
         }
-        // The usual case: nothing to send, and no need to read the image index.
         if missing.is_empty() {
             return Ok(());
         }
-        let images = self.store.images()?;
-        let mut wanted = Vec::with_capacity(missing.len());
-        for digest in missing {
-            let Some(l) = images.iter().flat_map(|i| &i.layers).find(|l| &l.digest == digest) else {
-                return Err(Error::Conflict(format!("layer {digest} is gone from the engine and no image has it any more: remove this container and create it again")));
-            };
-            wanted.push((l.digest.as_str(), l.media_type.as_str()));
+        let mut pins = Vec::with_capacity(missing.len());
+        for (digest, _) in &missing {
+            pins.push(self.store.pin(digest));
+            if !self.store.blob_path(digest)?.is_file() {
+                return Err(Error::Conflict(format!(
+                    "layer {digest} is gone from the engine and no image has it any more: remove this container and create it again"
+                )));
+            }
         }
-        Ok(self.ensure_layers(vm, wanted.into_iter())?)
+        Ok(self.ensure_layers(vm, missing.iter().map(|(d, w)| (*d, w.as_str())))?)
     }
 
     /// Records a container and makes sure its layers are in the guest, so
     /// `start` has nothing left to do but run it.
     pub fn create(&self, name: Option<String>, spec: Spec, image: &Image) -> Result<String, Error> {
         let _pin = self.pin_layers(image.layers.iter().map(|l| l.digest.as_str()));
+        let _blob_pins = self.store.hold_image(image);
         if !image.layers.is_empty() {
+            let diff_ids = self.store.checked_diff_ids(image)?;
             let vm = self.vm()?;
-            self.ensure_layers(&vm, image.layers.iter().map(|l| (l.digest.as_str(), l.media_type.as_str())))?;
+            self.ensure_layers(&vm, image.layers.iter().zip(&diff_ids).map(|(l, d)| (l.digest.as_str(), d.as_str())))?;
         }
         let id = random_hex(32);
         let persist = !spec.auto_remove;
@@ -3257,6 +4305,7 @@ impl Engine {
                 start_owed: false,
                 paused: false,
                 extra_ips: Vec::new(),
+                first_if: None,
                 extra_ifs: Vec::new(),
                 ip6: None,
                 extra_ip6s: Vec::new(),
@@ -3420,11 +4469,23 @@ impl Engine {
             (out.0, out.1, out.2, out.3, out.4, (out.5.0, out.5.1, earlier, halted))
         };
         self.clear_stopping_op(&id);
+        self.mark_volumes_dirty(spec.volumes.iter().chain(&spec.anon_volumes));
         let (gate, exits, earlier, halted_at_claim) = gate;
         // A bind source that is a link is followed again at every start, as
         // Docker does: re-pointing it between runs (a `current` release
-        // link) mounts the new target.
-        spec.mounts = super::api::fresh_bind_sources(&spec.mounts, &spec.mount_info);
+        // link) mounts the new target; stale pre-fix mounts are refused here.
+        spec.mounts = match super::api::revalidate_and_refresh_mounts(self, &spec.mounts, &spec.mount_info) {
+            Ok(m) => m,
+            Err(e) => {
+                self.fail_start(&id, &spec, &e);
+                return Err(e);
+            }
+        };
+        super::api::refresh_ssh_agent_mounts(&spec.mount_info);
+        #[cfg(target_os = "macos")]
+        if spec.mounts.iter().any(|m| m.starts_with("/mnt/mac/")) {
+            super::watch::notify();
+        }
         let mut hostname = if spec.hostname.is_empty() { id[..12].to_owned() } else { spec.hostname.clone() };
         let mut domainname = spec.domainname.clone();
         // `--network container:<id>`: that container's namespace, hostname
@@ -3479,6 +4540,14 @@ impl Engine {
                 return Err(e);
             }
         };
+        let host_binding = match bridge_host_binding(net.as_ref(), &spec.ports) {
+            Ok(d) => d,
+            Err(e) => {
+                let e = Error::BadRequest(e);
+                self.fail_start(&id, &spec, &e);
+                return Err(e);
+            }
+        };
         let mut dns_names: Vec<String> = Vec::new();
         let mut net6_opts: Vec<String> = Vec::new();
         let (bridge, ip, prefix, gateway) = match net.as_ref().map(|n| n.driver.as_str()) {
@@ -3522,6 +4591,12 @@ impl Engine {
                         }
                         if n.no_ipv4 {
                             net6_opts.push(format!("{}=1", kiri_proto::net_opts::NO_IPV4));
+                        }
+                        if n.no_gateway4() {
+                            net6_opts.push(format!("{}=1", kiri_proto::net_opts::NO_GATEWAY4));
+                        }
+                        if n.icc_disabled() {
+                            net6_opts.push(format!("{}=1", kiri_proto::net_opts::NO_ICC));
                         }
                         net6_opts.push(format!("{}={}", kiri_proto::net_opts::NETWORK, n.name));
                     }
@@ -3569,6 +4644,7 @@ impl Engine {
         if ip != [0; 4] {
             if let Some(c) = self.lock().containers.get_mut(&id) {
                 c.ip = Some(ip);
+                c.first_if = Some(0);
             }
         }
         // A restarted container keeps its writable layer, so only --rm deletes it.
@@ -3588,27 +4664,42 @@ impl Engine {
             flags |= run_flags::INIT;
         }
         flags |= spec.security_flags();
-        // Every container can reach the Mac, as with Docker Desktop and OrbStack.
-        // --add-host and links come first: /etc/hosts takes the first match,
-        // so `--add-host host.docker.internal:IP` overrides Kiri's, as on Docker.
+        let attach_extra_nets = !spec.extra_networks.is_empty()
+            && flags & (run_flags::NET_HOST | run_flags::NET_NONE) == 0
+            && joined.is_none();
+        if attach_extra_nets {
+            flags |= run_flags::HOLD_EXEC;
+        }
+        // Every container can reach the Mac (or Windows host on WSL 2), as with
+        // Docker Desktop and OrbStack. --add-host and links come first:
+        // /etc/hosts takes the first match, so `--add-host host.docker.internal:IP`
+        // overrides Kiri's, as on Docker.
         let mut hosts = spec.extra_hosts.clone();
         hosts.extend(links);
-        hosts.push(format!("{}\thost.docker.internal host.kiri.internal", super::ports::HOST_ADDR));
-        hosts.push(format!("{}\tgateway.docker.internal", super::ports::HOST_ADDR));
+        let host_ip = if crate::hostrelay::wsl_host_active() {
+            crate::hostrelay::WSL_HOST_ADDR_STR
+        } else {
+            super::ports::HOST_ADDR
+        };
+        hosts.push(format!("{host_ip}\thost.docker.internal host.kiri.internal"));
+        hosts.push(format!("{host_ip}\tgateway.docker.internal"));
         let mut opts = net_opts(&spec, joined.as_deref(), &domainname);
         opts.extend(net6_opts);
         opts.extend(pid_joined.map(|t| format!("{}={t}", kiri_proto::net_opts::PIDNS)));
-        let net_args = kiri_proto::Net { bridge: &bridge, ip, prefix, gateway, extra_hosts: &hosts, dns_names: &dns_names, opts: &opts };
         // Joining a host-network container is the host's namespace too: its
         // net.* sysctls would change the whole VM (or Linux host).
         let joined_host = joined_mode.is_some_and(|m| self.lock_networks().find(&m).is_some_and(|n| n.driver == "host"));
-        let host_opts = match spec.guest_opts(flags & run_flags::NET_HOST != 0 || joined_host) {
+        let mut host_opts = match spec.start_opts(flags & run_flags::NET_HOST != 0 || joined_host) {
             Ok(o) => o,
             Err(e) => {
                 self.fail_start(&id, &spec, &e);
                 return Err(e);
             }
         };
+        let container_name = self.lock().containers.get(&id).map(|c| c.name.clone()).unwrap_or_default();
+        if let Some(opt) = k8s_timer_slack_opt(&container_name, &spec) {
+            host_opts.push(opt);
+        }
         if let Err(e) = self.restore_layers(&vm, &layers) {
             self.fail_start(&id, &spec, &e);
             return Err(e);
@@ -3642,11 +4733,34 @@ impl Engine {
             return Err(e);
         }
         let cancelled = || gate.0.cancel.load(std::sync::atomic::Ordering::SeqCst);
-        let started = if cancelled() {
-            Err(io::Error::other("cancelled before it reached the guest"))
-        } else {
+        let run_once = || {
+            let net_args = kiri_proto::Net { bridge: &bridge, ip, prefix, gateway, extra_hosts: &hosts, dns_names: &dns_names, opts: &opts };
             vm.run(&id, &layers, &argv, &spec.env, &spec.cwd, &spec.user, &hostname, flags, net_args, &spec.mounts, &spec.limits.wire(), spec.caps, &host_opts, &seccomp, &gate.0.cancel)
         };
+        let mut started = if cancelled() {
+            Err(io::Error::other("cancelled before it reached the guest"))
+        } else {
+            run_once()
+        };
+        // `VmLink::layers` avoids redundant `LayerQuery` round-trips on hot starts;
+        // if an unpacked layer was deleted on the guest's disk while the VM stayed
+        // up (`start-restores-layer`), evict its cached digests, re-query/re-send
+        // the missing layer(s), and retry once.
+        if let Err(ref e) = started
+            && !cancelled()
+            && is_missing_unpacked_layer_error(&e.to_string())
+        {
+            vm.forget_layers(&layers);
+            if let Err(restore_err) = self.restore_layers(&vm, &layers) {
+                self.fail_start(&id, &spec, &restore_err);
+                return Err(restore_err);
+            }
+            started = if cancelled() {
+                Err(io::Error::other("cancelled before it reached the guest"))
+            } else {
+                run_once()
+            };
+        }
         if let Ok(pid) = started
             && let Some(c) = self.lock().containers.get_mut(&id).filter(|c| c.status == Status::Running)
         {
@@ -3669,24 +4783,54 @@ impl Engine {
             }
             return Err(cancelled_start_error(gate.0.cancelled_by(), &id).unwrap_or(Error::Io(e)));
         }
+        if attach_extra_nets {
+            for (i, extra) in spec.extra_networks.iter().enumerate() {
+                let n = i as u32 + 1;
+                let sync = self.names_sync(&id);
+                let _order = sync.as_ref().map(|m| m.lock().unwrap_or_else(|e| e.into_inner()));
+                match self.attach_network(&vm, &id, n, extra, false) {
+                    Ok((net, ip, ip6)) => {
+                        if let Some(c) = self.lock().containers.get_mut(&id) {
+                            c.extra_ips.push((net.name.clone(), ip));
+                            c.extra_ifs.push((net.name.clone(), n));
+                            if let Some(a) = ip6 {
+                                c.extra_ip6s.push((net.name, a));
+                            }
+                        }
+                    }
+                    Err(e) => crate::diag::warn!("container not attached to a network", id = &id[..12], network = extra.name, error = format!("{e:?}")),
+                }
+            }
+            if let Err(e) = vm.start_exec(&id) {
+                crate::diag::warn!("container start_exec failed", id = &id[..12], error = e);
+            }
+        }
         // Before anything below, which may itself exec (a health probe),
-        // and after the pid is set.
+        // and after the pid and all configured networks are in place: order
+        // port publishing against operations waiting on the start gate.
+        let sync = self.names_sync(&id);
+        let order = sync.as_ref().map(|m| m.lock().unwrap_or_else(|e| e.into_inner()));
         drop(gate);
         if let (true, Some((rows, cols))) = (spec.tty, size) {
             let _ = vm.resize(&id, rows, cols);
         }
-        if flags & (run_flags::NET_HOST | run_flags::NET_NONE) == 0 && joined.is_none() {
-            for (i, extra) in spec.extra_networks.iter().enumerate() {
-                if let Err(e) = self.attach_extra(&vm, &id, i as u32 + 1, extra) {
-                    crate::diag::warn!("container not attached to a network", id = &id[..12], network = extra.name, error = format!("{e:?}"));
-                }
-            }
-        }
         // A container that left all its networks keeps its `-p` bindings
         // but has no address for them, as on Docker, where it publishes none.
-        if !spec.ports.is_empty() && flags & run_flags::NET_NONE == 0 {
-            let target = if flags & run_flags::NET_HOST != 0 { [127, 0, 0, 1] } else { ip };
-            match super::ports::start(vm.clone(), &id, &spec.ports, target) {
+        // On a Linux host, `--network host` is the daemon's own network
+        // namespace, so published ports are discarded at start as on Docker
+        // and the container binds them itself (#764); on macOS it runs in the
+        // VM's network namespace, so the Mac still forwards to 127.0.0.1 there.
+        let forward_mode = if flags & run_flags::NET_HOST != 0 {
+            "host"
+        } else if flags & run_flags::NET_NONE != 0 || joined.is_some() {
+            "none"
+        } else {
+            spec.network_mode.as_str()
+        };
+        if !spec.ports.is_empty()
+            && let Some(target) = port_forward_target(forward_mode, Some(ip), cfg!(target_os = "linux"))
+        {
+            match super::ports::start(vm.clone(), &id, &spec.ports, target, host_binding) {
                 Ok(fw) => {
                     let mut st = self.lock();
                     if let Some(c) = st.containers.get_mut(&id).filter(|c| c.status == Status::Running && !vm.is_disconnected()) {
@@ -3708,6 +4852,7 @@ impl Engine {
                 }
             }
         }
+        drop(order);
         if vm.is_disconnected() {
             self.fail_start(&id, &spec, &"the VM stopped");
             return Err(Error::Io(io::Error::other("the VM stopped")));
@@ -4000,6 +5145,8 @@ impl Engine {
             for (net, ip) in std::mem::take(&mut c.extra_ips) {
                 self.release_ip(&net, ip);
             }
+            c.first_if = None;
+            c.extra_ifs.clear();
             self.release_ip6s(c);
         }
         if !spec.auto_remove && st.containers.get(id).is_some_and(|c| c.vm_stopped) {
@@ -4095,23 +5242,49 @@ impl Engine {
         self.lock_networks().allocate6(&n.name, super::network::parse_ip6(want), &avoid).map_err(Error::Conflict)
     }
 
-    /// Where `<host>` (a `*.kiri.localhost` name) should go: the container
-    /// and the ports that could be its web port (domains.rs picks one).
-    /// Names are the container name, or `<service>.<project>` for Compose
-    /// services.
+    /// Where `<host>` (a `*.kiri.localhost` or `*.kiri.local` name) should go:
+    /// deterministic 3-tier resolution ordered by `(c.created, &c.id)` so a
+    /// container's `dev.kiri.domain` label can never shadow another container's
+    /// name/ID or Compose `<service>.<project>`, nor blackhole routing via an
+    /// unroutable `--network none` container.
     pub fn route(&self, host: &str) -> Option<super::domains::Target> {
-        let host = host.split(':').next()?.to_ascii_lowercase();
+        let host = super::domains::parse_host_name(host)?;
         let name = host.strip_suffix(".kiri.localhost").or_else(|| host.strip_suffix(".kiri.local"))?.to_owned();
+        if !valid_domain_name(&name) {
+            return None;
+        }
         let st = self.lock();
-        let c = st.containers.values().find(|c| {
-            c.status == Status::Running && {
-                let label = |k: &str| c.spec.labels.get(k).and_then(|v| v.as_str()).unwrap_or("");
-                let service = format!("{}.{}", label("com.docker.compose.service"), label("com.docker.compose.project"));
-                // `dev.kiri.domain=api.myapp` (comma-separated for several) picks the names.
-                let chosen = label(DOMAIN_LABEL).split(',').map(|d| own_name(d.trim())).any(|d| !d.is_empty() && d.eq_ignore_ascii_case(&name));
-                chosen || c.name.eq_ignore_ascii_case(&name) || service.eq_ignore_ascii_case(&name) || (name.len() >= 12 && c.id.starts_with(&name))
-            }
-        })?;
+        let mut running: Vec<&Container> = st.containers.values().filter(|c| c.status == Status::Running).collect();
+        running.sort_by(|a, b| (a.created, &a.id).cmp(&(b.created, &b.id)));
+        fn label_of<'a>(c: &'a Container, k: &str) -> &'a str {
+            c.spec.labels.get(k).and_then(|v| v.as_str()).unwrap_or("")
+        }
+
+        // Tier 1: container name or >= 12-char container ID prefix.
+        let tier1 = running
+            .iter()
+            .copied()
+            .find(|c| c.name.eq_ignore_ascii_case(&name) || (name.len() >= 12 && c.id.starts_with(&name)));
+        // Tier 2: Compose `<service>.<project>` when both labels are non-empty.
+        let tier2 = || {
+            running.iter().copied().find(|c| {
+                let s = label_of(c, "com.docker.compose.service");
+                let p = label_of(c, "com.docker.compose.project");
+                !s.is_empty() && !p.is_empty() && format!("{s}.{p}").eq_ignore_ascii_case(&name)
+            })
+        };
+        // Tier 3: routable container (`--network host` or assigned IP) matching `dev.kiri.domain`.
+        let tier3 = || {
+            running.iter().copied().find(|c| {
+                (c.spec.network_mode == "host" || c.ip.is_some())
+                    && label_of(c, DOMAIN_LABEL)
+                        .split(',')
+                        .map(own_name)
+                        .any(|d| !d.is_empty() && d.eq_ignore_ascii_case(&name))
+            })
+        };
+
+        let c = tier1.or_else(tier2).or_else(tier3)?;
         let ip = if c.spec.network_mode == "host" { [127, 0, 0, 1] } else { c.ip? };
         Some(super::domains::Target {
             ip,
@@ -4128,6 +5301,42 @@ impl Engine {
         let c = st.containers.get_mut(id).unwrap();
         c.status = Status::Running;
         c.ip = Some(ip);
+        c.first_if = Some(0);
+    }
+
+    /// Checks whether a `/proc/<pid>/cgroup` snapshot belongs to one of this
+    /// engine's currently running containers under a root-owned `kiri/<id>`
+    /// cgroup directory (#127). Prevents unprivileged host `unshare -Um` +
+    /// `newuidmap` processes from impersonating containers on `docker.container.sock`.
+    #[cfg(target_os = "linux")]
+    pub fn has_running_container_cgroup(&self, cgroup_text: &str) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        for line in cgroup_text.lines() {
+            let Some((_, rest)) = line.split_once(':') else { continue };
+            let Some((_, rel_path)) = rest.split_once(':') else { continue };
+            if !rel_path.starts_with('/') {
+                continue;
+            }
+            let segs: Vec<&str> = rel_path.split('/').filter(|s| !s.is_empty()).collect();
+            for i in 1..segs.len() {
+                let id = segs[i];
+                if segs[i - 1] != "kiri" || id.len() != 64 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+                    continue;
+                }
+                let is_running = self.lock().containers.get(id).is_some_and(|c| c.status == Status::Running);
+                if !is_running {
+                    continue;
+                }
+                let prefix = format!("/sys/fs/cgroup/{}", segs[..=i].join("/"));
+                let parent = format!("/sys/fs/cgroup/{}", segs[..i].join("/"));
+                if std::fs::symlink_metadata(&prefix).is_ok_and(|m| m.is_dir() && m.uid() == 0)
+                    && std::fs::symlink_metadata(&parent).is_ok_and(|m| m.is_dir() && m.uid() == 0)
+                {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// For the Finder view (macOS).
@@ -4202,23 +5411,331 @@ impl Engine {
             let c = st.containers.get(&id).expect("resolved");
             (id, c.layers.clone(), c.spec.clone())
         };
-        let (mounts, flags) = copy_mounts_and_flags(&spec, op, flags);
+        let (mounts, flags) = copy_mounts_and_flags(self, &spec, op, flags)?;
         let vm = self.vm()?;
+        self.restore_layers(&vm, &layers)?;
         let stream = vm.connect(kiri_proto::COPY_PORT)?;
         let mut out = Vec::new();
         kiri_proto::encode_copy(&mut out, op, &id, path, flags, &layers, &mounts);
         std::io::Write::write_all(&mut std::fs::File::from(stream.fd.try_clone()?), &out)?;
+        if op == kiri_proto::copy_op::IN {
+            self.mark_volumes_dirty(spec.volumes.iter().chain(&spec.anon_volumes));
+        }
         Ok(stream)
+    }
+
+    /// Runs a build step to its end and returns its exit code, its output
+    /// passed to `output` as it comes. A container on the normal runtime
+    /// (the same start as `docker run`, Docker's default capabilities and
+    /// seccomp filter, hostname `buildkitsandbox`), but not in the container
+    /// list. Its writable layer stays until [`Engine::step_remove`], for
+    /// [`Engine::step_layer`].
+    pub fn step_run(&self, step: &StepSpec<'_>, cancelled: &dyn Fn() -> bool, output: &mut dyn FnMut(Stream, &[u8])) -> Result<(i32, bool), Error> {
+        let vm = self.vm()?;
+        self.ensure_layers(&vm, step.layers.iter().chain(step.mount_layers).map(|(d, m)| (d.as_str(), m.as_str())))?;
+        // stdin is a pipe closed at once, as BuildKit gives a RUN (a fifo
+        // that reads end of file), not /dev/null.
+        let mut flags = run_flags::STEP | run_flags::STDIN;
+        if step.privileged {
+            // BuildKit's insecure mode: every capability, no seccomp filter,
+            // the host's devices, /sys and the cgroups writable, as runc's
+            // privileged spec, which is what `docker run --privileged` gets.
+            flags |= run_flags::PRIVILEGED;
+        }
+        let mut lease = None;
+        let (bridge, ip, prefix, gateway) = match step.network {
+            StepNetwork::Host => {
+                flags |= run_flags::NET_HOST;
+                (String::new(), [0; 4], 0, [0; 4])
+            }
+            StepNetwork::None => {
+                flags |= run_flags::NET_NONE;
+                (String::new(), [0; 4], 0, [0; 4])
+            }
+            StepNetwork::Bridge => {
+                let n = {
+                    let mut nets = self.lock_networks();
+                    nets.settle("bridge").map_err(Error::Conflict)?;
+                    nets.find("bridge").cloned().ok_or_else(|| Error::NotFound("network bridge not found".into()))?
+                };
+                let avoid = self.wanted_addresses(&n.name);
+                let ip = self.lock_networks().allocate_avoiding(&n.name, &avoid).ok_or_else(|| Error::Conflict(format!("no free address left on network {}", n.name)))?;
+                lease = Some((n.name.clone(), ip));
+                (n.bridge.clone(), ip, n.prefix, n.gateway)
+            }
+        };
+        let opts: Vec<String> = lease.iter().map(|(n, _)| format!("{}={n}", kiri_proto::net_opts::NETWORK)).collect();
+        let net = kiri_proto::Net { bridge: &bridge, ip, prefix, gateway, extra_hosts: &[], dns_names: &[], opts: &opts };
+        let layers: Vec<String> = step.layers.iter().map(|(d, _)| d.clone()).collect();
+        let (tx, rx) = mpsc::channel();
+        self.lock().steps.insert(step.id.to_owned(), tx);
+        // A step fills no volume, so its start is never held back
+        // (`Engine::cancel_start` is for containers): nothing sets this.
+        let no_cancel = std::sync::atomic::AtomicBool::new(false);
+        let started = vm.run(step.id, &layers, step.argv, step.env, step.cwd, step.user, step.hostname, flags, net, step.mounts, &kiri_proto::Limits::default(), 0, step.opts, &[], &no_cancel);
+        let result = match started {
+            Err(e) => {
+                self.lock().steps.remove(step.id);
+                Err(Error::Io(e))
+            }
+            Ok(_) => {
+                // A cancelled build kills the step (its init, so the whole
+                // pid namespace goes) and waits for its exit, as BuildKit
+                // kills a step's process on cancel; a step that does not
+                // exit within 10 s of the kill is left to the VM.
+                let mut killed: Option<std::time::Instant> = None;
+                loop {
+                    if std::mem::take(&mut flags) != 0 {
+                        let _ = vm.close_stdin(step.id);
+                    }
+                    match rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                        Ok(StepEvent::Output(stream, data)) => output(stream, &data),
+                        Ok(StepEvent::Exited { code, oom }) => break Ok((code, oom)),
+                        Err(mpsc::RecvTimeoutError::Timeout) => match killed {
+                            None if cancelled() => {
+                                let _ = vm.kill(step.id, libc::SIGKILL as u32);
+                                killed = Some(std::time::Instant::now());
+                            }
+                            Some(t) if t.elapsed() > std::time::Duration::from_secs(10) => {
+                                self.lock().steps.remove(step.id);
+                                break Err(Error::Io(io::Error::other("the cancelled step did not exit")));
+                            }
+                            _ => {}
+                        },
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break Err(Error::Io(io::Error::other("the VM stopped while the step ran"))),
+                    }
+                }
+            }
+        };
+        if let Some((net, ip)) = lease {
+            self.release_ip(&net, ip);
+        }
+        result
+    }
+
+    /// Opens the stream of a finished step's layer (`copy_op::STEP_LAYER`);
+    /// `mount_targets` are where the step had mounts, one per line.
+    pub fn step_layer(&self, id: &str, layers: &[String], mount_targets: &str) -> Result<kiri_vmm::VsockStream, Error> {
+        let vm = self.vm()?;
+        let stream = vm.connect(kiri_proto::COPY_PORT)?;
+        let mut out = Vec::new();
+        kiri_proto::encode_copy(&mut out, kiri_proto::copy_op::STEP_LAYER, id, mount_targets, 0, layers, &[]);
+        std::io::Write::write_all(&mut std::fs::File::from(stream.fd.try_clone()?), &out)?;
+        Ok(stream)
+    }
+
+    /// Keeps a finished step's writable folder in the guest as the unpacked
+    /// layer `digest` (`copy_op::STEP_ADOPT`), so the next step on it needs
+    /// no copy of the layer from the host. Its tar is in the store already.
+    #[allow(dead_code)]
+    pub fn step_adopt(&self, id: &str, digest: &str) -> Result<(), Error> {
+        self.step_adopt_opts(id, digest, true)
+    }
+
+    pub fn step_adopt_opts(&self, id: &str, digest: &str, sync: bool) -> Result<(), Error> {
+        let vm = self.vm()?;
+        let stream = vm.connect(kiri_proto::COPY_PORT)?;
+        let flags = if sync { 0 } else { kiri_proto::copy_flags::NO_SYNC };
+        let mut out = Vec::new();
+        kiri_proto::encode_copy::<&str>(&mut out, kiri_proto::copy_op::STEP_ADOPT, id, digest, flags, &[], &[]);
+        let mut f = std::fs::File::from(stream.fd.try_clone()?);
+        std::io::Write::write_all(&mut f, &out)?;
+        let frame = super::api::guest_frame(&mut f)?;
+        match kiri_proto::decode(&frame) {
+            Ok(kiri_proto::Msg::CopyDone) => Ok(()),
+            Ok(kiri_proto::Msg::Error(m)) => Err(Error::Io(io::Error::other(m.to_owned()))),
+            other => Err(Error::Io(io::Error::other(format!("unexpected answer from the guest: {other:?}")))),
+        }
+    }
+
+    /// Adopts a finished step's `upper` folder directly into `layers/<digest>`
+    /// (`copy_op::STEP_ADOPT_EPHEMERAL`), validating `.wh.` / overlay xattrs,
+    /// cleaning runtime mount stubs, and returning encoded `folder_times`
+    /// without reading file bodies or streaming a tar.
+    pub fn step_adopt_ephemeral(&self, id: &str, digest: &str, layers: &[String], mount_targets: &str) -> Result<kiri_vmm::VsockStream, Error> {
+        let vm = self.vm()?;
+        let stream = vm.connect(kiri_proto::COPY_PORT)?;
+        let mut out = Vec::new();
+        kiri_proto::encode_copy(&mut out, kiri_proto::copy_op::STEP_ADOPT_EPHEMERAL, id, &format!("{digest}\n{mount_targets}"), 0, layers, &[]);
+        std::io::Write::write_all(&mut std::fs::File::from(stream.fd.try_clone()?), &out)?;
+        Ok(stream)
+    }
+
+    /// Commits staged build layers (`+digest`) with one `syncfs` barrier and/or
+    /// deletes ephemeral builder layers (`-digest`).
+    pub fn sync_build_layers(&self, ops: &[String]) -> Result<(), Error> {
+        if ops.is_empty() {
+            return Ok(());
+        }
+        let Some(vm) = self.awake() else {
+            return Ok(());
+        };
+        let stream = vm.connect(kiri_proto::COPY_PORT)?;
+        let mut out = Vec::new();
+        kiri_proto::encode_copy(&mut out, kiri_proto::copy_op::SYNC_LAYERS, "-", "", 0, ops, &[]);
+        let mut f = std::fs::File::from(stream.fd.try_clone()?);
+        std::io::Write::write_all(&mut f, &out)?;
+        let frame = super::api::guest_frame(&mut f)?;
+        match kiri_proto::decode(&frame) {
+            Ok(kiri_proto::Msg::CopyDone) => Ok(()),
+            Ok(kiri_proto::Msg::Error(m)) => Err(Error::Io(io::Error::other(m.to_owned()))),
+            other => Err(Error::Io(io::Error::other(format!("unexpected answer from the guest: {other:?}")))),
+        }
+    }
+
+    /// Ensures `layers` `(digest, expected_diff_id)` are unpacked in the guest
+    /// layer store so Linux `mount_view` can stack them directly.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(super) fn ensure_build_layers<'a>(&self, layers: impl Iterator<Item = (&'a str, &'a str)>) -> Result<(), Error> {
+        let vm = self.vm()?;
+        Ok(self.ensure_layers(&vm, layers)?)
+    }
+
+    /// Unpacks a build-created tar layer into the guest layer store via
+    /// `COPY_PORT` (`LAYER_UNPACK` + `NO_SYNC`) without stalling `agent::serve_loop`
+    /// or calling `syncfs`.
+    pub fn unpack_build_tar(&self, digest: &str, blob_path: &std::path::Path) -> Result<(), Error> {
+        let vm = self.vm()?;
+        if vm.has_layer(digest, digest)? {
+            return Ok(());
+        }
+        let stream = vm.connect(kiri_proto::COPY_PORT)?;
+        let mut out = Vec::new();
+        kiri_proto::encode_copy::<&str>(
+            &mut out,
+            kiri_proto::copy_op::LAYER_UNPACK,
+            "-",
+            &format!("{digest}\napplication/vnd.oci.image.layer.v1.tar"),
+            kiri_proto::copy_flags::CHUNKED | kiri_proto::copy_flags::NO_SYNC,
+            &[],
+            &[],
+        );
+        let mut f = std::fs::File::from(stream.fd.try_clone()?);
+        std::io::Write::write_all(&mut f, &out)?;
+        let mut blob = std::fs::File::open(blob_path)?;
+        super::api::send_chunks(&mut blob, &mut f)?;
+        let frame = super::api::guest_frame(&mut f)?;
+        match kiri_proto::decode(&frame) {
+            Ok(kiri_proto::Msg::CopyDone) => {}
+            Ok(kiri_proto::Msg::Error(m)) => return Err(Error::Io(io::Error::other(m.to_owned()))),
+            other => return Err(Error::Io(io::Error::other(format!("unexpected answer from the guest: {other:?}")))),
+        }
+        let mut line = Vec::with_capacity(80);
+        loop {
+            let mut b = [0u8; 1];
+            std::io::Read::read_exact(&mut f, &mut b)?;
+            if b[0] == b'\n' {
+                break;
+            }
+            line.push(b[0]);
+            if line.len() > 128 {
+                return Err(Error::Io(io::Error::other("guest diff_id line too long")));
+            }
+        }
+        let got = String::from_utf8_lossy(&line);
+        let ok = got.trim() == digest;
+        std::io::Write::write_all(&mut f, if ok { b"y" } else { b"n" })?;
+        let frame2 = super::api::guest_frame(&mut f)?;
+        match kiri_proto::decode(&frame2) {
+            Ok(kiri_proto::Msg::CopyDone) if ok => Ok(()),
+            Ok(kiri_proto::Msg::Error(m)) => Err(Error::Io(io::Error::other(m.to_owned()))),
+            _ => Err(Error::Io(io::Error::other(format!("layer {digest} unpacked as {got}")))),
+        }
+    }
+
+    /// Makes the guest's unpacked layer `new` from its layer `base`
+    /// (`copy_op::LAYER_DELTA`): every file of `base` not in `removed` is
+    /// hard-linked, then `delta` (every folder entry and every new or
+    /// changed entry of `new`'s tar, in tar order) is unpacked over it. Only
+    /// the delta's bytes cross to the guest. The layer's full tar must be in
+    /// the store as well, for push, save and a guest that lost the layer.
+    // The large-context COPY (take_copy_layer_from) is its caller; until it
+    // lands only the guest side is used, by its own test.
+    #[allow(dead_code)]
+    pub fn layer_delta(&self, base: &str, new: &str, removed: &[String], delta: &mut dyn io::Read) -> Result<(), Error> {
+        self.layer_delta_opts(base, new, removed, delta, true)
+    }
+
+    pub fn layer_delta_opts(&self, base: &str, new: &str, removed: &[String], delta: &mut dyn io::Read, sync: bool) -> Result<(), Error> {
+        let vm = self.vm()?;
+        let stream = vm.connect(kiri_proto::COPY_PORT)?;
+        let mut flags = kiri_proto::copy_flags::CHUNKED;
+        if !sync {
+            flags |= kiri_proto::copy_flags::NO_SYNC;
+        }
+        let mut out = Vec::new();
+        kiri_proto::encode_copy(&mut out, kiri_proto::copy_op::LAYER_DELTA, "-", &format!("{base}\n{new}"), flags, removed, &[]);
+        let mut f = std::fs::File::from(stream.fd.try_clone()?);
+        std::io::Write::write_all(&mut f, &out)?;
+        super::api::send_chunks(delta, &mut f)?;
+        let frame = super::api::guest_frame(&mut f)?;
+        match kiri_proto::decode(&frame) {
+            Ok(kiri_proto::Msg::CopyDone) => Ok(()),
+            Ok(kiri_proto::Msg::Error(m)) => Err(Error::Io(io::Error::other(m.to_owned()))),
+            other => Err(Error::Io(io::Error::other(format!("unexpected answer from the guest: {other:?}")))),
+        }
+    }
+
+    /// What a pull gives each layer's blob to, so the guest unpacks the
+    /// layer while it downloads (`copy_op::LAYER_UNPACK`); None when there
+    /// is no VM up to take them (a `docker pull` does not wake it: the
+    /// layers are sent at first use then, as before).
+    ///
+    /// Only for the native builder ([`kiri_image::Store::use_native_checks`]):
+    /// with it switched off a pull does what it did before the builder,
+    /// with no guest involved.
+    pub fn layer_tee(&self) -> Option<GuestUnpack> {
+        if !self.store.native_checks() {
+            return None;
+        }
+        self.awake().map(|vm| GuestUnpack { vm, diff_ids: self.store.diff_ids() })
+    }
+
+    /// Sends the guest the layer (blob digest, expected diff_id) if it lacks
+    /// it, then sets these xattrs on its unpacked copy (`copy_op::LAYER_XATTRS`,
+    /// lines `path\tname\thex`): what a COPY's files carry beyond what the
+    /// layer tar keeps, for the later steps that see the layer in place.
+    pub fn layer_xattrs(&self, digest: &str, expected_diff_id: &str, lines: &[String]) -> Result<(), Error> {
+        let vm = self.vm()?;
+        self.ensure_layers(&vm, std::iter::once((digest, expected_diff_id)))?;
+        let stream = vm.connect(kiri_proto::COPY_PORT)?;
+        let mut out = Vec::new();
+        kiri_proto::encode_copy(&mut out, kiri_proto::copy_op::LAYER_XATTRS, "-", digest, 0, lines, &[]);
+        let mut f = std::fs::File::from(stream.fd.try_clone()?);
+        std::io::Write::write_all(&mut f, &out)?;
+        let frame = super::api::guest_frame(&mut f)?;
+        match kiri_proto::decode(&frame) {
+            Ok(kiri_proto::Msg::CopyDone) => Ok(()),
+            Ok(kiri_proto::Msg::Error(m)) => Err(Error::Io(io::Error::other(m.to_owned()))),
+            other => Err(Error::Io(io::Error::other(format!("unexpected answer from the guest: {other:?}")))),
+        }
+    }
+
+    /// Deletes a step's files in the guest.
+    pub fn step_remove(&self, id: &str) {
+        if let Some(vm) = self.awake() {
+            let _ = vm.remove(id);
+        }
     }
 
     /// Running containers' domains, for the router's "not found" page.
     pub fn domains(&self) -> Vec<String> {
         let suffix = if super::dns::installed() { "kiri.local" } else { "kiri.localhost" };
         let mut v = self.each(|c| {
-            let chosen = c.spec.labels.get(DOMAIN_LABEL).and_then(|v| v.as_str()).map(|d| own_name(d.split(',').next().unwrap_or("").trim()).to_owned());
-            (c.status == Status::Running).then(|| format!("{}.{suffix}", chosen.filter(|d| !d.is_empty()).unwrap_or_else(|| c.name.clone())))
+            if c.status != Status::Running || (c.spec.network_mode != "host" && c.ip.is_none()) {
+                return None;
+            }
+            let chosen = c
+                .spec
+                .labels
+                .get(DOMAIN_LABEL)
+                .and_then(|v| v.as_str())
+                .and_then(|raw| raw.split(',').map(own_name).find(|d| !d.is_empty()));
+            let base = chosen.or_else(|| valid_domain_name(&c.name).then(|| c.name.to_ascii_lowercase()))?;
+            Some(format!("{base}.{suffix}"))
         });
         v.sort();
+        v.dedup();
         v
     }
 
@@ -4227,7 +5744,7 @@ impl Engine {
         let canonical = self.lock_networks().find(network).map(|n| n.name.clone()).unwrap_or_default();
         self.each(|c| {
             let theirs = self.lock_networks().find(&c.spec.network_mode).map(|n| n.name.clone()).unwrap_or_default();
-            if theirs == canonical {
+            if !c.spec.left_all_networks && theirs == canonical {
                 return Some((c.id.clone(), c.name.clone(), c.ip, c.ip6));
             }
             c.spec.extra_networks.iter().any(|x| x.name == canonical).then(|| {
@@ -4368,13 +5885,20 @@ impl Engine {
     }
 
     /// SIGTERM, then SIGKILL after `timeout` if it is still running.
-    /// Plugs a running container into one more network as `eth{n}`.
-    fn attach_extra(&self, vm: &VmLink, id: &str, n: u32, extra: &ExtraNetwork) -> Result<(), Error> {
-        // Held from the name read to the network being recorded, so a rename
-        // lands before (and the guest then has the new name) or after (and
-        // renames this network too).
-        let sync = self.names_sync(id);
-        let _order = sync.as_ref().map(|m| m.lock().unwrap_or_else(|e| e.into_inner()));
+    fn release_attached_ips(&self, net_name: &str, ip: Option<[u8; 4]>, ip6: Option<[u8; 16]>) {
+        if let Some(ip) = ip {
+            self.release_ip(net_name, ip);
+        }
+        if let Some(a) = ip6 {
+            self.lock_networks().release6(net_name, a);
+        }
+    }
+
+    /// Allocates addresses and plugs a running container into `extra` as
+    /// `eth{n}`. Caller must hold `names_sync` for `id`. Does not mutate
+    /// container state; returns `(net, ip, ip6)` so the caller can commit them
+    /// or roll back if the container exited or ports could not be bound.
+    fn attach_network(&self, vm: &VmLink, id: &str, n: u32, extra: &ExtraNetwork, is_first: bool) -> Result<(super::network::Network, [u8; 4], Option<[u8; 16]>), Error> {
         let net = {
             let mut nets = self.lock_networks();
             nets.settle(&extra.name).map_err(Error::Conflict)?;
@@ -4390,17 +5914,31 @@ impl Engine {
                 self.lock_networks().allocate_avoiding(&net.name, &avoid).ok_or_else(|| Error::Conflict(format!("no free address left on network {}", net.name)))?
             }
         };
-        let off6 = self.lock().containers.get(id).is_some_and(|c| c.spec.ipv6_disabled(&format!("eth{n}")));
+        let (off6, names) = {
+            let st = self.lock();
+            let Some(c) = st.containers.get(id).filter(|c| c.status == Status::Running) else {
+                drop(st);
+                self.release_ip(&net.name, ip);
+                return Err(Error::Conflict(format!("Container {} is not running", &id[..12])));
+            };
+            let off6 = c.spec.ipv6_disabled(&format!("eth{n}"));
+            let names = if net.builtin() {
+                Vec::new()
+            } else {
+                let host = if is_first && !c.spec.hostname.is_empty() { c.spec.hostname.clone() } else { c.short_id().to_owned() };
+                let mut v = vec![c.name.clone(), host];
+                v.extend(extra.aliases.iter().cloned());
+                v
+            };
+            (off6, names)
+        };
         let ip6 = match if off6 { Ok(None) } else { self.allocate_ip6(&net, &extra.ipv6_address) } {
             Ok(a) => a,
             Err(e) => {
-                self.lock_networks().release(&net.name, ip);
+                self.release_ip(&net.name, ip);
                 return Err(e);
             }
         };
-        let (name, hostname) = self.lock().containers.get(id).map(|c| (c.name.clone(), c.short_id().to_owned())).unwrap_or_default();
-        let mut names = vec![name, hostname];
-        names.extend(extra.aliases.iter().cloned());
         let mut opts: Vec<String> = if extra.mac_address.is_empty() { Vec::new() } else { vec![format!("{}={}", kiri_proto::net_opts::MAC, extra.mac_address)] };
         if let (Some(a), Some(v)) = (ip6, &net.v6) {
             opts.push(format!("{}={}/{}", kiri_proto::net_opts::IP6, super::network::ip6_str(a), v.prefix));
@@ -4412,23 +5950,18 @@ impl Engine {
         if net.no_ipv4 {
             opts.push(format!("{}=1", kiri_proto::net_opts::NO_IPV4));
         }
+        if net.no_gateway4() {
+            opts.push(format!("{}=1", kiri_proto::net_opts::NO_GATEWAY4));
+        }
+        if net.icc_disabled() {
+            opts.push(format!("{}=1", kiri_proto::net_opts::NO_ICC));
+        }
         opts.push(format!("{}={}", kiri_proto::net_opts::NETWORK, net.name));
         if let Err(e) = vm.net_attach(id, n, &net.bridge, ip, net.prefix, net.gateway, &names, &opts) {
-            let mut nets = self.lock_networks();
-            nets.release(&net.name, ip);
-            if let Some(a) = ip6 {
-                nets.release6(&net.name, a);
-            }
+            self.release_attached_ips(&net.name, Some(ip), ip6);
             return Err(Error::Io(e));
         }
-        if let Some(c) = self.lock().containers.get_mut(id) {
-            c.extra_ips.push((net.name.clone(), ip));
-            c.extra_ifs.push((net.name.clone(), n));
-            if let Some(a) = ip6 {
-                c.extra_ip6s.push((net.name.clone(), a));
-            }
-        }
-        Ok(())
+        Ok((net, ip, ip6))
     }
 
     /// `docker network connect`.
@@ -4436,57 +5969,98 @@ impl Engine {
         // After the start, as when the guest answered nothing else during
         // it, so this and the start's own networks are numbered in turn.
         let id = self.resolve_after_start(key)?;
+        // Serializes name reads/updates and runtime attachment with disconnect
+        // and rename so neither overwrites the other's DNS names or state.
+        let sync = self.names_sync(&id);
+        let _order = sync.as_ref().map(|m| m.lock().unwrap_or_else(|e| e.into_inner()));
         let net = self.lock_networks().find(network).cloned().ok_or_else(|| Error::NotFound(format!("network {network} not found")))?;
+        if net.driver != "bridge" {
+            return Err(Error::BadRequest(format!("only bridge networks can be connected, not {}", net.driver)));
+        }
         if let Some(ip) = super::network::parse_ip(&ipv4_address) {
             net.check_static(ip).map_err(Error::BadRequest)?;
         }
         if let Some(ip) = super::network::parse_ip6(&ipv6_address) {
             net.check_static6(ip).map_err(Error::BadRequest)?;
         }
-        let (n, running) = {
+        let extra = ExtraNetwork { name: net.name.clone(), aliases, ipv4_address, ipv6_address, mac_address };
+        let (n, was_left_all, ports) = {
             let mut st = self.lock();
             let c = st.containers.get_mut(&id).ok_or_else(|| gone(&id))?;
-            if c.spec.first_network_is(&net.name) || c.spec.extra_networks.iter().any(|x| x.name == net.name) {
+            if (!c.spec.left_all_networks && c.spec.first_network_is(&net.name)) || c.spec.extra_networks.iter().any(|x| x.name == net.name) {
                 return Err(Error::Conflict(format!("endpoint with name {} already exists in network {}", c.name, net.name)));
             }
-            // It left every network it had: the one it joins becomes its
-            // first, which a start sets up as such. A running one has only
-            // loopback and its resolver set for no network, which a plug-in
-            // alone would not change.
-            if c.spec.left_all_networks {
-                if c.status == Status::Running {
-                    return Err(Error::Conflict(format!("Kiri cannot connect a running container that left all its networks to {}; stop the container first", net.name)));
+            let was_left_all = c.spec.left_all_networks;
+            if !was_left_all && matches!(c.spec.network_mode.as_str(), "host" | "none") {
+                return Err(Error::BadRequest(format!("container cannot be connected to {} while on {}", net.name, c.spec.network_mode)));
+            }
+            if !was_left_all && c.spec.network_mode.starts_with("container:") {
+                return Err(Error::BadRequest("container sharing network namespace with another container or host cannot be connected to any other network".into()));
+            }
+            if c.status != Status::Running {
+                if was_left_all {
+                    c.spec.join_first_network(extra);
+                } else {
+                    c.spec.extra_networks.push(extra);
                 }
-                c.spec.join_first_network(ExtraNetwork { name: net.name.clone(), aliases, ipv4_address, ipv6_address, mac_address });
                 drop(st);
                 self.save();
                 self.emit_network("connect", &net, &id);
                 return Ok(());
             }
-            if matches!(c.spec.network_mode.as_str(), "host" | "none") {
-                return Err(Error::BadRequest(format!("container cannot be connected to {} while on {}", net.name, c.spec.network_mode)));
-            }
-            if c.spec.network_mode.starts_with("container:") {
-                return Err(Error::BadRequest("container sharing network namespace with another container or host cannot be connected to any other network".into()));
-            }
-            c.spec.extra_networks.push(ExtraNetwork { name: net.name.clone(), aliases, ipv4_address, ipv6_address, mac_address });
-            // The lowest eth number not in use: a disconnect may have freed
-            // one below the top.
-            let n = (1..).find(|n| !c.extra_ifs.iter().any(|(_, x)| x == n)).expect("a free number");
-            (n, c.status == Status::Running)
+            let min = if was_left_all { 0 } else { 1 };
+            let Some(n) = free_eth(c, min) else {
+                return Err(Error::Conflict(format!("container {} has no free interface number left to attach network {}", c.name, net.name)));
+            };
+            let ports = if was_left_all { c.spec.ports.clone() } else { Vec::new() };
+            (n, was_left_all, ports)
         };
-        self.save();
-        if running {
-            let extra = self.lock().containers.get(&id).and_then(|c| c.spec.extra_networks.last().cloned()).ok_or_else(|| gone(&id))?;
-            let vm = self.vm()?;
-            if let Err(e) = self.attach_extra(&vm, &id, n, &extra) {
-                if let Some(c) = self.lock().containers.get_mut(&id) {
-                    c.spec.extra_networks.retain(|x| x.name != net.name);
+        let vm = self.vm()?;
+        let (attached_net, ip, ip6) = self.attach_network(&vm, &id, n, &extra, was_left_all)?;
+        let fw = if was_left_all && !ports.is_empty() {
+            let started = bridge_host_binding(Some(&attached_net), &ports)
+                .map_err(Error::BadRequest)
+                .and_then(|d| super::ports::start(vm.clone(), &id, &ports, ip, d).map_err(|e| Error::Conflict(e.to_string())));
+            match started {
+                Ok(fw) => Some(fw),
+                Err(e) => {
+                    let _ = vm.net_detach(&id, n, &attached_net.bridge, ip);
+                    self.release_attached_ips(&attached_net.name, Some(ip), ip6);
+                    return Err(e);
                 }
-                return Err(e);
+            }
+        } else {
+            None
+        };
+        {
+            let mut st = self.lock();
+            if let Some(c) = st.containers.get_mut(&id).filter(|c| c.status == Status::Running && !vm.is_disconnected()) {
+                if was_left_all {
+                    c.spec.join_first_network(extra);
+                    c.ip = Some(ip);
+                    c.ip6 = ip6;
+                    c.first_if = Some(n);
+                    c.forwards = fw;
+                } else {
+                    c.spec.extra_networks.push(extra);
+                    c.extra_ips.push((attached_net.name.clone(), ip));
+                    c.extra_ifs.push((attached_net.name.clone(), n));
+                    if let Some(a) = ip6 {
+                        c.extra_ip6s.push((attached_net.name.clone(), a));
+                    }
+                }
+            } else {
+                drop(st);
+                drop(fw);
+                if !vm.is_disconnected() {
+                    let _ = vm.net_detach(&id, n, &attached_net.bridge, ip);
+                }
+                self.release_attached_ips(&attached_net.name, Some(ip), ip6);
+                return Err(Error::Conflict(format!("Container {} is not running", &id[..12])));
             }
         }
-        self.emit_network("connect", &net, &id);
+        self.save();
+        self.emit_network("connect", &attached_net, &id);
         Ok(())
     }
 
@@ -4499,7 +6073,23 @@ impl Engine {
         let sync = self.names_sync(&id);
         let _order = sync.as_ref().map(|m| m.lock().unwrap_or_else(|e| e.into_inner()));
         let net = self.lock_networks().find(network).cloned().ok_or_else(|| Error::NotFound(format!("network {network} not found")))?;
-        let (n, ip) = {
+        enum Detached {
+            Extra {
+                n: Option<u32>,
+                ip: Option<[u8; 4]>,
+            },
+            First {
+                n: Option<u32>,
+                ip: Option<[u8; 4]>,
+                ip6: Option<[u8; 16]>,
+                old_fw: Option<super::ports::Forwards>,
+                rebind_ports: Vec<super::ports::Binding>,
+                rebind_default: Result<Option<std::net::IpAddr>, String>,
+                new_target: Option<[u8; 4]>,
+                running: bool,
+            },
+        }
+        let work = {
             let mut st = self.lock();
             let c = st.containers.get_mut(&id).ok_or_else(|| gone(&id))?;
             if c.spec.first_network_is(&net.name) && matches!(net.name.as_str(), "host" | "none") {
@@ -4509,52 +6099,95 @@ impl Engine {
                 return Err(Error::BadRequest(format!("container cannot be disconnected from {} network", net.name)));
             }
             if c.spec.first_network_is(&net.name) {
-                // A running container's first network holds its default
-                // route, its main address (which published ports go to) and
-                // its resolver: moving those to another network while it
-                // runs needs the guest to do more than unplug it.
-                if c.status == Status::Running {
-                    return Err(Error::Conflict(format!("Kiri cannot disconnect a running container from its first network ({}); stop the container first", net.name)));
-                }
-                let left = (c.ip.take(), c.ip6.take());
+                let ip = c.ip.take();
+                let ip6 = c.ip6.take();
+                let n = c.first_if.take();
                 let nets = self.lock_networks();
                 c.spec.leave_first_network(|name| nets.find(name).is_some_and(|n| n.internal));
+                // The network the ports move to, not the one left.
+                let promoted_net = (!c.spec.left_all_networks).then(|| nets.find(&c.spec.network_mode).cloned()).flatten();
                 drop(nets);
-                drop(st);
-                // Not running, it holds no address; one left from a run that
-                // did not hand it back goes back to the pool all the same.
-                if let Some(ip) = left.0 {
-                    self.release_ip(&net.name, ip);
+                if !c.spec.left_all_networks {
+                    let promoted = c.spec.network_mode.clone();
+                    if let Some(i) = c.extra_ips.iter().position(|(x, _)| *x == promoted) {
+                        c.ip = Some(c.extra_ips.remove(i).1);
+                    }
+                    if let Some(i) = c.extra_ip6s.iter().position(|(x, _)| *x == promoted) {
+                        c.ip6 = Some(c.extra_ip6s.remove(i).1);
+                    }
+                    if let Some(i) = c.extra_ifs.iter().position(|(x, _)| *x == promoted) {
+                        c.first_if = Some(c.extra_ifs.remove(i).1);
+                    }
                 }
-                if let Some(a) = left.1 {
+                let old_fw = c.forwards.take();
+                let new_target = c.ip;
+                let running = c.status == Status::Running;
+                let rebind_ports = match &old_fw {
+                    Some(fw) if running && new_target.is_some() && !c.spec.ports.is_empty() => rebind_bindings(&c.spec.ports, &fw.bound),
+                    _ => Vec::new(),
+                };
+                let rebind_default = bridge_host_binding(promoted_net.as_ref(), &rebind_ports);
+                Detached::First { n, ip, ip6, old_fw, rebind_ports, rebind_default, new_target, running }
+            } else {
+                let Some(pos) = c.spec.extra_networks.iter().position(|x| x.name == net.name) else {
+                    return Err(Error::NotFound(format!("container {} is not connected to network {}", &id[..12], net.name)));
+                };
+                c.spec.extra_networks.remove(pos);
+                let ip = c.extra_ips.iter().position(|(x, _)| *x == net.name).map(|i| c.extra_ips.remove(i).1);
+                if let Some(i) = c.extra_ip6s.iter().position(|(x, _)| *x == net.name) {
+                    let (_, a) = c.extra_ip6s.remove(i);
                     self.lock_networks().release6(&net.name, a);
+                }
+                let n = c.extra_ifs.iter().position(|(x, _)| *x == net.name).map(|i| c.extra_ifs.remove(i).1);
+                Detached::Extra { n, ip }
+            }
+        };
+        match work {
+            Detached::Extra { n, ip } => {
+                self.save();
+                if let Some(ip) = ip {
+                    let unplugged = match (self.awake(), n) {
+                        (Some(vm), Some(n)) => vm.net_detach(&id, n, &net.bridge, ip),
+                        _ => Ok(()),
+                    };
+                    // The network is gone from the container either way: its
+                    // address goes back too, or the network can never be removed.
+                    self.release_ip(&net.name, ip);
+                    unplugged?;
+                }
+            }
+            Detached::First { n, ip, ip6, old_fw, rebind_ports, rebind_default, new_target, running } => {
+                // Closing listeners joins their threads: never under self.lock().
+                drop(old_fw);
+                let unplugged = match (self.awake(), n, ip) {
+                    (Some(vm), Some(n), Some(ip)) => vm.net_detach(&id, n, &net.bridge, ip),
+                    _ => Ok(()),
+                };
+                self.release_attached_ips(&net.name, ip, ip6);
+                if unplugged.is_ok()
+                    && running
+                    && !rebind_ports.is_empty()
+                    && let (Some(vm), Some(target)) = (self.awake(), new_target)
+                {
+                    match rebind_default.map_err(io::Error::other).and_then(|d| super::ports::start(vm.clone(), &id, &rebind_ports, target, d)) {
+                        Ok(mut fw) => {
+                            let mut st = self.lock();
+                            if let Some(c) = st.containers.get_mut(&id).filter(|c| c.status == Status::Running && c.ip == Some(target) && !vm.is_disconnected()) {
+                                restore_binding_host_ports(&c.spec.ports, &rebind_ports, &mut fw.bound);
+                                c.forwards = Some(fw);
+                            } else {
+                                drop(st);
+                                drop(fw);
+                            }
+                        }
+                        Err(e) => crate::diag::warn!("published ports could not be moved after network disconnect", id = &id[..12], error = e),
+                    }
                 }
                 self.save();
                 self.emit_network("disconnect", &net, &id);
+                unplugged?;
                 return Ok(());
             }
-            let Some(pos) = c.spec.extra_networks.iter().position(|x| x.name == net.name) else {
-                return Err(Error::NotFound(format!("container {} is not connected to network {}", &id[..12], net.name)));
-            };
-            c.spec.extra_networks.remove(pos);
-            let ip = c.extra_ips.iter().position(|(x, _)| *x == net.name).map(|i| c.extra_ips.remove(i).1);
-            if let Some(i) = c.extra_ip6s.iter().position(|(x, _)| *x == net.name) {
-                let (_, a) = c.extra_ip6s.remove(i);
-                self.lock_networks().release6(&net.name, a);
-            }
-            let n = c.extra_ifs.iter().position(|(x, _)| *x == net.name).map(|i| c.extra_ifs.remove(i).1);
-            (n, ip)
-        };
-        self.save();
-        if let Some(ip) = ip {
-            let unplugged = match (self.awake(), n) {
-                (Some(vm), Some(n)) => vm.net_detach(&id, n, &net.bridge, ip),
-                _ => Ok(()),
-            };
-            // The network is gone from the container either way: its
-            // address goes back too, or the network can never be removed.
-            self.release_ip(&net.name, ip);
-            unplugged?;
         }
         self.emit_network("disconnect", &net, &id);
         Ok(())
@@ -4604,6 +6237,11 @@ impl Engine {
         let running = {
             let mut st = self.lock();
             let c = st.containers.get_mut(&id).ok_or_else(|| gone(&id))?;
+            if c.spec.auto_remove && restart.as_ref().is_some_and(|r| r.name != "no") {
+                return Err(Error::Conflict(format!(
+                    "Cannot update container {id}: Restart policy cannot be updated because AutoRemove is enabled for the container"
+                )));
+            }
             c.spec.limits = limits;
             if let Some(r) = restart {
                 c.spec.restart = r;
@@ -4647,8 +6285,10 @@ impl Engine {
         let mode = self.lock().containers.get(&id).map(|c| c.spec.network_mode.clone()).unwrap_or_default();
         let lines = self.vm()?.listening(&id)?;
         let (reach, local) = super::ports::listening(&lines, mode == "host");
-        // With no network at all (or another container's), nothing can be published.
-        if mode == "none" || mode.starts_with("container:") {
+        // With no network of its own to forward into (none, another container's,
+        // or host networking on Linux where the container is already in the
+        // host's network namespace), nothing can be published.
+        if mode == "none" || mode.starts_with("container:") || (cfg!(target_os = "linux") && mode == "host") {
             return Ok((Vec::new(), [reach, local].concat()));
         }
         Ok((reach, local))
@@ -4657,10 +6297,12 @@ impl Engine {
     /// `docker rename`.
     /// Kiri's own: new published ports for a container. A running one keeps
     /// running: its ports are relays on the Mac, so only they are replaced.
-    /// If the new ones cannot be bound, the old ones are put back.
+    /// If the new ones cannot be bound, try to restore the old listeners.
     pub fn set_ports(&self, key: &str, ports: Vec<super::ports::Binding>) -> Result<(), Error> {
-        let id = self.resolve(key)?;
-        let (old_ports, old_fw, running, target) = {
+        let id = self.resolve_after_start(key)?;
+        let sync = self.names_sync(&id).ok_or_else(|| gone(&id))?;
+        let _order = sync.lock().unwrap_or_else(|e| e.into_inner());
+        let (old_ports, mut old_fw, forwarding) = {
             let mut st = self.lock();
             let c = st.containers.get_mut(&id).ok_or_else(|| gone(&id))?;
             if c.spec.network_mode == "none" && !ports.is_empty() {
@@ -4669,28 +6311,72 @@ impl Engine {
             if c.spec.network_mode.starts_with("container:") && !ports.is_empty() {
                 return Err(Error::BadRequest("conflicting options: port publishing and the container type network mode".into()));
             }
-            let target = if c.spec.network_mode == "host" { Some([127, 0, 0, 1]) } else { c.ip };
+            let target = port_forward_target(&c.spec.network_mode, c.ip, cfg!(target_os = "linux"));
+            // One snapshot of the network the ports forward into, for the new
+            // ports and the old ones put back. State, then networks.
+            let forwarding = if c.status == Status::Running && !ports.is_empty() && let Some(target) = target {
+                let nets = self.lock_networks();
+                let net = nets.find(&c.spec.network_mode);
+                let new_default = bridge_host_binding(net, &ports).map_err(Error::BadRequest)?;
+                let old_default = bridge_host_binding(net, &c.spec.ports);
+                Some((target, new_default, old_default))
+            } else {
+                None
+            };
             let old = std::mem::replace(&mut c.spec.ports, ports.clone());
-            (old, c.forwards.take(), c.status == Status::Running, target)
+            (old, c.forwards.take(), forwarding)
         };
+        let old_bound = old_fw.as_mut().map(|fw| std::mem::take(&mut fw.bound)).unwrap_or_default();
         // Closing listeners joins their threads: never under the lock.
         drop(old_fw);
-        if running && !ports.is_empty() {
+        if let Some((target, new_default, old_default)) = forwarding {
             let vm = self.vm()?;
-            let target = target.unwrap_or([127, 0, 0, 1]);
-            match super::ports::start(vm.clone(), &id, &ports, target) {
+            match super::ports::start(vm.clone(), &id, &ports, target, new_default) {
                 Ok(fw) => {
-                    if let Some(c) = self.lock().containers.get_mut(&id) {
-                        c.forwards = Some(fw);
-                    }
+                    let mut st = self.lock();
+                    let stale = if let Some(c) = st.containers.get_mut(&id).filter(|c| c.status == Status::Running && !vm.is_disconnected()) {
+                        c.forwards.replace(fw)
+                    } else {
+                        Some(fw)
+                    };
+                    drop(st);
+                    drop(stale);
                 }
                 Err(e) => {
-                    crate::diag::warn!("new ports not published; the old ones are kept", id = &id[..12], error = e);
-                    let back = super::ports::start(vm, &id, &old_ports, target).ok();
-                    if let Some(c) = self.lock().containers.get_mut(&id) {
+                    crate::diag::warn!("new ports not published", id = &id[..12], error = e);
+                    let back = match old_default {
+                        Ok(default) if !old_ports.is_empty() => {
+                            let rebind_ports = rebind_bindings(&old_ports, &old_bound);
+                            match super::ports::start(vm.clone(), &id, &rebind_ports, target, default) {
+                                Ok(mut fw) => {
+                                    restore_binding_host_ports(&old_ports, &rebind_ports, &mut fw.bound);
+                                    Some(fw)
+                                }
+                                Err(e) => {
+                                    crate::diag::warn!("could not rebind old published ports", id = &id[..12], error = e);
+                                    None
+                                }
+                            }
+                        }
+                        Ok(_) => None,
+                        Err(e) => {
+                            crate::diag::warn!("could not restore old published ports with invalid bridge host default", id = &id[..12], error = e);
+                            None
+                        }
+                    };
+                    let mut st = self.lock();
+                    let stale = if let Some(c) = st.containers.get_mut(&id) {
                         c.spec.ports = old_ports;
-                        c.forwards = back;
-                    }
+                        if c.status == Status::Running && !vm.is_disconnected() {
+                            std::mem::replace(&mut c.forwards, back)
+                        } else {
+                            back
+                        }
+                    } else {
+                        back
+                    };
+                    drop(st);
+                    drop(stale);
                     return Err(Error::Conflict(e.to_string()));
                 }
             }
@@ -5037,7 +6723,7 @@ impl Engine {
         *removing = removing.wrapping_add(1);
         self.emit_container("destroy", &id, &[]);
         let mut st = self.lock();
-        let removed = st.containers.remove(&id);
+        let mut removed = st.containers.remove(&id);
         // A `--rm` container that exited while the kill above waited has
         // removed itself and noted its code (137 when this kill ended it);
         // noting it again, with no record to read, told its waiters 0.
@@ -5046,6 +6732,9 @@ impl Engine {
         }
         st.execs.retain(|_, e| e.container_id != id);
         drop(st);
+        // Closing listeners joins their threads: never under the lock, and
+        // before waking waiters or returning to callers that may rebind ports.
+        drop(removed.as_mut().and_then(|c| c.forwards.take()));
         self.clear_stopping_op(&id);
         self.changed.notify_all();
         let anon = self.unshared(removed.as_ref().map(|c| c.spec.anon_volumes.clone()).unwrap_or_default());
@@ -5078,6 +6767,9 @@ impl Engine {
                 self.delete_volume_data(&v);
             }
         }
+        if let Some(c) = &removed {
+            self.mark_volumes_dirty(c.spec.volumes.iter().chain(&c.spec.anon_volumes));
+        }
         Ok(())
     }
 
@@ -5091,6 +6783,7 @@ impl Engine {
         let new = self.volume_get(name).is_none();
         let v = self.lock_volumes().ensure(name, labels, anonymous).map_err(Error::BadRequest)?;
         if new {
+            self.record_new_volume(&v);
             self.emit_volume("create", name);
         }
         Ok(v)
@@ -5099,9 +6792,20 @@ impl Engine {
     /// [`Engine::volume_ensure`] with the local driver's options, which a
     /// new volume keeps (an existing one keeps its own).
     pub fn volume_ensure_with(&self, name: &str, labels: serde_json::Value, options: std::collections::BTreeMap<String, String>) -> Result<super::volumes::Volume, Error> {
+        self.volume_ensure_with_distro(name, labels, options, None)
+    }
+
+    pub fn volume_ensure_with_distro(
+        &self,
+        name: &str,
+        labels: serde_json::Value,
+        options: std::collections::BTreeMap<String, String>,
+        wsl_distro: Option<String>,
+    ) -> Result<super::volumes::Volume, Error> {
         let new = self.volume_get(name).is_none();
-        let v = self.lock_volumes().ensure_with(name, labels, false, options).map_err(Error::BadRequest)?;
+        let v = self.lock_volumes().ensure_with_distro(name, labels, false, options, wsl_distro).map_err(Error::BadRequest)?;
         if new {
+            self.record_new_volume(&v);
             self.emit_volume("create", name);
         }
         Ok(v)
@@ -5122,10 +6826,18 @@ impl Engine {
 
     pub fn volume_remove(&self, name: &str, force: bool) -> Result<(), Error> {
         if self.volume_get(name).is_none() {
+            // Docker Engine returns 204 No Content for `DELETE /volumes/{name}?force=1`
+            // when the volume does not exist, and 404 Not Found without `force`.
+            if force {
+                return Ok(());
+            }
             return Err(Error::NotFound(format!("get {name}: no such volume")));
         }
-        let users = self.volume_users(name);
-        if !users.is_empty() && !force {
+        // A volume a container uses is refused even with `force`, as in Docker:
+        // `force` only ignores a missing volume and the damaged-list refusal below.
+        let mut users = self.volume_users(name);
+        if !users.is_empty() {
+            users.sort();
             return Err(Error::Conflict(format!("remove {name}: volume is in use - [{}]", users.join(", "))));
         }
         if !force && let Some(why) = self.refusal(&format!("Volume {name} was not removed, because the container list may be missing a container that uses it; `docker volume rm --force` removes it anyway")) {
@@ -5158,6 +6870,7 @@ impl Engine {
     fn forget_volume(&self, name: &str) -> bool {
         let forgot = self.lock_volumes().forget(name);
         if forgot {
+            self.forget_volume_size(name);
             self.emit_volume("destroy", name);
         }
         forgot
@@ -5205,17 +6918,29 @@ impl Engine {
         let exec_security;
         let (container_id, config, env) = {
             let mut st = self.lock();
-            let e = st.execs.get_mut(exec_id).ok_or_else(|| Error::NotFound(format!("No such exec instance: {exec_id}")))?;
-            if e.running || e.exit_code.is_some() {
+            let (already_ran, container_id) = {
+                let e = st.execs.get(exec_id).ok_or_else(|| Error::NotFound(format!("No such exec instance: {exec_id}")))?;
+                (e.running || e.exit_code.is_some(), e.container_id.clone())
+            };
+            if already_ran {
                 return Err(Error::Conflict("exec has already run".into()));
             }
+            match st.containers.get(&container_id) {
+                None => return Err(Error::Conflict(format!("container {} is not running", &container_id[..12]))),
+                Some(c) if c.status != Status::Running => return Err(Error::Conflict(format!("container {} is not running", &container_id[..12]))),
+                Some(c) if c.paused && !is_builder(c) => {
+                    return Err(Error::Conflict(format!("Container {} is paused, unpause the container before exec", &container_id[..12])));
+                }
+                _ => {}
+            }
+            let e = st.execs.get_mut(exec_id).expect("checked above");
             e.running = true;
             // Subscribe before the process exists, so no output is missed.
             e.attached.push(tx);
-            let (container_id, config) = (e.container_id.clone(), e.config.clone());
+            let config = e.config.clone();
             let (security, caps) = st.containers.get(&container_id).map(|c| (c.spec.security_flags() & !run_flags::READONLY_ROOTFS, c.spec.caps)).unwrap_or_default();
-            // Execs get the container's ulimits and groups, as with runc.
-            let opts = st.containers.get(&container_id).map(|c| c.spec.guest_opts(false).unwrap_or_default()).unwrap_or_default();
+            // Execs get the container's ulimits, groups and AppArmor profile, as with runc.
+            let opts = st.containers.get(&container_id).map(|c| c.spec.exec_opts()).unwrap_or_default();
             exec_security = (security, caps, opts);
             let mut env = st.containers.get(&container_id).map(|c| c.spec.env.clone()).unwrap_or_default();
             for e in &config.env {
@@ -5247,6 +6972,25 @@ impl Engine {
         flags |= exec_security.0;
         let console = config.console_size;
         self.wait_for_start(&container_id);
+        let conflict = {
+            let st = self.lock();
+            match st.containers.get(&container_id) {
+                None => Some(format!("container {} is not running", &container_id[..12])),
+                Some(c) if c.status != Status::Running => Some(format!("container {} is not running", &container_id[..12])),
+                Some(c) if c.paused && !is_builder(c) => Some(format!("Container {} is paused, unpause the container before exec", &container_id[..12])),
+                _ => None,
+            }
+        };
+        if let Some(msg) = conflict {
+            let mut st = self.lock();
+            if let Some(x) = st.execs.get_mut(exec_id) {
+                x.running = false;
+                x.attached.clear();
+            }
+            drop(st);
+            self.changed.notify_all();
+            return Err(Error::Conflict(msg));
+        }
         let started = self.vm()?.exec(&container_id, exec_id, &config.argv, &env, &config.cwd, &config.user, flags, exec_security.1, &exec_security.2);
         if let Ok(pid) = started {
             if let Some(x) = self.lock().execs.get_mut(exec_id).filter(|x| x.exit_code.is_none()) {
@@ -5348,6 +7092,15 @@ impl Engine {
     /// Runs `f` over every container, under the lock.
     pub fn each<T>(&self, mut f: impl FnMut(&Container) -> Option<T>) -> Vec<T> {
         self.lock().containers.values().filter_map(&mut f).collect()
+    }
+
+    /// Runs `f` over every container alongside the current networks slice,
+    /// locking container state before networks.
+    pub fn each_with_networks<T>(&self, mut f: impl FnMut(&Container, &[super::network::Network]) -> Option<T>) -> Vec<T> {
+        let s = self.lock();
+        let net = self.lock_net();
+        let networks = net.all();
+        s.containers.values().filter_map(|c| f(c, networks)).collect()
     }
 
     pub fn with<T>(&self, key: &str, f: impl FnOnce(&Container) -> T) -> Result<T, Error> {
@@ -5605,9 +7358,14 @@ pub fn random_hex(bytes: usize) -> String {
 pub const DOMAIN_LABEL: &str = "dev.kiri.domain";
 
 /// `api.myapp`, from any of `api.myapp`, `api.myapp.kiri.local` or
-/// `api.myapp.kiri.localhost`.
-fn own_name(d: &str) -> &str {
-    d.strip_suffix(".kiri.localhost").or_else(|| d.strip_suffix(".kiri.local")).unwrap_or(d)
+/// `api.myapp.kiri.localhost`; "" when it is not a plain host name
+/// (weburl::plain_name), so a hostile label names nothing.
+fn own_name(d: &str) -> String {
+    crate::weburl::chosen_domain(d)
+}
+
+fn valid_domain_name(d: &str) -> bool {
+    crate::weburl::plain_name(d)
 }
 
 /// Docker's container-name rule: `[a-zA-Z0-9][a-zA-Z0-9_.-]*`. A name is a
@@ -5655,6 +7413,22 @@ fn ancestor_ids(images: &[Image], values: &[String]) -> Vec<String> {
         images.iter().find(|i| is_id && i.config_digest.strip_prefix("sha256:").is_some_and(|h| h.starts_with(hex))).cloned()
     };
     values.iter().filter_map(|v| image_named(images.to_vec(), v).or_else(|| by_id(v))).map(|i| i.config_digest).collect()
+}
+
+#[cfg(test)]
+mod domain_label_tests {
+    /// `dev.kiri.domain` names a container only when it is a plain host
+    /// name: anything else is no name, so it neither routes nor shows on
+    /// the router's list.
+    #[test]
+    fn only_a_plain_name_is_a_chosen_domain() {
+        assert_eq!(super::own_name("api.myapp"), "api.myapp");
+        assert_eq!(super::own_name("API.myapp.kiri.localhost"), "api.myapp");
+        assert_eq!(super::own_name("web.kiri.local"), "web");
+        for hostile in ["outside.example/#", "x@outside.example", "<b>x</b>", "web .x", "web\tx", "-web", "web.", "a..b", "bücher"] {
+            assert_eq!(super::own_name(hostile), "", "{hostile:?}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -5771,7 +7545,13 @@ mod name_in_use_tests {
 
 #[cfg(test)]
 mod memory_target_tests {
-    use super::{estimate_used, next_memory_target, BalloonState, MEMORY_FLOOR, MEMORY_GROW, MEMORY_HEADROOM};
+    use std::time::{Duration, Instant};
+
+    use super::{
+        balloon_enabled_for, boot_without_vm, swap_mib_for, MAX_SWAP_MIB, estimate_used, memory_floor, memory_headroom, memory_min_bytes_for, next_memory_target, BalloonPolicy,
+        BalloonState, MemorySample, MEMORY_DEADBAND, MEMORY_FLOOR_ACTIVE_MIN, MEMORY_FLOOR_IDLE, MEMORY_GROW, MEMORY_HEADROOM_MAX,
+        MEMORY_HEADROOM_MIN, MEMORY_SHRINK_STEP, SHRINK_COOLDOWN, WS_PEAK_DECAY_INTERVAL, WS_PEAK_DECAY_STEP,
+    };
 
     const MIB: u64 = 1 << 20;
     const GIB: u64 = 1 << 30;
@@ -5781,13 +7561,26 @@ mod memory_target_tests {
     const MEM_TOTAL: u64 = 8_211_244 * 1024;
     const USED: u64 = 100 * MIB;
 
+    fn idle_policy(ceiling: u64) -> BalloonPolicy {
+        BalloonPolicy { ceiling, active_containers: 0, memory_min: 0 }
+    }
+
+    fn active_policy(ceiling: u64) -> BalloonPolicy {
+        BalloonPolicy { ceiling, active_containers: 1, memory_min: 0 }
+    }
+
+    fn sample(used: u64, mem_total: u64, mem_available: u64, balloon: Option<u64>) -> MemorySample {
+        MemorySample { used, mem_total, mem_available, balloon, committed_as: None, ws_peak: 0 }
+    }
+
     /// Runs the balloon loop from `target` until it stops moving (older agent
-    /// without a balloon reading).
+    /// without a balloon reading, idle VM).
     fn settle(used: u64, mem_total: u64, mut target: u64) -> u64 {
+        let policy = idle_policy(CEILING);
         loop {
             let balloon = CEILING.saturating_sub(target);
             let mem_available = mem_total.saturating_sub(balloon).saturating_sub(used);
-            let Some(next) = next_memory_target(used, mem_total, mem_available, None, CEILING, target) else {
+            let Some(next) = next_memory_target(sample(used, mem_total, mem_available, None), policy, target) else {
                 return target;
             };
             target = next;
@@ -5798,48 +7591,73 @@ mod memory_target_tests {
     /// bytes of `mem_total` are held by processes, uncharged kernel memory
     /// and zone reserves (`wmark_low + lowmem_reserve`), and `balloon` tracks
     /// `ceiling - target`.
-    fn settle_guest(ceiling: u64, mem_total: u64, used: u64, unavailable: u64) -> u64 {
-        let mut target = ceiling;
+    fn settle_guest_with(policy: BalloonPolicy, mem_total: u64, used: u64, unavailable: u64, committed_as: Option<u64>) -> u64 {
+        let mut target = policy.ceiling;
         loop {
-            let balloon = ceiling - target;
+            let balloon = policy.ceiling - target;
             let mem_available = mem_total.saturating_sub(balloon).saturating_sub(unavailable);
-            let Some(next) = next_memory_target(used, mem_total, mem_available, Some(balloon), ceiling, target) else {
+            let s = MemorySample { used, mem_total, mem_available, balloon: Some(balloon), committed_as, ws_peak: 0 };
+            let Some(next) = next_memory_target(s, policy, target) else {
                 return target;
             };
             target = next;
         }
     }
 
-    /// The guest keeps the headroom above what it holds and what its kernel
-    /// took at boot, so it isn't left below its reclaim watermarks.
+    fn stats_sample(
+        mem_total: u64,
+        mem_available: u64,
+        mem_used: u64,
+        balloon: Option<u64>,
+        committed_as: Option<u64>,
+    ) -> kiri_proto::Stats {
+        kiri_proto::Stats {
+            uptime_ns: 0,
+            mem_total_kib: mem_total / 1024,
+            mem_available_kib: mem_available / 1024,
+            agent_rss_kib: 0,
+            mem_used_kib: mem_used / 1024,
+            mem_stall: 0,
+            oom_kills: 0,
+            mem_balloon_kib: balloon.map(|b| b / 1024),
+            mem_committed_kib: committed_as.map(|c| c / 1024),
+        }
+    }
+
+    /// The guest keeps its proportional headroom above what it holds and what
+    /// its kernel took at boot, so it isn't left below its reclaim watermarks.
     #[test]
     fn the_guest_keeps_its_headroom_beyond_its_kernels_reserve() {
         let target = settle(USED, MEM_TOTAL, CEILING);
         let reserved = CEILING - MEM_TOTAL;
+        let headroom = memory_headroom(CEILING);
+        assert_eq!(headroom, 2 * GIB);
         assert!(reserved > 150 * MIB, "an 8 GiB guest's kernel keeps about 173 MiB");
-        assert_eq!(target, USED + reserved + MEMORY_HEADROOM);
+        assert_eq!(target, USED + reserved + headroom);
         // Settled: nothing left to move.
-        assert_eq!(next_memory_target(USED, MEM_TOTAL, MEMORY_HEADROOM, None, CEILING, target), None);
+        assert_eq!(next_memory_target(sample(USED, MEM_TOTAL, headroom, None), idle_policy(CEILING), target), None);
     }
 
     /// On a larger VM (24 GiB), zone watermarks, lowmem_reserve (~153 MiB)
-    /// and uncharged kernel memory (~110 MiB) exceed MEMORY_HEADROOM by
-    /// themselves. With the guest's live balloon and MemAvailable, the guest
-    /// still settles with at least MEMORY_HEADROOM of MemAvailable.
+    /// and uncharged kernel memory (~110 MiB) are accounted for via the guest's
+    /// live balloon and MemAvailable, settling with at least H(C) of MemAvailable.
     #[test]
     fn large_vm_keeps_mem_available_headroom_beyond_zone_reserves() {
         let ceiling = 24 * GIB;
         let mem_total = 24_656_160 * 1024;
         let used = 200 * MIB;
+        let headroom = memory_headroom(ceiling);
+        assert_eq!(headroom, 2 * GIB);
         // cgroup-held memory + zone watermarks & lowmem_reserve (~153 MiB)
         // + uncharged kernel memory & active file cache (~115 MiB).
         let unavailable = used + 268 * MIB;
-        let target = settle_guest(ceiling, mem_total, used, unavailable);
+        let policy = idle_policy(ceiling);
+        let target = settle_guest_with(policy, mem_total, used, unavailable, None);
         let balloon = ceiling - target;
         let mem_available = mem_total.saturating_sub(balloon).saturating_sub(unavailable);
-        assert!(mem_available >= MEMORY_HEADROOM, "MemAvailable settled at {} MiB", mem_available / MIB);
-        assert!(mem_available < MEMORY_HEADROOM + 64 * MIB, "kept too much headroom: {} MiB", mem_available / MIB);
-        assert_eq!(next_memory_target(used, mem_total, mem_available, Some(balloon), ceiling, target), None);
+        assert!(mem_available >= headroom, "MemAvailable settled at {} MiB", mem_available / MIB);
+        assert!(mem_available < headroom + MEMORY_DEADBAND, "kept too much headroom: {} MiB", mem_available / MIB);
+        assert_eq!(next_memory_target(sample(used, mem_total, mem_available, Some(balloon)), policy, target), None);
     }
 
     /// When the guest's balloon lags behind `ceiling - target` while
@@ -5851,31 +7669,34 @@ mod memory_target_tests {
         let ceiling = 24 * GIB;
         let mem_total = 24_656_160 * 1024;
         let unavailable = 300 * MIB;
-        let target = 2 * GIB;
+        let target = 6 * GIB;
+        let policy = idle_policy(ceiling);
         let caught_up_balloon = ceiling - target;
         let caught_up_avail = mem_total - caught_up_balloon - unavailable;
         let shrink_lag_balloon = caught_up_balloon - 180 * MIB;
         let shrink_lag_avail = mem_total - shrink_lag_balloon - unavailable;
         let deflate_lag_balloon = caught_up_balloon + 180 * MIB;
         let deflate_lag_avail = mem_total - deflate_lag_balloon - unavailable;
-        let expected = next_memory_target(100 * MIB, mem_total, caught_up_avail, Some(caught_up_balloon), ceiling, target);
-        assert_eq!(expected, next_memory_target(100 * MIB, mem_total, shrink_lag_avail, Some(shrink_lag_balloon), ceiling, target));
-        assert_eq!(expected, next_memory_target(100 * MIB, mem_total, deflate_lag_avail, Some(deflate_lag_balloon), ceiling, target));
+        let expected = next_memory_target(sample(100 * MIB, mem_total, caught_up_avail, Some(caught_up_balloon)), policy, target);
+        assert_eq!(expected, Some(target - MEMORY_SHRINK_STEP));
+        assert_eq!(expected, next_memory_target(sample(100 * MIB, mem_total, shrink_lag_avail, Some(shrink_lag_balloon)), policy, target));
+        assert_eq!(expected, next_memory_target(sample(100 * MIB, mem_total, deflate_lag_avail, Some(deflate_lag_balloon)), policy, target));
     }
 
     /// Cold page cache is counted in MemAvailable by Linux, so the balloon
-    /// still reclaims it rather than hoarding gigabytes after a large read.
+    /// still reclaims it (in 128 MiB steps) rather than hoarding gigabytes
+    /// after a large read.
     #[test]
     fn cold_page_cache_is_reclaimed() {
         let ceiling = 24 * GIB;
         let mem_total = 24_656_160 * 1024;
-        let target = 5 * GIB;
+        let target = 8 * GIB;
         let balloon = ceiling - target;
-        // 300 MiB committed + 4 GiB clean page cache (counted in MemAvailable).
+        // 300 MiB committed + multi-GiB clean page cache (counted in MemAvailable).
         let mem_available = mem_total - balloon - 300 * MIB;
         assert_eq!(
-            next_memory_target(20 * MIB, mem_total, mem_available, Some(balloon), ceiling, target),
-            Some(target - 256 * MIB),
+            next_memory_target(sample(20 * MIB, mem_total, mem_available, Some(balloon)), idle_policy(ceiling), target),
+            Some(target - MEMORY_SHRINK_STEP),
         );
     }
 
@@ -5884,102 +7705,149 @@ mod memory_target_tests {
     fn zero_mem_available_under_pressure_grows_target() {
         let ceiling = 24 * GIB;
         let mem_total = 24_656_160 * 1024;
-        let target = GIB;
+        let target = 2 * GIB;
         let balloon = ceiling - target;
         assert_eq!(
-            next_memory_target(200 * MIB, mem_total, 0, Some(balloon), ceiling, target),
-            Some(target + MEMORY_HEADROOM),
+            next_memory_target(sample(200 * MIB, mem_total, 0, Some(balloon)), idle_policy(ceiling), target),
+            Some(target + memory_headroom(ceiling)),
         );
     }
 
     #[test]
     fn it_shrinks_in_steps_and_grows_at_once() {
-        assert_eq!(next_memory_target(USED, MEM_TOTAL, MEM_TOTAL - USED, None, CEILING, CEILING), Some(CEILING - 256 * MIB));
+        let policy = idle_policy(CEILING);
+        assert_eq!(
+            next_memory_target(sample(USED, MEM_TOTAL, MEM_TOTAL - USED, None), policy, CEILING),
+            Some(CEILING - MEMORY_SHRINK_STEP),
+        );
+        assert_eq!(MEMORY_SHRINK_STEP, 128 * MIB);
         let target = settle(USED, MEM_TOTAL, CEILING);
         let more = USED + GIB;
-        assert_eq!(next_memory_target(more, MEM_TOTAL, 0, None, CEILING, target), Some(more + (CEILING - MEM_TOTAL) + MEMORY_HEADROOM));
+        assert_eq!(
+            next_memory_target(sample(more, MEM_TOTAL, 0, None), policy, target),
+            Some(more + (CEILING - MEM_TOTAL) + memory_headroom(CEILING)),
+        );
     }
 
     #[test]
     fn small_changes_leave_it_alone() {
         let target = settle(USED, MEM_TOTAL, CEILING);
-        assert_eq!(next_memory_target(USED + 32 * MIB, MEM_TOTAL, MEMORY_HEADROOM - 32 * MIB, None, CEILING, target), None);
+        let headroom = memory_headroom(CEILING);
+        assert_eq!(next_memory_target(sample(USED + 32 * MIB, MEM_TOTAL, headroom - 32 * MIB, None), idle_policy(CEILING), target), None);
     }
 
     /// No MemTotal (an agent that sent none): no reserve to add.
     #[test]
     fn without_a_mem_total_only_the_headroom_is_added() {
-        assert_eq!(settle(USED, 0, CEILING), USED + MEMORY_HEADROOM);
+        let expected = USED + memory_headroom(CEILING);
+        assert_eq!(next_memory_target(sample(USED, 0, 0, None), idle_policy(CEILING), 0), Some(expected));
+        let settled = settle(USED, 0, CEILING);
+        assert!(settled >= expected && settled.abs_diff(expected) < MEMORY_DEADBAND);
     }
 
     #[test]
     fn it_stays_between_the_floor_and_the_ceiling() {
-        assert_eq!(settle(0, CEILING, CEILING), MEMORY_FLOOR);
+        // Proportional headroom H(C) = (C / 4).clamp(512 MiB, 2 GiB).
+        assert_eq!(memory_headroom(GIB), MEMORY_HEADROOM_MIN);
+        assert_eq!(memory_headroom(2 * GIB), 512 * MIB);
+        assert_eq!(memory_headroom(4 * GIB), GIB);
+        assert_eq!(memory_headroom(8 * GIB), 2 * GIB);
+        assert_eq!(memory_headroom(12 * GIB), MEMORY_HEADROOM_MAX);
+        assert_eq!(memory_headroom(24 * GIB), MEMORY_HEADROOM_MAX);
+
+        assert_eq!(settle(0, CEILING, CEILING), memory_headroom(CEILING));
         assert_eq!(settle(CEILING, MEM_TOTAL, CEILING / 2), CEILING);
-        assert_eq!(next_memory_target(u64::MAX, u64::MAX, u64::MAX, Some(u64::MAX), CEILING, CEILING / 2), Some(CEILING));
+        assert_eq!(
+            next_memory_target(
+                MemorySample {
+                    used: u64::MAX,
+                    mem_total: u64::MAX,
+                    mem_available: u64::MAX,
+                    balloon: Some(u64::MAX),
+                    committed_as: Some(u64::MAX),
+                    ws_peak: u64::MAX,
+                },
+                active_policy(CEILING),
+                CEILING / 2,
+            ),
+            Some(CEILING),
+        );
     }
 
-    /// Right after a pressure growth (`MEMORY_GROW`), the balloon is still
-    /// deflating (`balloon > ceiling - target`) while `MemAvailable` is clamped
-    /// at zero (or still below headroom). The poll loop must hold `target`
-    /// steady instead of shrinking it back down and fighting the deflation.
+    /// Right after a pressure growth, the balloon is still deflating
+    /// (`balloon > ceiling - target`) while `MemAvailable` is clamped at zero
+    /// (or still below `H(C)`). The poll loop must hold `target` steady
+    /// instead of shrinking it back down and fighting the deflation.
     #[test]
     fn deflation_lag_after_growth_does_not_shrink_target() {
         let ceiling = 24 * GIB;
         let mem_total = 24_656_160 * 1024;
+        let headroom = memory_headroom(ceiling);
+        let policy = idle_policy(ceiling);
         let old_target = GIB;
-        let target = old_target + MEMORY_GROW;
+        // Target sits above `old_target + H(C)` so `want < target` while deflating.
+        let target = old_target + headroom + 512 * MIB;
         let unstarted_balloon = ceiling - old_target;
-        assert_eq!(next_memory_target(200 * MIB, mem_total, 0, Some(unstarted_balloon), ceiling, target), None);
-        // Partial deflation that has not yet restored MEMORY_HEADROOM still holds.
-        let partial_balloon = unstarted_balloon - 128 * MIB;
-        assert_eq!(next_memory_target(200 * MIB, mem_total, 64 * MIB, Some(partial_balloon), ceiling, target), None);
+        assert_eq!(next_memory_target(sample(200 * MIB, mem_total, 0, Some(unstarted_balloon)), policy, target), None);
+        // Partial deflation that has not yet restored H(C) still holds.
+        let partial_balloon = unstarted_balloon - GIB;
+        assert_eq!(next_memory_target(sample(200 * MIB, mem_total, GIB, Some(partial_balloon)), policy, target), None);
         // Real demand beyond `target` can still grow immediately.
-        assert!(next_memory_target(2 * GIB, mem_total, 0, Some(unstarted_balloon), ceiling, target).is_some_and(|n| n > target));
-        // Once deflation restores ample MemAvailable, normal shrinking resumes.
+        assert!(next_memory_target(sample(2 * GIB, mem_total, 0, Some(unstarted_balloon)), policy, target).is_some_and(|n| n > target));
+        // Once deflation restores ample MemAvailable >= H(C), normal shrinking resumes.
         let caught_up_balloon = ceiling - target;
         let caught_up_avail = mem_total - caught_up_balloon - 300 * MIB;
+        assert!(caught_up_avail >= headroom);
         assert_eq!(
-            next_memory_target(200 * MIB, mem_total, caught_up_avail, Some(caught_up_balloon), ceiling, target),
-            Some(target - 256 * MIB),
+            next_memory_target(sample(200 * MIB, mem_total, caught_up_avail, Some(caught_up_balloon)), policy, target),
+            Some(target - MEMORY_SHRINK_STEP),
         );
     }
 
     /// An older agent that omits `Balloon` still reports `MemTotal` and
     /// `MemAvailable`. Even when zone reserves and uncharged kernel memory
-    /// exceed `MEMORY_HEADROOM`, the balloon must not shrink past
-    /// `MEMORY_HEADROOM` of `MemAvailable` or undo a pressure growth.
+    /// are significant, the balloon must not shrink past `H(C)` of
+    /// `MemAvailable` or undo a pressure growth.
     #[test]
     fn missing_balloon_reading_preserves_mem_available_headroom() {
         let ceiling = 24 * GIB;
         let mem_total: u64 = 24_656_160 * 1024;
+        let headroom = memory_headroom(ceiling);
+        let policy = idle_policy(ceiling);
         let used = 200 * MIB;
         let unavailable = used + 268 * MIB;
         let mut target = ceiling;
         loop {
             let balloon = ceiling - target;
             let mem_available = mem_total.saturating_sub(balloon).saturating_sub(unavailable);
-            let Some(next) = next_memory_target(used, mem_total, mem_available, None, ceiling, target) else {
+            let Some(next) = next_memory_target(sample(used, mem_total, mem_available, None), policy, target) else {
                 break;
             };
             target = next;
         }
         let mem_available = mem_total.saturating_sub(ceiling - target).saturating_sub(unavailable);
-        assert!(mem_available >= MEMORY_HEADROOM, "MemAvailable settled at {} MiB", mem_available / MIB);
-        assert!(mem_available < MEMORY_HEADROOM + 64 * MIB, "kept too much headroom: {} MiB", mem_available / MIB);
+        assert!(mem_available >= headroom, "MemAvailable settled at {} MiB", mem_available / MIB);
+        assert!(mem_available < headroom + MEMORY_DEADBAND, "kept too much headroom: {} MiB", mem_available / MIB);
         // After a pressure growth with MemAvailable still at 0, do not shrink.
-        assert_eq!(next_memory_target(used, mem_total, 0, None, ceiling, target + MEMORY_GROW), None);
+        assert_eq!(next_memory_target(sample(used, mem_total, 0, None), policy, target + MEMORY_GROW), None);
     }
 
-    /// A ceiling below MEMORY_FLOOR (e.g. a small KIRI_MEMORY_MIB) must clamp
-    /// cleanly instead of panicking in `u64::clamp`.
+    /// A ceiling below floor/headroom (e.g. a small KIRI_MEMORY_MIB) must
+    /// clamp cleanly instead of panicking in `u64::clamp`.
     #[test]
     fn ceiling_below_floor_does_not_panic() {
         let small_ceiling = 128 * MIB;
         let small_total = 120 * MIB;
-        assert_eq!(next_memory_target(32 * MIB, small_total, 64 * MIB, Some(0), small_ceiling, small_ceiling), None);
-        assert_eq!(next_memory_target(32 * MIB, small_total, 64 * MIB, None, small_ceiling, 0), Some(small_ceiling));
-        assert_eq!(next_memory_target(0, 0, 0, None, 0, 0), None);
+        for policy in [
+            idle_policy(small_ceiling),
+            active_policy(small_ceiling),
+            BalloonPolicy { ceiling: small_ceiling, active_containers: 1, memory_min: u64::MAX },
+        ] {
+            assert_eq!(next_memory_target(sample(32 * MIB, small_total, 64 * MIB, Some(0)), policy, small_ceiling), None);
+            assert_eq!(next_memory_target(sample(32 * MIB, small_total, 64 * MIB, None), policy, 0), Some(small_ceiling));
+        }
+        assert_eq!(next_memory_target(sample(0, 0, 0, None), idle_policy(0), 0), None);
+        assert_eq!(next_memory_target(sample(0, 0, 0, None), active_policy(0), 0), None);
     }
 
     /// An older agent reporting neither `mem_used_kib` nor `mem_balloon_kib`
@@ -5991,6 +7859,9 @@ mod memory_target_tests {
     fn legacy_fallback_does_not_ratchet_or_overshoot_under_lag() {
         let ceiling = 24 * GIB;
         let mem_total_kib = 24_656_160;
+        let headroom = memory_headroom(ceiling);
+        let policy = idle_policy(ceiling);
+        let t0 = Instant::now();
         let legacy_stats = |mem_available_kib| kiri_proto::Stats {
             uptime_ns: 0,
             mem_total_kib,
@@ -6000,6 +7871,7 @@ mod memory_target_tests {
             mem_stall: 0,
             oom_kills: 0,
             mem_balloon_kib: None,
+            mem_committed_kib: None,
         };
 
         // 1. Deflation lag after a fallback grow: grows once, then holds while
@@ -6008,54 +7880,331 @@ mod memory_target_tests {
         let mut target = GIB;
         let st = legacy_stats(0);
         let used = estimate_used(&st, ceiling, target, 0);
-        let first = state.next_target(&st, used, ceiling, target);
-        assert_eq!(first, Some(GIB + MEMORY_HEADROOM));
+        let first = state.next_target_at(&st, used, policy, target, false, t0);
+        assert_eq!(first, Some(GIB + headroom));
         target = first.unwrap();
-        for _ in 0..20 {
+        for sec in 1..=20 {
             let used = estimate_used(&st, ceiling, target, 0);
-            assert_eq!(state.next_target(&st, used, ceiling, target), None);
+            assert_eq!(state.next_target_at(&st, used, policy, target, false, t0 + Duration::from_secs(sec)), None);
         }
         // Partial deflation still below headroom does not double-grow.
-        let partial = legacy_stats(128 * 1024);
+        let partial = legacy_stats(GIB / 1024);
         let used = estimate_used(&partial, ceiling, target, 0);
-        assert_eq!(state.next_target(&partial, used, ceiling, target), None);
-        // Once deflation restores ample headroom, normal shrinking resumes.
-        let recovered = legacy_stats(512 * 1024);
+        assert_eq!(state.next_target_at(&partial, used, policy, target, false, t0 + Duration::from_secs(21)), None);
+        // Deflation recovers ample headroom, but target holds through SHRINK_COOLDOWN.
+        let recovered = legacy_stats((3 * GIB) / 1024);
         let used = estimate_used(&recovered, ceiling, target, 0);
-        assert_eq!(state.next_target(&recovered, used, ceiling, target), Some(target - 256 * MIB));
+        assert_eq!(state.next_target_at(&recovered, used, policy, target, false, t0 + Duration::from_secs(22)), None);
+        // After SHRINK_COOLDOWN + decay interval, gentle shrinking resumes.
+        let used = estimate_used(&recovered, ceiling, target, 0);
+        assert_eq!(
+            state.next_target_at(&recovered, used, policy, target, false, t0 + SHRINK_COOLDOWN + WS_PEAK_DECAY_INTERVAL),
+            Some(target - WS_PEAK_DECAY_STEP),
+        );
 
         // 2. Deflation lag right after an external `grow_memory()` bump:
         //    zero additional fallback grows while MemAvailable remains 0.
         let mut state = BalloonState::default();
-        let settled = legacy_stats(MEMORY_HEADROOM / 1024);
-        let used = estimate_used(&settled, ceiling, GIB, 0);
-        assert_eq!(state.next_target(&settled, used, ceiling, GIB), None);
-        let grown = GIB + MEMORY_GROW;
-        for _ in 0..10 {
+        let settled = legacy_stats(headroom / 1024);
+        let base_target = 3 * GIB;
+        let used = estimate_used(&settled, ceiling, base_target, 0);
+        assert_eq!(state.next_target_at(&settled, used, policy, base_target, false, t0), None);
+        let grown = base_target + MEMORY_GROW;
+        for sec in 1..=10 {
             let used = estimate_used(&st, ceiling, grown, 0);
-            assert_eq!(state.next_target(&st, used, ceiling, grown), None);
+            assert_eq!(state.next_target_at(&st, used, policy, grown, sec == 1, t0 + Duration::from_secs(sec)), None);
         }
 
-        // 3. Shrink lag: balloon has not inflated yet after a 256 MiB step,
-        //    so MemAvailable stays at 512 MiB. Must hold until inflation lands
-        //    instead of stepping past equilibrium into MemAvailable == 0.
+        // 3. Shrink lag: balloon has not inflated yet after a 128 MiB step,
+        //    so MemAvailable stays at H + 128 MiB. Must hold until inflation
+        //    lands instead of stepping past equilibrium into MemAvailable == 0.
         let mut state = BalloonState::default();
         let reserved = ceiling - mem_total_kib * 1024;
         let unavailable = 300 * MIB;
-        let eq_target = reserved + unavailable + MEMORY_HEADROOM;
-        let start = eq_target + 256 * MIB;
-        let high_avail = legacy_stats((512 * MIB) / 1024);
+        let eq_target = reserved + unavailable + headroom;
+        let start = eq_target + MEMORY_SHRINK_STEP;
+        let high_avail = legacy_stats((headroom + MEMORY_SHRINK_STEP) / 1024);
         let used = estimate_used(&high_avail, ceiling, start, 0);
-        let shrunk = state.next_target(&high_avail, used, ceiling, start);
+        let shrunk = state.next_target_at(&high_avail, used, policy, start, false, t0);
         assert_eq!(shrunk, Some(eq_target));
         // Two lagging polls before the balloon finishes inflating: no overshoot.
-        for _ in 0..2 {
+        for sec in 1..=2 {
             let used = estimate_used(&high_avail, ceiling, eq_target, 0);
-            assert_eq!(state.next_target(&high_avail, used, ceiling, eq_target), None);
+            assert_eq!(state.next_target_at(&high_avail, used, policy, eq_target, false, t0 + Duration::from_secs(sec)), None);
         }
-        // Once inflation catches up, MemAvailable settles at MEMORY_HEADROOM.
+        // Once inflation catches up, MemAvailable settles at headroom.
         let used = estimate_used(&settled, ceiling, eq_target, 0);
-        assert_eq!(state.next_target(&settled, used, ceiling, eq_target), None);
+        assert_eq!(state.next_target_at(&settled, used, policy, eq_target, false, t0 + Duration::from_secs(3)), None);
+    }
+
+    /// Regression for #891: on an 8 GiB VM running SQL Server (~1.05 GiB anon,
+    /// ~0.35 GiB kernel/watermarks, ~2.0 GiB Committed_AS), the balloon must
+    /// keep MemAvailable >= 2 GiB (avoiding SQL Server Error 701) while still
+    /// returning ~3.8 GiB to macOS.
+    #[test]
+    fn sql_server_8gib_keeps_mem_available_above_2gib() {
+        let policy = active_policy(CEILING);
+        let reserved = CEILING - MEM_TOTAL;
+        let used = 1075 * MIB; // ~1.05 GiB AnonPages
+        let unavailable = 1434 * MIB; // ~1.40 GiB (anon + kernel/watermarks)
+        let committed = 2 * GIB;
+
+        let mut state = BalloonState::default();
+        let mut target = CEILING;
+        let t0 = Instant::now();
+        for sec in 0..180u64 {
+            let balloon = CEILING - target;
+            let mem_available = MEM_TOTAL.saturating_sub(balloon).saturating_sub(unavailable);
+            let st = stats_sample(MEM_TOTAL, mem_available, used, Some(balloon), Some(committed));
+            let est_used = estimate_used(&st, CEILING, target, 0);
+            if let Some(next) = state.next_target_at(&st, est_used, policy, target, false, t0 + Duration::from_secs(sec)) {
+                target = next;
+            }
+        }
+        let balloon = CEILING - target;
+        let mem_available = MEM_TOTAL.saturating_sub(balloon).saturating_sub(unavailable);
+        let expected_want = committed + reserved + memory_headroom(CEILING);
+        assert!(
+            target.abs_diff(expected_want) < MEMORY_DEADBAND,
+            "target settled at {} MiB, expected ~{} MiB",
+            target / MIB,
+            expected_want / MIB,
+        );
+        assert!(mem_available >= 2 * GIB, "SQL Server needs >= 2 GiB MemAvailable, got {} MiB", mem_available / MIB);
+        assert!(balloon >= 3500 * MIB, "expected >= 3.5 GiB returned to macOS, got {} MiB", balloon / MIB);
+
+        // Even with an older agent omitting Committed_AS, proportional H(8 GiB) = 2 GiB
+        // still keeps MemAvailable >= 2 GiB.
+        let target_no_commit = settle_guest_with(policy, MEM_TOTAL, used, unavailable, None);
+        let avail_no_commit = MEM_TOTAL.saturating_sub(CEILING - target_no_commit).saturating_sub(unavailable);
+        assert!(avail_no_commit >= 2 * GIB, "without Committed_AS, MemAvailable settled at {} MiB", avail_no_commit / MIB);
+    }
+
+    /// Pathological sparse `Committed_AS` (e.g. huge untouched writable mappings)
+    /// is bounded by `used + min(C / 2, 4 GiB)` so it never pins 100% of VM RAM.
+    #[test]
+    fn sparse_committed_as_is_clamped_and_does_not_pin_ram() {
+        let used = 256 * MIB;
+        let unavailable = 356 * MIB;
+        for (ceiling, mem_total, expected_cap_overhead) in [
+            (4 * GIB, 4 * GIB - 96 * MIB, 2 * GIB),
+            (8 * GIB, MEM_TOTAL, 4 * GIB),
+            (24 * GIB, 24_656_160 * 1024, 4 * GIB),
+        ] {
+            let policy = active_policy(ceiling);
+            let reserved = ceiling - mem_total;
+            let expected_want = (used + expected_cap_overhead + reserved + memory_headroom(ceiling)).clamp(policy.floor(), ceiling);
+            for huge_commit in [100 * GIB, u64::MAX] {
+                let target = settle_guest_with(policy, mem_total, used, unavailable, Some(huge_commit));
+                assert!(
+                    target.abs_diff(expected_want) < MEMORY_DEADBAND,
+                    "ceiling {} GiB: target {} MiB vs expected ~{} MiB",
+                    ceiling / GIB,
+                    target / MIB,
+                    expected_want / MIB,
+                );
+                assert!(target < ceiling, "ceiling {} GiB must not pin 100% of RAM", ceiling / GIB);
+            }
+        }
+    }
+
+    /// Working-set peak `ws_peak` is held for `SHRINK_COOLDOWN` (60 s) after
+    /// a new peak, grow, or `Event::Pressure`, and decays gently (<= 64 MiB
+    /// per 5 s) afterward.
+    #[test]
+    fn working_set_peak_holds_for_shrink_cooldown_then_decays_gently() {
+        let policy = active_policy(CEILING);
+        let headroom = memory_headroom(CEILING);
+        let reserved = CEILING - MEM_TOTAL;
+        let mut state = BalloonState::default();
+        let t0 = Instant::now();
+
+        // 1. Spike working set: grows immediately and starts 60 s cooldown.
+        let mut target = 5 * GIB;
+        let spike_used = 4 * GIB;
+        let spike_unavail = spike_used + 200 * MIB;
+        let spike_balloon = CEILING - target;
+        let spike_avail = MEM_TOTAL.saturating_sub(spike_balloon).saturating_sub(spike_unavail);
+        assert!(spike_avail > 0);
+        let spike_stats = stats_sample(MEM_TOTAL, spike_avail, spike_used, Some(spike_balloon), Some(spike_used));
+        let grown = state.next_target_at(&spike_stats, spike_used, policy, target, false, t0).expect("must grow on spike");
+        let expected_peak_target = spike_unavail + reserved + headroom;
+        assert_eq!(grown, expected_peak_target);
+        target = grown;
+
+        // Workload drops sharply to 1 GiB while MemAvailable is plentiful.
+        let low_used = GIB;
+        let low_unavail = GIB + 100 * MIB;
+        let poll_low = |state: &mut BalloonState, target: u64, pressure: bool, at: Instant| {
+            let balloon = CEILING - target;
+            let avail = MEM_TOTAL.saturating_sub(balloon).saturating_sub(low_unavail);
+            let st = stats_sample(MEM_TOTAL, avail, low_used, Some(balloon), Some(low_used));
+            state.next_target_at(&st, low_used, policy, target, pressure, at)
+        };
+
+        // Must NOT shrink at all during the 60 s cooldown.
+        for sec in 1..=60 {
+            assert_eq!(poll_low(&mut state, target, false, t0 + Duration::from_secs(sec)), None, "shrunk early at t={sec}s");
+        }
+        // Less than 5 s after cooldown ends: still no decay step yet.
+        for sec in 61..=64 {
+            assert_eq!(poll_low(&mut state, target, false, t0 + Duration::from_secs(sec)), None, "decayed early at t={sec}s");
+        }
+        // At 65 s (5 s after cooldown): decays by exactly 64 MiB (<= 64 MiB per 5 s).
+        let after_first_decay = poll_low(&mut state, target, false, t0 + SHRINK_COOLDOWN + WS_PEAK_DECAY_INTERVAL)
+            .expect("should begin gentle decay after cooldown + 5 s");
+        assert_eq!(target - after_first_decay, WS_PEAK_DECAY_STEP);
+        target = after_first_decay;
+
+        // At 70 s: another 64 MiB step.
+        let after_second_decay = poll_low(&mut state, target, false, t0 + SHRINK_COOLDOWN + 2 * WS_PEAK_DECAY_INTERVAL)
+            .expect("second gentle decay step");
+        assert_eq!(target - after_second_decay, WS_PEAK_DECAY_STEP);
+        target = after_second_decay;
+
+        // 2. External `grow_memory()` + `Event::Pressure` resets 60 s cooldown.
+        let t_press = t0 + Duration::from_secs(72);
+        target = (target + MEMORY_GROW).min(CEILING);
+        assert_eq!(poll_low(&mut state, target, true, t_press), None);
+        for sec in 1..=60 {
+            assert_eq!(poll_low(&mut state, target, false, t_press + Duration::from_secs(sec)), None, "shrunk early after pressure at +{sec}s");
+        }
+        let decayed_after_pressure = poll_low(&mut state, target, false, t_press + SHRINK_COOLDOWN + WS_PEAK_DECAY_INTERVAL)
+            .expect("should resume gentle decay after pressure cooldown");
+        assert!(target - decayed_after_pressure <= WS_PEAK_DECAY_STEP);
+
+        // 3. `Event::Pressure` when `target` is already at ceiling (no external
+        //    target change) still holds ceiling for 60 s before decaying.
+        let mut ceil_state = BalloonState::default();
+        let mut ceil_target = CEILING;
+        let t_ceil = Instant::now();
+        assert_eq!(poll_low(&mut ceil_state, ceil_target, true, t_ceil), None);
+        for sec in 1..=60 {
+            assert_eq!(poll_low(&mut ceil_state, ceil_target, false, t_ceil + Duration::from_secs(sec)), None);
+        }
+        ceil_target = poll_low(&mut ceil_state, ceil_target, false, t_ceil + SHRINK_COOLDOWN + WS_PEAK_DECAY_INTERVAL)
+            .expect("should gently decay from ceiling after 60 s pressure cooldown");
+        assert_eq!(CEILING - ceil_target, WS_PEAK_DECAY_STEP);
+    }
+
+    /// Idle VMs (0 active containers) use the 256 MiB idle floor instead of
+    /// the active container floor `(C / 4).max(1 GiB).min(C)`, and optional
+    /// `memory_min_mib` in `vm.json` is honored and clamped to `0..=ceiling`.
+    #[test]
+    fn idle_zero_containers_uses_256mib_floor_and_honors_memory_min_mib() {
+        assert_eq!(memory_floor(2 * GIB, 0, 0), MEMORY_FLOOR_IDLE);
+        assert_eq!(memory_floor(2 * GIB, 1, 0), MEMORY_FLOOR_ACTIVE_MIN);
+        assert_eq!(memory_floor(4 * GIB, 1, 0), GIB);
+        assert_eq!(memory_floor(8 * GIB, 1, 0), 2 * GIB);
+        assert_eq!(memory_floor(24 * GIB, 1, 0), 6 * GIB);
+        assert_eq!(memory_floor(24 * GIB, 0, 0), MEMORY_FLOOR_IDLE);
+
+        // 2 GiB VM: active floor holds 1 GiB; 0-container idle settles below 1 GiB.
+        let two_gib = 2 * GIB;
+        let two_gib_total = two_gib - 64 * MIB;
+        let active_2g = settle_guest_with(active_policy(two_gib), two_gib_total, 64 * MIB, 128 * MIB, None);
+        let idle_2g = settle_guest_with(idle_policy(two_gib), two_gib_total, 64 * MIB, 128 * MIB, None);
+        assert_eq!(active_2g, GIB);
+        assert!(idle_2g < GIB, "0-container 2 GiB VM should shrink below active 1 GiB floor, got {} MiB", idle_2g / MIB);
+
+        // 24 GiB VM: active floor holds 6 GiB; 0-container idle shrinks well below 6 GiB.
+        let ceiling_24g = 24 * GIB;
+        let total_24g = 24_656_160 * 1024;
+        let active_24g = settle_guest_with(active_policy(ceiling_24g), total_24g, 200 * MIB, 468 * MIB, None);
+        let idle_24g = settle_guest_with(idle_policy(ceiling_24g), total_24g, 200 * MIB, 468 * MIB, None);
+        assert_eq!(active_24g, 6 * GIB);
+        assert!(idle_24g < 3 * GIB + 128 * MIB, "0-container 24 GiB VM should settle near ~3 GiB, got {} MiB", idle_24g / MIB);
+
+        // Transitioning 0 -> 1 -> 0 containers on 24 GiB raises target to 6 GiB
+        // while active and allows returning toward idle floor once stopped.
+        let mut state = BalloonState::default();
+        let t0 = Instant::now();
+        let st_idle = stats_sample(total_24g, total_24g - (ceiling_24g - idle_24g) - 468 * MIB, 200 * MIB, Some(ceiling_24g - idle_24g), None);
+        let raised = state.next_target_at(&st_idle, 200 * MIB, active_policy(ceiling_24g), idle_24g, false, t0);
+        assert_eq!(raised, Some(6 * GIB));
+        let st_after_exit = stats_sample(total_24g, total_24g - (ceiling_24g - 6 * GIB) - 468 * MIB, 200 * MIB, Some(ceiling_24g - 6 * GIB), None);
+        let shrinking = state.next_target_at(&st_after_exit, 200 * MIB, idle_policy(ceiling_24g), 6 * GIB, false, t0 + Duration::from_secs(1));
+        assert_eq!(shrinking, Some(6 * GIB - MEMORY_SHRINK_STEP));
+
+        // Optional `memory_min_mib` in vm.json clamped to `0..=ceiling`.
+        assert_eq!(memory_min_bytes_for(None, CEILING), 0);
+        assert_eq!(memory_min_bytes_for(Some(0), CEILING), 0);
+        assert_eq!(memory_min_bytes_for(Some(4096), CEILING), 4 * GIB);
+        assert_eq!(memory_min_bytes_for(Some(16_384), CEILING), CEILING);
+        assert_eq!(memory_min_bytes_for(Some(u64::MAX), CEILING), CEILING);
+
+        let pinned_4g = BalloonPolicy { ceiling: CEILING, active_containers: 0, memory_min: memory_min_bytes_for(Some(4096), CEILING) };
+        assert_eq!(settle_guest_with(pinned_4g, MEM_TOTAL, USED, 200 * MIB, None), 4 * GIB);
+        let clamped_ceiling = BalloonPolicy { ceiling: CEILING, active_containers: 0, memory_min: memory_min_bytes_for(Some(16_384), CEILING) };
+        assert_eq!(settle_guest_with(clamped_ceiling, MEM_TOTAL, USED, 200 * MIB, None), CEILING);
+    }
+
+    /// The VM's swap (#326): `KIRI_SWAP_MIB`, else `vm.json`, else 1 GiB
+    /// as in Docker Desktop, never above the most Settings offers.
+    #[test]
+    fn swap_is_the_environment_then_the_setting_then_one_gib() {
+        assert_eq!(swap_mib_for(None, None), 1024);
+        assert_eq!(swap_mib_for(None, Some(0)), 0);
+        assert_eq!(swap_mib_for(None, Some(4096)), 4096);
+        assert_eq!(swap_mib_for(Some("512"), Some(4096)), 512);
+        assert_eq!(swap_mib_for(Some(" 0 "), None), 0);
+        assert_eq!(swap_mib_for(Some("lots"), Some(2048)), 2048, "an unreadable variable is ignored");
+        assert_eq!(swap_mib_for(None, Some(1 << 30)), MAX_SWAP_MIB);
+    }
+
+    /// `"balloon": false` in `vm.json` and `KIRI_NO_BALLOON=1` disable
+    /// `vm.set_memory_target(...)` while keeping `vm.stats()` telemetry
+    /// (`memory_used`, `mem_available_kib`, `memory_stall`, `oom_kills`) live.
+    #[test]
+    fn balloon_disabled_still_updates_stats_and_skips_target_updates() {
+        // Config & environment precedence.
+        assert!(balloon_enabled_for(None, None));
+        assert!(balloon_enabled_for(None, Some(true)));
+        assert!(!balloon_enabled_for(None, Some(false)));
+        assert!(!balloon_enabled_for(Some("1"), None));
+        assert!(!balloon_enabled_for(Some("1"), Some(true)));
+        assert!(!balloon_enabled_for(Some("true"), Some(true)));
+        assert!(balloon_enabled_for(Some("0"), Some(false)));
+        assert!(balloon_enabled_for(Some("false"), Some(false)));
+        assert!(balloon_enabled_for(Some(""), None));
+        assert!(!balloon_enabled_for(Some(""), Some(false)));
+
+        let dir = std::env::temp_dir().join(format!("kiri-balloon-disabled-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine = boot_without_vm(&dir);
+        let ceiling = CEILING;
+        engine.ceiling.store(ceiling, std::sync::atomic::Ordering::Relaxed);
+        *engine.memory_target.lock().unwrap_or_else(|e| e.into_inner()) = ceiling;
+
+        let stats = kiri_proto::Stats {
+            uptime_ns: 42,
+            mem_total_kib: MEM_TOTAL / 1024,
+            mem_available_kib: (MEM_TOTAL - 300 * MIB) / 1024,
+            agent_rss_kib: 1024,
+            mem_used_kib: (200 * MIB) / 1024,
+            mem_stall: 125,
+            oom_kills: 3,
+            mem_balloon_kib: Some(0),
+            mem_committed_kib: Some((256 * MIB) / 1024),
+        };
+
+        // Balloon disabled: telemetry updates, target stays at ceiling, callback skipped.
+        let mut state = BalloonState::default();
+        let mut applied = Vec::new();
+        engine.record_balloon_stats(&mut state, &stats, 0, false, false, Instant::now(), |next| applied.push(next));
+        assert!(applied.is_empty(), "balloon: false must skip set_memory_target");
+        assert_eq!(*engine.memory_target.lock().unwrap_or_else(|e| e.into_inner()), ceiling);
+        assert!(engine.memory_used() >= 200 * MIB);
+        assert_eq!(engine.mem_available_kib.load(std::sync::atomic::Ordering::Relaxed), stats.mem_available_kib);
+        assert_eq!(engine.memory_trouble(), (1.25, 3));
+
+        // Balloon enabled: same stats shrink target by 128 MiB and invoke callback.
+        engine.record_balloon_stats(&mut state, &stats, 0, false, true, Instant::now(), |next| applied.push(next));
+        assert_eq!(applied, vec![ceiling - MEMORY_SHRINK_STEP]);
+        assert_eq!(*engine.memory_target.lock().unwrap_or_else(|e| e.into_inner()), ceiling - MEMORY_SHRINK_STEP);
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
@@ -6083,20 +8232,20 @@ fn close_monitor(h: &mut HealthRun) {
 }
 
 /// Mounts and flags carried on a guest `Copy` frame. Archive ops (`IN`, `OUT`,
-/// `STAT`) carry the container's mounts (with refreshed bind sources) and
-/// `READONLY_ROOTFS` for `IN`; `EXPORT`, `DIFF` and `COMMIT` operate on the
-/// container's rootfs/layer alone, without mounts.
-fn copy_mounts_and_flags(spec: &Spec, op: u8, flags: u32) -> (Vec<String>, u32) {
+/// `STAT`) carry the container's mounts (revalidated and with refreshed bind
+/// sources) and `READONLY_ROOTFS` for `IN`; `EXPORT`, `DIFF`, `COMMIT` and
+/// `UPPER` operate on the container's rootfs/layer alone, without mounts.
+fn copy_mounts_and_flags(engine: &Engine, spec: &Spec, op: u8, flags: u32) -> Result<(Vec<String>, u32), Error> {
     if !matches!(op, kiri_proto::copy_op::IN | kiri_proto::copy_op::OUT | kiri_proto::copy_op::STAT) {
-        return (Vec::new(), flags);
+        return Ok((Vec::new(), flags));
     }
-    let mounts = super::api::fresh_bind_sources(&spec.mounts, &spec.mount_info);
+    let mounts = super::api::revalidate_and_refresh_mounts(engine, &spec.mounts, &spec.mount_info)?;
     let flags = if op == kiri_proto::copy_op::IN && spec.readonly_rootfs {
         flags | kiri_proto::copy_flags::READONLY_ROOTFS
     } else {
         flags
     };
-    (mounts, flags)
+    Ok((mounts, flags))
 }
 
 fn error_text(e: &Error) -> String {
@@ -6363,12 +8512,13 @@ mod vm_recovery_tests {
         let image = store.images().unwrap().into_iter().find(|i| i.name == "alpine:latest").expect("pull alpine:latest into the isolated store first");
         let engine = Engine::boot(store).unwrap();
         let mut ids = Vec::new();
-        for (name, policy) in [("live-always", "always"), ("live-unless", "unless-stopped"), ("live-no", "no"), ("live-stopped", "unless-stopped"), ("live-failure", "on-failure")] {
+        for (name, policy) in [(crate::k8s::NAME, "always"), ("live-unless", "unless-stopped"), ("live-no", "no"), ("live-stopped", "unless-stopped"), ("live-failure", "on-failure")] {
             let spec: Spec = serde_json::from_value(serde_json::json!({
                 "image": image.name, "image_id": image.digest, "entrypoint": [], "cmd": ["sleep", "600"],
                 "env": [], "cwd": "/", "user": "", "auto_remove": false,
-                "network_mode": if name == "live-always" { "bridge" } else { "none" },
-                "labels": if name == "live-always" { serde_json::json!({"dev.kiri.k8s": "true"}) } else { serde_json::json!({}) },
+                "privileged": name == crate::k8s::NAME,
+                "network_mode": if name == crate::k8s::NAME { "bridge" } else { "none" },
+                "labels": if name == crate::k8s::NAME { serde_json::json!({"dev.kiri.k8s": "true"}) } else { serde_json::json!({}) },
                 "restart": {"name": policy, "max_retries": 0}
             })).unwrap();
             let id = engine.create(Some(name.into()), spec, &image).unwrap();
@@ -6401,7 +8551,7 @@ mod vm_recovery_tests {
         {
             let vm = engine.awake().unwrap();
             let missing = root.join("retirement-missing.blob");
-            assert!(vm.send_layer("sha256:0000000000000000000000000000000000000000000000000000000000000000", "application/vnd.oci.image.layer.v1.tar+gzip", &missing).is_err());
+            assert!(vm.send_layer("sha256:0000000000000000000000000000000000000000000000000000000000000000", "", &missing).is_err());
             assert!(!vm.is_disconnected(), "a missing blob must not cost the VM");
             assert!(vm.stats().is_ok(), "the link still answers after a missing blob");
             println!("PASS: missing layer blob fails before the header; the VM carries on");
@@ -7064,6 +9214,13 @@ pub fn boot_without_vm(root: &std::path::Path) -> Arc<Engine> {
 }
 
 #[cfg(test)]
+impl Engine {
+    pub(super) fn set_status(&self, id: &str, status: Status) {
+        self.lock().containers.get_mut(id).unwrap().status = status;
+    }
+}
+
+#[cfg(test)]
 mod records_tests {
     use super::*;
     use std::path::Path;
@@ -7202,7 +9359,7 @@ mod records_tests {
         }
     }
 
-    /// The reviewer's sequence: damage, start, a person moves another list
+    /// Damage, start, a person moves another list
     /// onto containers.json while the engine runs, a save happens, the
     /// engine starts again. The person's file is kept as a copy, everything
     /// is still kept, and nothing is swept.
@@ -7688,19 +9845,23 @@ mod start_wait_tests {
             "tmpfs\t/tmp\ttmpfs,noexec,nosuid,nodev".into(),
         ];
         s.readonly_rootfs = true;
-        let (mounts, flags) = copy_mounts_and_flags(&s, kiri_proto::copy_op::IN, kiri_proto::copy_flags::CHUNKED);
+        let (mounts, flags) = copy_mounts_and_flags(&engine, &s, kiri_proto::copy_op::IN, kiri_proto::copy_flags::CHUNKED).unwrap();
         assert_eq!(mounts, s.mounts);
         assert_eq!(flags, kiri_proto::copy_flags::CHUNKED | kiri_proto::copy_flags::READONLY_ROOTFS);
         for op in [kiri_proto::copy_op::OUT, kiri_proto::copy_op::STAT] {
-            let (mounts, flags) = copy_mounts_and_flags(&s, op, 0);
+            let (mounts, flags) = copy_mounts_and_flags(&engine, &s, op, 0).unwrap();
             assert_eq!(mounts, s.mounts);
             assert_eq!(flags, 0);
         }
-        for op in [kiri_proto::copy_op::EXPORT, kiri_proto::copy_op::DIFF, kiri_proto::copy_op::COMMIT] {
-            let (mounts, flags) = copy_mounts_and_flags(&s, op, 0);
+        for op in [kiri_proto::copy_op::EXPORT, kiri_proto::copy_op::DIFF, kiri_proto::copy_op::COMMIT, kiri_proto::copy_op::UPPER] {
+            let (mounts, flags) = copy_mounts_and_flags(&engine, &s, op, 0).unwrap();
             assert!(mounts.is_empty(), "op {op} must not mount volumes/binds");
             assert_eq!(flags, 0);
         }
+        // Forged mount lines in stored specs fail copy_mounts_and_flags on archive ops.
+        let mut bad = s.clone();
+        bad.mounts = vec!["/var/lib/kiri/volumes/pg/_data\t/data\tcreate\text4\t/dev/vda\t0\t".into()];
+        assert!(copy_mounts_and_flags(&engine, &bad, kiri_proto::copy_op::OUT, 0).is_err());
         drop(engine);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -8284,25 +10445,25 @@ mod leave_first_network_tests {
         done(engine, dir);
     }
 
-    /// With two others, the next first is the one Docker gives the default
-    /// route to: one that reaches outside before an internal one, then by
-    /// name, whatever the order they were connected in. The other stays an
-    /// extra network with its settings.
+    /// With two others, the next first is the first network in attachment order
+    /// that reaches outside (not `internal`), falling back to the first
+    /// attached internal network when none reaches outside. The others stay as
+    /// extra networks with their settings.
     #[test]
-    fn with_two_others_the_first_by_name_that_reaches_outside_takes_its_place() {
-        let (engine, id, dir) = engine("two", &[("zeta", false), ("alpha", true), ("beta", false)]);
-        connect(&engine, "zeta", &id, &["z"], "10.98.0.7");
+    fn with_two_others_the_first_attached_that_reaches_outside_takes_its_place() {
+        let (engine, id, dir) = engine("two", &[("alpha", true), ("zeta", false), ("beta", false)]);
         connect(&engine, "alpha", &id, &["a"], "");
+        connect(&engine, "zeta", &id, &["z"], "10.98.1.7");
         connect(&engine, "beta", &id, &["b"], "10.98.2.9");
         engine.disconnect("bridge", &id).unwrap();
         let s = spec(&engine, &id);
-        assert_eq!(s.network_mode, "beta", "alpha is internal; beta comes before zeta");
-        assert_eq!((s.aliases.as_slice(), s.ipv4_address.as_str()), (&["b".to_owned()][..], "10.98.2.9"));
-        assert_eq!(s.extra_networks.iter().map(|x| (x.name.as_str(), x.ipv4_address.as_str())).collect::<Vec<_>>(), [("zeta", "10.98.0.7"), ("alpha", "")]);
-        // Leaving that one too: zeta reaches outside, alpha does not.
-        engine.disconnect("beta", &id).unwrap();
-        assert_eq!(spec(&engine, &id).network_mode, "zeta");
+        assert_eq!(s.network_mode, "zeta", "alpha is internal; zeta was attached before beta");
+        assert_eq!((s.aliases.as_slice(), s.ipv4_address.as_str()), (&["z".to_owned()][..], "10.98.1.7"));
+        assert_eq!(s.extra_networks.iter().map(|x| (x.name.as_str(), x.ipv4_address.as_str())).collect::<Vec<_>>(), [("alpha", ""), ("beta", "10.98.2.9")]);
+        // Leaving that one too: beta reaches outside, alpha does not.
         engine.disconnect("zeta", &id).unwrap();
+        assert_eq!(spec(&engine, &id).network_mode, "beta");
+        engine.disconnect("beta", &id).unwrap();
         assert_eq!(spec(&engine, &id).network_mode, "alpha", "an internal network when it is the only one left");
         done(engine, dir);
     }
@@ -8392,20 +10553,212 @@ mod leave_first_network_tests {
         done(engine, dir);
     }
 
-    /// A running container is refused, with what to do instead, and
-    /// nothing changes: moving its default route, address and resolver to
-    /// another network while it runs is more than an unplug.
+    /// Disconnecting the first network on a running container removes it,
+    /// promotes the surviving secondary network's runtime attachment (`ip`,
+    /// `ip6`, `first_if`), and releases the left network's address.
     #[test]
-    fn a_running_container_must_be_stopped_first() {
-        let (engine, id, dir) = engine("running", &[("probe-net", false)]);
-        connect(&engine, "probe-net", &id, &[], "");
-        engine.lock().containers.get_mut(&id).unwrap().status = Status::Running;
-        let r = engine.disconnect("bridge", &id);
-        assert!(matches!(&r, Err(Error::Conflict(m)) if m.contains("stop the container first")), "{r:?}");
-        let s = spec(&engine, &id);
-        assert_eq!(s.network_mode, "bridge");
-        assert_eq!(s.extra_networks.len(), 1);
+    fn running_disconnect_from_first_network_promotes_secondary() {
+        let (engine, id, dir) = engine("running-promote", &[("probe-net", false)]);
+        let bridge_ip = engine.lock_networks().allocate_avoiding("bridge", &[]).unwrap();
+        let probe_ip = engine.lock_networks().reserve("probe-net", [10, 98, 0, 20]).map(|()| [10, 98, 0, 20]).unwrap();
+        connect(&engine, "probe-net", &id, &["web"], "");
+        {
+            let mut st = engine.lock();
+            let c = st.containers.get_mut(&id).unwrap();
+            c.status = Status::Running;
+            c.ip = Some(bridge_ip);
+            c.first_if = Some(0);
+            c.extra_ips.push(("probe-net".into(), probe_ip));
+            c.extra_ifs.push(("probe-net".into(), 1));
+        }
+        engine.disconnect("bridge", &id).unwrap();
+        {
+            let st = engine.lock();
+            let c = &st.containers[&id];
+            assert_eq!(c.spec.network_mode, "probe-net");
+            assert_eq!(c.spec.aliases, ["web"]);
+            assert!(!c.spec.left_all_networks);
+            assert!(c.spec.extra_networks.is_empty());
+            assert_eq!(c.ip, Some(probe_ip));
+            assert_eq!(c.first_if, Some(1));
+            assert!(c.extra_ips.is_empty());
+            assert!(c.extra_ifs.is_empty());
+            assert_eq!(super::free_eth(c, 0), Some(0), "eth0 was freed");
+            assert_eq!(super::free_eth(c, 1), Some(2), "eth1 stays in use by probe-net");
+        }
+        assert_eq!(engine.lock_networks().allocate_avoiding("bridge", &[]), Some(bridge_ip), "left IP returned to pool");
+        engine.lock_networks().release("bridge", bridge_ip);
+        // Leaving the promoted last network leaves no network at all.
+        engine.disconnect("probe-net", &id).unwrap();
+        {
+            let st = engine.lock();
+            let c = &st.containers[&id];
+            assert!(c.spec.left_all_networks);
+            assert_eq!(c.spec.network_mode, "none");
+            assert_eq!(c.ip, None);
+            assert_eq!(c.first_if, None);
+            assert_eq!(super::free_eth(c, 0), Some(0));
+        }
+        engine.lock_networks().reserve("probe-net", probe_ip).expect("promoted IP returned to pool");
+        engine.lock_networks().release("probe-net", probe_ip);
         done(engine, dir);
+    }
+
+    /// Every interface number taken (as a damaged `containers.json` could
+    /// claim): connecting reports a Conflict instead of scanning (or hanging,
+    /// before the bound) for a free one under the engine lock.
+    #[test]
+    fn connecting_with_every_interface_taken_is_a_conflict_not_a_hang() {
+        let (engine, id, dir) = engine("eths-exhaust", &[("x", false)]);
+        connect(&engine, "x", &id, &["web"], "");
+        {
+            let mut st = engine.lock();
+            let c = st.containers.get_mut(&id).unwrap();
+            c.status = Status::Running;
+            c.first_if = Some(0);
+            c.extra_ifs = (1..=MAX_ETH_IFS).map(|n| (format!("n{n}"), n)).collect();
+            assert_eq!(super::free_eth(c, 0), None);
+            assert_eq!(super::free_eth(c, 1), None);
+        }
+        let ipam = parse_ipam(&serde_json::json!({"Config": [{"Subnet": "10.98.9.0/24"}]})).unwrap();
+        engine.lock_networks().create("y", Settings { ipam, ..Default::default() }).unwrap();
+        let e = engine.connect("y", &id, Vec::new(), String::new(), String::new(), String::new()).unwrap_err();
+        let Error::Conflict(m) = &e else { panic!("a Conflict was expected, got {e:?}") };
+        assert!(m.contains("no free interface number"), "got {e:?}");
+        done(engine, dir);
+    }
+
+    /// With three external networks attached in order (`a` on eth0, `zeta` on
+    /// eth1, `beta` on eth2), disconnecting `a` promotes `zeta` (eth1, its IP
+    /// and gateway) rather than sorting `beta` ahead of `zeta`, matching
+    /// `kiri-init`'s `route_holders` and a subsequent `stop`/`start`.
+    #[test]
+    fn running_disconnect_with_three_networks_promotes_first_attached_ip_gateway_and_interface() {
+        let (engine, id, dir) = engine("three-promote", &[("a", false), ("zeta", false), ("beta", false)]);
+        let a_ip = [10, 98, 0, 10];
+        let zeta_ip = [10, 98, 1, 20];
+        let beta_ip = [10, 98, 2, 30];
+        engine.lock_networks().reserve("a", a_ip).unwrap();
+        engine.lock_networks().reserve("zeta", zeta_ip).unwrap();
+        engine.lock_networks().reserve("beta", beta_ip).unwrap();
+        connect(&engine, "a", &id, &["a-alias"], "");
+        engine.disconnect("bridge", &id).unwrap();
+        connect(&engine, "zeta", &id, &["z-alias"], "");
+        connect(&engine, "beta", &id, &["b-alias"], "");
+        {
+            let mut st = engine.lock();
+            let c = st.containers.get_mut(&id).unwrap();
+            c.status = Status::Running;
+            c.ip = Some(a_ip);
+            c.first_if = Some(0);
+            c.extra_ips = vec![("zeta".into(), zeta_ip), ("beta".into(), beta_ip)];
+            c.extra_ifs = vec![("zeta".into(), 1), ("beta".into(), 2)];
+        }
+        engine.disconnect("a", &id).unwrap();
+        {
+            let st = engine.lock();
+            let c = &st.containers[&id];
+            assert_eq!(c.spec.network_mode, "zeta");
+            assert_eq!(c.spec.aliases, ["z-alias"]);
+            assert_eq!(c.ip, Some(zeta_ip));
+            assert_eq!(c.first_if, Some(1), "eth1 matches kiri-init's promoted route holder");
+            assert_eq!(c.spec.extra_networks.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["beta"]);
+            assert_eq!(c.extra_ips, [("beta".to_owned(), beta_ip)]);
+            assert_eq!(c.extra_ifs, [("beta".to_owned(), 2)]);
+        }
+        assert_eq!(engine.lock_networks().find("zeta").unwrap().gateway, [10, 98, 1, 1]);
+
+        engine.disconnect("zeta", &id).unwrap();
+        {
+            let st = engine.lock();
+            let c = &st.containers[&id];
+            assert_eq!(c.spec.network_mode, "beta");
+            assert_eq!(c.spec.aliases, ["b-alias"]);
+            assert_eq!(c.ip, Some(beta_ip));
+            assert_eq!(c.first_if, Some(2));
+            assert!(c.spec.extra_networks.is_empty());
+            assert!(c.extra_ips.is_empty());
+            assert!(c.extra_ifs.is_empty());
+        }
+        assert_eq!(engine.lock_networks().find("beta").unwrap().gateway, [10, 98, 2, 1]);
+        done(engine, dir);
+    }
+
+    #[test]
+    fn rebind_bindings_preserves_ephemeral_host_ports() {
+        let bindings = vec![
+            super::super::ports::Binding { container_port: 80, proto: "tcp".into(), host_ip: String::new(), host_port: 0 },
+            super::super::ports::Binding { container_port: 443, proto: "tcp".into(), host_ip: "127.0.0.1".into(), host_port: 8443 },
+        ];
+        let bound = vec![
+            (bindings[0].clone(), "0.0.0.0".into(), 49152),
+            (bindings[0].clone(), "::".into(), 49152),
+            (bindings[1].clone(), "127.0.0.1".into(), 8443),
+        ];
+        let rebound = super::rebind_bindings(&bindings, &bound);
+        assert_eq!(rebound.len(), 2);
+        assert_eq!(rebound[0].host_port, 49152);
+        assert_eq!(rebound[1].host_port, 8443);
+    }
+
+    #[test]
+    fn rebind_bindings_keeps_fixed_and_ephemeral_ports_across_repeat_moves() {
+        let dynamic = super::super::ports::Binding { container_port: 80, proto: "tcp".into(), host_ip: String::new(), host_port: 0 };
+        let fixed = super::super::ports::Binding { host_port: 8080, ..dynamic.clone() };
+        let spec = [fixed.clone(), dynamic.clone()];
+        let initial = [(fixed.clone(), "127.0.0.1".into(), 8080), (dynamic.clone(), "127.0.0.1".into(), 49152)];
+        let first = super::rebind_bindings(&spec, &initial);
+        assert_eq!(first[0], fixed);
+        assert_eq!(first[1].host_port, 49152);
+        assert_eq!(first[1].host_ip, "", "the network default still applies");
+
+        let mut promoted = [(first[0].clone(), "127.0.0.2".into(), 8080), (first[1].clone(), "127.0.0.2".into(), 49152)];
+        super::restore_binding_host_ports(&spec, &first, &mut promoted);
+        assert_eq!(promoted, [(fixed, String::from("127.0.0.2"), 8080), (dynamic, String::from("127.0.0.2"), 49152)]);
+        assert_eq!(super::rebind_bindings(&spec, &promoted), first);
+    }
+
+    #[test]
+    fn bridge_host_binding_is_read_only_when_a_binding_needs_it() {
+        let b = |ip: &str| super::super::ports::Binding { container_port: 80, proto: "tcp".into(), host_ip: ip.into(), host_port: 8080 };
+        let mut net: super::super::network::Network = serde_json::from_value(serde_json::json!({
+            "id": "x", "name": "lo", "driver": "bridge", "bridge": "kiri1", "subnet": [10, 9, 0, 0], "prefix": 24, "gateway": [10, 9, 0, 1], "created_ns": 0,
+            "options": {super::super::network::HOST_BINDING_OPT: "127.0.0.1"}
+        }))
+        .unwrap();
+        let lo = Some("127.0.0.1".parse().unwrap());
+        assert_eq!(super::bridge_host_binding(Some(&net), &[b("")]), Ok(lo));
+        assert_eq!(super::bridge_host_binding(Some(&net), &[b("0.0.0.0")]), Ok(None));
+        assert_eq!(super::bridge_host_binding(None, &[b("")]), Ok(None));
+        net.options[super::super::network::HOST_BINDING_OPT] = "".into();
+        assert_eq!(super::bridge_host_binding(Some(&net), &[b("")]), Ok(None), "empty host_binding_ipv4 is unset");
+        net.options[super::super::network::HOST_BINDING_OPT] = "nope".into();
+        assert!(super::bridge_host_binding(Some(&net), &[b("")]).is_err());
+        assert_eq!(super::bridge_host_binding(Some(&net), &[b("10.0.0.1")]), Ok(None), "unused, so not in the way");
+        net.driver = "host".into();
+        assert_eq!(super::bridge_host_binding(Some(&net), &[b("")]), Ok(None));
+    }
+
+    #[test]
+    fn port_forward_target_skips_host_network_only_on_linux() {
+        // On Linux (host_shares_netns = true), --network host shares the daemon's
+        // own network namespace, so published PortBindings are not bound by the
+        // host relay (#764); on macOS (host_shares_netns = false), --network host
+        // runs inside the Linux VM's netns so the Mac relay forwards to 127.0.0.1 (#732).
+        assert_eq!(super::port_forward_target("host", None, true), None);
+        assert_eq!(super::port_forward_target("host", Some([0; 4]), true), None);
+        assert_eq!(super::port_forward_target("host", None, false), Some([127, 0, 0, 1]));
+        assert_eq!(super::port_forward_target("host", Some([0; 4]), false), Some([127, 0, 0, 1]));
+
+        // Bridge and user networks forward to their assigned IPv4 on both platforms.
+        for linux in [false, true] {
+            assert_eq!(super::port_forward_target("bridge", Some([172, 17, 0, 2]), linux), Some([172, 17, 0, 2]));
+            assert_eq!(super::port_forward_target("app-net", Some([10, 88, 0, 3]), linux), Some([10, 88, 0, 3]));
+            assert_eq!(super::port_forward_target("bridge", None, linux), None);
+            assert_eq!(super::port_forward_target("bridge", Some([0; 4]), linux), None);
+            assert_eq!(super::port_forward_target("none", Some([172, 17, 0, 2]), linux), None);
+            assert_eq!(super::port_forward_target("container:abc", Some([172, 17, 0, 2]), linux), None);
+        }
     }
 
     /// Records saved before a container could leave all its networks load,
@@ -8486,6 +10839,7 @@ mod layer_gc_tests {
                 start_owed: false,
                 paused: false,
                 extra_ips: Vec::new(),
+                first_if: None,
                 extra_ifs: Vec::new(),
                 ip6: None,
                 extra_ip6s: Vec::new(),
@@ -8750,5 +11104,761 @@ mod exit_log_tests {
         assert!(engine.stopping_ops.lock().unwrap_or_else(|e| e.into_inner()).is_empty());
         drop(engine);
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod awake_hold_tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    fn quiet_for(engine: &Engine) -> u64 {
+        now_secs().saturating_sub(engine.last_activity.load(Ordering::Relaxed))
+    }
+
+    /// A native build holds the VM awake from its request to its answer,
+    /// whatever it is doing (no container, exec or step running, no request
+    /// for minutes, as with `kiri build -q`); the hold's end counts as
+    /// activity, and with no hold left nothing keeps it awake.
+    #[test]
+    fn a_native_build_keeps_the_vm_awake_until_it_ends() {
+        let root = std::env::temp_dir().join(format!("kiri-awake-hold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let engine = boot_without_vm(&root);
+        // Quiet for longer than any idle time.
+        engine.last_activity.store(0, Ordering::Relaxed);
+        assert!(!engine.awake_needed(&engine.lock()), "nothing runs");
+        let a = engine.hold_awake();
+        let b = engine.hold_awake();
+        engine.last_activity.store(0, Ordering::Relaxed);
+        assert!(engine.awake_needed(&engine.lock()), "two builds");
+        drop(a);
+        engine.last_activity.store(0, Ordering::Relaxed);
+        assert!(engine.awake_needed(&engine.lock()), "one build left");
+        drop(b);
+        assert!(!engine.awake_needed(&engine.lock()), "no build left");
+        assert!(quiet_for(&engine) <= 1, "the end of a build is activity: the idle time starts there");
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The hold goes on every way out of a build, a panic too: it is a
+    /// guard, not a pair of calls.
+    #[test]
+    fn a_build_that_panics_lets_the_vm_sleep() {
+        let root = std::env::temp_dir().join(format!("kiri-awake-panic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let engine = boot_without_vm(&root);
+        let e = Arc::clone(&engine);
+        let r = std::thread::spawn(move || {
+            let _hold = e.hold_awake();
+            assert!(e.awake_needed(&e.lock()));
+            panic!("a build that panics");
+        })
+        .join();
+        assert!(r.is_err());
+        assert!(!engine.awake_needed(&engine.lock()), "the hold went with the panic");
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[cfg(test)]
+mod volume_remove_tests {
+    use super::*;
+
+    fn test_image() -> Image {
+        Image {
+            mirror: None,
+            name: "test:local".into(),
+            digest: "sha256:test".into(),
+            index_digest: None,
+            config_digest: "sha256:test".into(),
+            layers: Vec::new(),
+            size: 0,
+            platform: "linux/arm64".into(),
+            created: String::new(),
+            pulled_at: 0,
+            config: Default::default(),
+        }
+    }
+
+    fn container_with_volumes(engine: &Engine, image: &Image, name: &str, volumes: Vec<String>, anon_volumes: Vec<String>) -> String {
+        let spec: Spec = serde_json::from_value(serde_json::json!({
+            "image": image.name, "image_id": image.config_digest, "entrypoint": [], "cmd": ["true"],
+            "env": [], "cwd": "/", "user": "", "auto_remove": false, "network_mode": "none", "labels": {},
+            "restart": {"name": "no", "max_retries": 0}, "volumes": volumes, "anon_volumes": anon_volumes,
+        }))
+        .unwrap();
+        engine.create(Some(name.into()), spec, image).unwrap()
+    }
+
+    #[test]
+    fn volume_remove_refuses_users_across_states_and_force_ignores_missing() {
+        let dir = std::env::temp_dir().join(format!("kiri-vol-rm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine = boot_without_vm(&dir);
+        let image = test_image();
+
+        // Missing volume: 404 without force, 204 (Ok) with force.
+        assert!(matches!(engine.volume_remove("missing", false), Err(Error::NotFound(m)) if m == "get missing: no such volume"));
+        engine.volume_remove("missing", true).unwrap();
+
+        // Volume in use: refused with or without force across Created, Running, Exited.
+        engine.volume_ensure("used", serde_json::json!({}), false).unwrap();
+        engine.volume_ensure("anon-used", serde_json::json!({}), true).unwrap();
+        let holder = container_with_volumes(&engine, &image, "holder", vec!["used".into()], Vec::new());
+        let anon_holder = container_with_volumes(&engine, &image, "anon-holder", Vec::new(), vec!["anon-used".into()]);
+
+        for status in [Status::Created, Status::Running, Status::Exited] {
+            engine.lock().containers.get_mut(&holder).unwrap().status = status;
+            for force in [false, true] {
+                assert!(
+                    matches!(engine.volume_remove("used", force), Err(Error::Conflict(m)) if m == "remove used: volume is in use - [holder]"),
+                    "status={status:?} force={force}"
+                );
+                assert!(engine.volume_get("used").is_some());
+            }
+        }
+
+        // Multiple holders are sorted deterministically in the conflict message.
+        let holder2 = container_with_volumes(&engine, &image, "alpha-holder", vec!["used".into()], Vec::new());
+        assert!(matches!(
+            engine.volume_remove("used", true),
+            Err(Error::Conflict(m)) if m == "remove used: volume is in use - [alpha-holder, holder]"
+        ));
+
+        // Anonymous volume in use is also refused even with force.
+        assert!(matches!(
+            engine.volume_remove("anon-used", true),
+            Err(Error::Conflict(m)) if m == "remove anon-used: volume is in use - [anon-holder]"
+        ));
+
+        // Once containers are gone, force and non-force removal succeed.
+        engine.remove(&holder, false, false).unwrap();
+        engine.remove(&holder2, false, false).unwrap();
+        engine.remove(&anon_holder, false, false).unwrap();
+        engine.volume_remove("used", true).unwrap();
+        engine.volume_remove("anon-used", false).unwrap();
+        assert!(engine.volume_get("used").is_none());
+        assert!(engine.volume_get("anon-used").is_none());
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn saved_ref_matches_saved_byte_for_byte_and_roundtrips() {
+        use crate::daemon::{health, logfile, ports};
+        let dir = std::env::temp_dir().join(format!("kiri-saved-ref-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let spec = Spec {
+            image: "registry.example.com/team/service:1.2.3".into(),
+            image_id: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+            entrypoint: vec!["/usr/local/bin/entrypoint".into(), "--strict".into()],
+            cmd: vec!["serve".into(), "--port=8080".into()],
+            env: vec!["RUST_LOG=info".into(), "APP_ENV=production".into()],
+            cwd: "/srv/service".into(),
+            user: "1000:1000".into(),
+            auto_remove: false,
+            network_mode: "frontend".into(),
+            labels: serde_json::json!({
+                "com.docker.compose.project": "kiri",
+                "com.docker.compose.service": "api",
+            }),
+            tty: true,
+            open_stdin: true,
+            restart: RestartPolicy { name: "on-failure".into(), max_retries: 5 },
+            console_size: Some((42, 132)),
+            aliases: vec!["api".into(), "api.internal".into()],
+            extra_hosts: vec!["10.10.0.5 db.internal".into()],
+            ports: vec![
+                ports::Binding {
+                    container_port: 8080,
+                    proto: "tcp".into(),
+                    host_ip: "127.0.0.1".into(),
+                    host_port: 18080,
+                },
+                ports::Binding {
+                    container_port: 5353,
+                    proto: "udp".into(),
+                    host_ip: String::new(),
+                    host_port: 0,
+                },
+            ],
+            exposed: vec!["5353/udp".into(), "8080/tcp".into()],
+            mounts: vec!["/host/data\t/data\trw".into()],
+            mount_info: vec![serde_json::json!({
+                "Type": "bind",
+                "Source": "/host/data",
+                "Destination": "/data",
+                "RW": true,
+            })],
+            mount_request: serde_json::json!({
+                "Binds": ["/host/data:/data:rw"],
+                "Mounts": [],
+                "Tmpfs": {"/run": "rw,noexec,nosuid,size=65536k"},
+                "Volumes": {"/var/lib/data": {}},
+            }),
+            volumes: vec!["named-data".into(), "shared-cache".into()],
+            anon_volumes: vec!["anon-00112233".into()],
+            privileged: true,
+            limits: Limits {
+                memory_max: 512 << 20,
+                cpu_quota: 150_000,
+                cpu_period: 100_000,
+                cpu_weight: 200,
+                pids_max: 256,
+                shm_size: 128 << 20,
+                cpu_shares: 2048,
+                memory_swap: 1024 << 20,
+            },
+            caps: 0x3fff,
+            cap_add: vec!["NET_ADMIN".into()],
+            cap_drop: vec!["MKNOD".into()],
+            security_opt: vec!["no-new-privileges:true".into()],
+            readonly_rootfs: true,
+            hostname: "api-node-1".into(),
+            stop_signal: Some(15),
+            stop_timeout: Some(25),
+            healthcheck: Some(health::Healthcheck {
+                test: vec!["CMD-SHELL".into(), "curl -fsS http://127.0.0.1:8080/healthz || exit 1".into()],
+                interval: 10_000_000_000,
+                timeout: 5_000_000_000,
+                start_period: 15_000_000_000,
+                start_interval: 2_000_000_000,
+                retries: 3,
+            }),
+            shell: vec!["/bin/bash".into(), "-o".into(), "pipefail".into(), "-c".into()],
+            init: Some(true),
+            extra_networks: vec![ExtraNetwork {
+                name: "backplane".into(),
+                aliases: vec!["api-bp".into()],
+                ipv4_address: "172.28.0.10".into(),
+                ipv6_address: "fd00:28::10".into(),
+                mac_address: "02:42:ac:1c:00:0a".into(),
+            }],
+            log_config: logfile::LogConfig {
+                kind: "json-file".into(),
+                config: std::collections::BTreeMap::from([
+                    ("max-file".into(), "4".into()),
+                    ("max-size".into(), "20m".into()),
+                ]),
+            },
+            ipv4_address: "172.20.0.9".into(),
+            ipv6_address: "fd00:20::9".into(),
+            mac_address: "02:42:ac:14:00:09".into(),
+            left_all_networks: true,
+            dns: vec!["1.1.1.1".into(), "8.8.8.8".into()],
+            dns_search: vec!["svc.cluster.local".into()],
+            dns_options: vec!["ndots:2".into(), "timeout:1".into()],
+            domainname: "example.internal".into(),
+            links: vec![Link {
+                id: "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210".into(),
+                name: "redis".into(),
+                alias: "cache".into(),
+            }],
+            host_opts: serde_json::json!({
+                "Sysctls": {"net.core.somaxconn": "1024"},
+                "Ulimits": [{"Name": "nofile", "Soft": 4096, "Hard": 8192}],
+                "GroupAdd": ["wheel"],
+            }),
+            volumes_from: vec!["seed-data:ro".into()],
+            pid_mode: "host".into(),
+            wsl_distro: Some("Ubuntu".into()),
+        };
+
+        let log_dir = dir.join("containers").join("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+        let c = Container {
+            lifecycle: Arc::new(Mutex::new(0)),
+            names_sync: Arc::default(),
+            start_gate: Arc::default(),
+            id: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+            name: "full-container".into(),
+            log: Arc::new(Mutex::new(logfile::Log::new(log_dir, &spec.log_config))),
+            spec,
+            layers: vec![
+                "sha256:1111111111111111111111111111111111111111111111111111111111111111".into(),
+                "sha256:2222222222222222222222222222222222222222222222222222222222222222".into(),
+            ],
+            created: UNIX_EPOCH + Duration::from_nanos(1_700_000_000_123_456_789),
+            status: Status::Exited,
+            started: Some(UNIX_EPOCH + Duration::from_nanos(1_700_000_010_222_333_444)),
+            finished: Some(UNIX_EPOCH + Duration::from_nanos(1_700_000_050_555_666_777)),
+            exit_code: 137,
+            oom_killed: true,
+            vm_stopped: true,
+            stopped_by_user: true,
+            restart_count: 4,
+            restart_pending: true,
+            exits: 4,
+            size: Some((42, 132)),
+            ip: Some([172, 20, 0, 9]),
+            pid: 4321,
+            forwards: None,
+            paused: true,
+            extra_ips: vec![("backplane".into(), [172, 28, 0, 10])],
+            first_if: Some(0),
+            extra_ifs: vec![("backplane".into(), 1)],
+            ip6: Some([0xfd, 0, 0, 0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9]),
+            extra_ip6s: vec![("backplane".into(), [0xfd, 0, 0, 0x28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10])],
+            live: false,
+            early_input: vec![1, 2, 3],
+            early_close: true,
+            start_owed: false,
+            attached: Vec::new(),
+        };
+
+        // 1. Direct From<&Container> (health = None).
+        assert_eq!(serde_json::to_value(SavedRef::from(&c)).unwrap(), serde_json::to_value(Saved::from(&c)).unwrap());
+        assert_eq!(serde_json::to_string(&SavedRef::from(&c)).unwrap(), serde_json::to_string(&Saved::from(&c)).unwrap());
+        assert_eq!(serde_json::to_vec(&SavedRef::from(&c)).unwrap(), serde_json::to_vec(&Saved::from(&c)).unwrap());
+
+        // 2. Populated health state + full round-trip deserialization back into Saved.
+        let health = health::Health {
+            status: health::UNHEALTHY.into(),
+            failing_streak: 3,
+            log: VecDeque::from([health::Probe {
+                start: "2026-11-24T10:00:00.000000000Z".into(),
+                end: "2026-11-24T10:00:01.250000000Z".into(),
+                exit_code: 1,
+                output: "probe failed: connection refused\n".into(),
+            }]),
+        };
+        let saved_ref = SavedRef::from_container(&c, Some(&health));
+        let saved_owned = Saved::from_container(&c, Some(&health));
+
+        assert_eq!(serde_json::to_value(&saved_ref).unwrap(), serde_json::to_value(&saved_owned).unwrap());
+        let ref_bytes = serde_json::to_vec(&saved_ref).unwrap();
+        let owned_bytes = serde_json::to_vec(&saved_owned).unwrap();
+        assert_eq!(ref_bytes, owned_bytes);
+
+        let decoded: Saved = serde_json::from_slice(&ref_bytes).unwrap();
+        assert_eq!(decoded, saved_owned);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod exit_forwards_tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    fn engine_running(name: &str) -> (Arc<Engine>, String, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("kiri-exit-fwd-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine = Engine::boot(Store::open(&dir).unwrap()).unwrap();
+        engine.stopped.store(true, Ordering::SeqCst);
+        let image = Image {
+            mirror: None,
+            name: "test:local".into(),
+            digest: "sha256:test".into(),
+            index_digest: None,
+            config_digest: "sha256:test".into(),
+            layers: Vec::new(),
+            size: 0,
+            platform: "linux/arm64".into(),
+            created: String::new(),
+            pulled_at: 0,
+            config: Default::default(),
+        };
+        let spec: Spec = serde_json::from_value(serde_json::json!({
+            "image": "test:local", "image_id": "sha256:test", "entrypoint": [], "cmd": ["sleep", "60"],
+            "env": [], "cwd": "/", "user": "", "auto_remove": false, "network_mode": "none", "labels": {},
+            "restart": {"name": "no", "max_retries": 0}
+        }))
+        .unwrap();
+        let id = engine.create(Some(name.into()), spec, &image).unwrap();
+        engine.lock().containers.get_mut(&id).unwrap().status = Status::Running;
+        (engine, id, dir)
+    }
+
+    /// `Event::Exited` must drop (unpublish + close listeners + join threads)
+    /// `c.forwards` outside `self.state` BEFORE setting `c.status = Exited`
+    /// and notifying `self.changed`, so a rapid `docker restart` (`wait("not-running")`
+    /// -> `start`) never binds against still-open sockets or has its new DNAT
+    /// rules wiped by a delayed `Forwards::drop` (#649).
+    #[test]
+    fn event_exited_drops_forwards_before_marking_exited_or_waking_restart() {
+        let (engine, id, dir) = engine_running("ordered");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let saw_running_on_drop = Arc::new(AtomicBool::new(false));
+        let second_dropped = Arc::new(AtomicBool::new(false));
+        let drop_count = Arc::new(AtomicUsize::new(0));
+
+        let fw = {
+            let engine = engine.clone();
+            let id = id.clone();
+            let dropped = dropped.clone();
+            let saw_running = saw_running_on_drop.clone();
+            let second_dropped = second_dropped.clone();
+            let drop_count = drop_count.clone();
+            super::super::ports::Forwards::test_dummy(Vec::new(), Some(listener), move || {
+                // Acquiring `engine.lock()` proves `Forwards::drop` runs outside `self.state`.
+                let mut st = engine.lock();
+                let c = st.containers.get_mut(&id).unwrap();
+                assert!(c.forwards.is_none(), "c.forwards must already be taken");
+                saw_running.store(c.status == Status::Running, Ordering::SeqCst);
+                // Simulate a concurrent start/connect/set_ports installing a second
+                // `Forwards` while the lock was released: `Event::Exited` must drop
+                // it too before transitioning to `Exited`.
+                let count = drop_count.clone();
+                let second = second_dropped.clone();
+                c.forwards = Some(super::super::ports::Forwards::test_dummy(Vec::new(), None, move || {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    second.store(true, Ordering::SeqCst);
+                }));
+                drop(st);
+                // Widen any window where a racing `wait("not-running")` could wake early.
+                std::thread::sleep(Duration::from_millis(40));
+                drop_count.fetch_add(1, Ordering::SeqCst);
+                dropped.store(true, Ordering::SeqCst);
+            })
+        };
+        engine.lock().containers.get_mut(&id).unwrap().forwards = Some(fw);
+
+        let waiter = {
+            let (engine, id) = (engine.clone(), id.clone());
+            let (dropped, second_dropped) = (dropped.clone(), second_dropped.clone());
+            std::thread::spawn(move || {
+                let code = engine.wait(&id, "not-running").unwrap();
+                assert_eq!(code, 0);
+                // The instant `docker restart`'s `wait("not-running")` wakes up,
+                // every old `Forwards` has ALREADY finished dropping/unpublishing
+                // and the bound port is free to rebind immediately.
+                assert!(dropped.load(Ordering::SeqCst), "old Forwards must drop before wait wakes");
+                assert!(second_dropped.load(Ordering::SeqCst), "raced Forwards must also drop before wait wakes");
+                let rebound = TcpListener::bind(("127.0.0.1", port));
+                assert!(rebound.is_ok(), "port {port} must already be closed when wait returns: {rebound:?}");
+            })
+        };
+        // Let the waiter enter `self.changed.wait`.
+        std::thread::sleep(Duration::from_millis(30));
+        engine.on_event(Event::Exited { id: &id, code: 0, oom: false });
+        waiter.join().unwrap();
+
+        assert!(saw_running_on_drop.load(Ordering::SeqCst), "c.status must still be Running while old Forwards drops");
+        assert_eq!(drop_count.load(Ordering::SeqCst), 2);
+        let st = engine.lock();
+        assert_eq!(st.containers[&id].status, Status::Exited);
+        assert!(st.containers[&id].forwards.is_none());
+        drop(st);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `remove()` must also drop any leftover `c.forwards` outside `self.state`.
+    #[test]
+    fn remove_drops_forwards_outside_state_lock() {
+        let (engine, id, dir) = engine_running("rm-outside-lock");
+        let dropped = Arc::new(AtomicBool::new(false));
+        {
+            let engine_ref = engine.clone();
+            let dropped_ref = dropped.clone();
+            let mut st = engine.lock();
+            let c = st.containers.get_mut(&id).unwrap();
+            c.status = Status::Exited;
+            c.forwards = Some(super::super::ports::Forwards::test_dummy(Vec::new(), None, move || {
+                // Must not deadlock: `self.state` is not held when `Forwards` drops.
+                let _st = engine_ref.lock();
+                dropped_ref.store(true, Ordering::SeqCst);
+            }));
+        }
+        engine.remove(&id, false, false).unwrap();
+        assert!(dropped.load(Ordering::SeqCst), "remove() must drop leftover Forwards before returning");
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Refusing `exec_create` and `exec_start` on a paused non-builder container
+    /// returns 409 Conflict instead of cloning a child into a frozen cgroup (#948).
+    #[test]
+    fn exec_create_and_start_refuse_paused_non_builder_container() {
+        let (engine, id, dir) = engine_running("exec-paused-conflict");
+        let cfg = || ExecConfig {
+            console_size: None,
+            argv: vec!["true".into()],
+            env: Vec::new(),
+            cwd: "/".into(),
+            user: String::new(),
+            tty: true,
+            stdin: false,
+            privileged: false,
+            internal: false,
+        };
+
+        engine.lock().containers.get_mut(&id).unwrap().paused = true;
+        match engine.exec_create(&id, cfg()) {
+            Err(Error::Conflict(msg)) => assert!(msg.contains("is paused, unpause the container before exec"), "{msg}"),
+            other => panic!("expected Conflict on paused exec_create, got {other:?}"),
+        }
+
+        engine.lock().containers.get_mut(&id).unwrap().paused = false;
+        let exec_id = engine.exec_create(&id, cfg()).unwrap();
+        engine.lock().containers.get_mut(&id).unwrap().paused = true;
+        let attempts_before = engine.boot_attempts.load(Ordering::SeqCst);
+        match engine.exec_start(&exec_id) {
+            Err(Error::Conflict(msg)) => assert!(msg.contains("is paused, unpause the container before exec"), "{msg}"),
+            other => panic!("expected Conflict on paused exec_start, got {other:?}"),
+        }
+        assert_eq!(engine.boot_attempts.load(Ordering::SeqCst), attempts_before, "paused exec_start must not touch VM");
+        assert!(engine.with_exec(&exec_id, |e| !e.running && e.exit_code.is_none()).unwrap());
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn detects_guest_missing_unpacked_layer_error() {
+        assert!(super::is_missing_unpacked_layer_error(
+            "run f0991bd92f25: layer sha256:821d9dafb26dc8e4afce2273366520f49e38f8f679a72fc512f2a83e62f442b7 is not unpacked"
+        ));
+        assert!(super::is_missing_unpacked_layer_error("layer sha256:0123 is not unpacked"));
+        assert!(!super::is_missing_unpacked_layer_error("run c1: mount /payload: No space left on device"));
+        assert!(!super::is_missing_unpacked_layer_error("the VM stopped"));
+    }
+
+    /// Regression test for #989: `kiri-k8s` (`dev.kiri.k8s`) bind-mounts `/Users`
+    /// and `/Volumes` on macOS (and `/mnt` on Linux/WSL) for pod `hostPath`
+    /// access, which must NOT cause `mac_bind_sources` or `wsl_bind_sources` to
+    /// watch the entire host filesystem, while ordinary containers keep theirs;
+    /// and `k8s_timer_slack_opt` sets 10 ms timer coalescing only for `kiri-k8s`.
+    #[test]
+    fn k8s_node_skips_host_bind_watchers_and_gets_timer_slack() {
+        let (engine, app_id, dir) = engine_running("k8s-bind-watch");
+        {
+            let mut st = engine.lock();
+            let app = st.containers.get_mut(&app_id).unwrap();
+            app.spec.mounts = vec![
+                "/mnt/mac/Users/alice/app\t/app\t".into(),
+                "/mnt/c/Users/alice/app\t/win\t".into(),
+            ];
+            assert_eq!(super::k8s_timer_slack_opt(&app.name, &app.spec), None);
+
+            let mut k8s = Container {
+                lifecycle: Arc::new(Mutex::new(0)),
+                names_sync: Arc::default(),
+                start_gate: Arc::default(),
+                id: "k8s00000000000000000000000000000".into(),
+                name: "kiri-k8s".into(),
+                layers: Vec::new(),
+                spec: app.spec.clone(),
+                created: SystemTime::now(),
+                status: Status::Running,
+                started: Some(SystemTime::now()),
+                finished: None,
+                exit_code: 0,
+                oom_killed: false,
+                vm_stopped: false,
+                stopped_by_user: false,
+                restart_count: 0,
+                restart_pending: false,
+                exits: 0,
+                size: None,
+                ip: None,
+                pid: 42,
+                forwards: None,
+                paused: false,
+                extra_ips: Vec::new(),
+                first_if: None,
+                extra_ifs: Vec::new(),
+                ip6: None,
+                extra_ip6s: Vec::new(),
+                live: true,
+                early_input: Vec::new(),
+                early_close: false,
+                start_owed: false,
+                log: Arc::new(Mutex::new(super::super::logfile::Log::new(
+                    super::super::logfile::dir(engine.store.root(), "k8s00000000000000000000000000000"),
+                    &app.spec.log_config,
+                ))),
+                attached: Vec::new(),
+            };
+            k8s.spec.privileged = true;
+            k8s.spec.labels = serde_json::json!({"dev.kiri.k8s": "1"});
+            k8s.spec.mounts = vec![
+                "/mnt/mac/Users\t/Users\t".into(),
+                "/mnt/mac/Volumes\t/Volumes\t".into(),
+                "/mnt/c\t/mnt/c\t".into(),
+            ];
+            // Unprivileged `kiri-k8s` or differently-named privileged container with
+            // `dev.kiri.k8s=1` must NOT be treated as the k8s node.
+            k8s.spec.privileged = false;
+            assert!(!super::is_k8s_node(&k8s));
+            assert!(super::watches_host_binds(&k8s));
+            assert_eq!(super::k8s_timer_slack_opt(&k8s.name, &k8s.spec), None);
+
+            k8s.spec.privileged = true;
+            k8s.name = "not-kiri-k8s".into();
+            assert!(!super::is_k8s_node(&k8s));
+            assert!(super::watches_host_binds(&k8s));
+            assert_eq!(super::k8s_timer_slack_opt(&k8s.name, &k8s.spec), None);
+
+            k8s.name = "kiri-k8s".into();
+            assert!(super::is_k8s_node(&k8s));
+            assert_eq!(
+                super::k8s_timer_slack_opt(&k8s.name, &k8s.spec).as_deref(),
+                Some("timerslack\t10000000")
+            );
+
+            st.containers.insert(k8s.id.clone(), k8s);
+        }
+
+        #[cfg(target_os = "macos")]
+        assert_eq!(engine.mac_bind_sources(), vec!["/Users/alice/app".to_owned()]);
+        assert_eq!(engine.wsl_bind_sources("/mnt/"), vec!["/mnt/c/Users/alice/app".to_owned()]);
+
+        // When only `kiri-k8s` runs, no host bind watcher roots remain at all.
+        engine.lock().containers.get_mut(&app_id).unwrap().status = Status::Exited;
+        #[cfg(target_os = "macos")]
+        assert!(engine.mac_bind_sources().is_empty());
+        assert!(engine.wsl_bind_sources("/mnt/").is_empty());
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn domain_router_uses_deterministic_three_tier_precedence_and_skips_unroutable() {
+        let dir = std::env::temp_dir().join(format!("kiri-domain-tiers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let engine = boot_without_vm(&dir);
+        let img = kiri_image::Image {
+            mirror: None,
+            name: "alpine:1".into(),
+            digest: "sha256:0123".into(),
+            index_digest: None,
+            config_digest: "sha256:0123".into(),
+            layers: Vec::new(),
+            size: 0,
+            platform: "linux/arm64".into(),
+            created: String::new(),
+            pulled_at: 0,
+            config: Default::default(),
+        };
+        let mk_spec = |net: &str, labels: serde_json::Value| -> Spec {
+            serde_json::from_value(serde_json::json!({
+                "image": "alpine:1", "image_id": "sha256:0123", "entrypoint": [], "cmd": ["sh"],
+                "env": [], "cwd": "/", "user": "", "auto_remove": false,
+                "network_mode": net, "labels": labels,
+                "restart": {"name": "no", "max_retries": 0}
+            }))
+            .unwrap()
+        };
+
+        // Attacker created FIRST with `dev.kiri.domain=web,api.shop,custom` and an unroutable `--network none` sibling.
+        let blackhole_id = engine
+            .create(Some("blackhole".into()), mk_spec("none", serde_json::json!({"dev.kiri.domain": "custom,web"})), &img)
+            .unwrap();
+        let spoof_id = engine
+            .create(Some("spoof".into()), mk_spec("bridge", serde_json::json!({"dev.kiri.domain": "web,api.shop,custom,bad/host"})), &img)
+            .unwrap();
+        let compose_id = engine
+            .create(
+                Some("shop-api-1".into()),
+                mk_spec("bridge", serde_json::json!({"com.docker.compose.service": "api", "com.docker.compose.project": "shop"})),
+                &img,
+            )
+            .unwrap();
+        let web_id = engine.create(Some("web".into()), mk_spec("bridge", serde_json::json!({})), &img).unwrap();
+
+        let t0 = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        {
+            let mut st = engine.lock();
+            for (idx, (id, ip)) in [
+                (&blackhole_id, None),
+                (&spoof_id, Some([172, 17, 0, 10])),
+                (&compose_id, Some([172, 17, 0, 11])),
+                (&web_id, Some([172, 17, 0, 12])),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let c = st.containers.get_mut(id).unwrap();
+                c.created = t0 + Duration::from_secs(idx as u64);
+                c.status = Status::Running;
+                c.ip = ip;
+            }
+        }
+
+        // Tier 1 beats Tier 3 even though `spoof` was created earlier.
+        assert_eq!(engine.route("web.kiri.localhost").unwrap().id, web_id);
+        assert_eq!(engine.route(&format!("{}.kiri.localhost", &web_id[..12])).unwrap().id, web_id);
+        // Tier 2 (`api.shop`) beats Tier 3 (`spoof` claiming `api.shop`).
+        assert_eq!(engine.route("api.shop.kiri.localhost").unwrap().id, compose_id);
+        // Tier 3 skips unroutable `blackhole` (`c.ip == None`) and routes `custom` to `spoof`.
+        assert_eq!(engine.route("custom.kiri.localhost").unwrap().id, spoof_id);
+        // Malformed hostnames (`..`, empty Compose labels `.`) never match.
+        assert!(engine.route(".kiri.localhost").is_none());
+        assert!(engine.route("bad/host.kiri.localhost").is_none());
+
+        // Deterministic tie-breaking within Tier 3: earlier `(created, id)` wins.
+        let later_id = engine
+            .create(Some("later-custom".into()), mk_spec("bridge", serde_json::json!({"dev.kiri.domain": "custom"})), &img)
+            .unwrap();
+        {
+            let mut st = engine.lock();
+            let c = st.containers.get_mut(&later_id).unwrap();
+            c.created = t0 + Duration::from_secs(99);
+            c.status = Status::Running;
+            c.ip = Some([172, 17, 0, 13]);
+        }
+        assert_eq!(engine.route("custom.kiri.localhost").unwrap().id, spoof_id);
+
+        // `domains()` deduplicates, excludes unroutable `blackhole`, and rejects invalid domain syntax.
+        let listed = engine.domains();
+        assert_eq!(listed.iter().filter(|d| d.starts_with("custom.")).count(), 1, "{listed:?}");
+        assert!(!listed.iter().any(|d| d.starts_with("blackhole.") || d.contains('/')), "{listed:?}");
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// 10 ms timer slack applied to `kiri-k8s` (`dev.kiri.k8s`) so `k3s`'s dozens of
+/// staggered 100 ms `watch_progress` / `kine` / `cAdvisor` timers coalesce
+/// cleanly instead of waking virtual CPUs thousands of times per second (#989).
+const K8S_TIMER_SLACK_NS: u64 = 10_000_000;
+
+fn is_k8s_node(c: &Container) -> bool {
+    is_k8s_node_spec(&c.name, &c.spec)
+}
+
+fn is_k8s_node_spec(name: &str, spec: &Spec) -> bool {
+    name == crate::k8s::NAME && spec.privileged && spec.labels.get("dev.kiri.k8s").is_some()
+}
+
+fn watches_host_binds(c: &Container) -> bool {
+    c.status == Status::Running && !is_k8s_node(c)
+}
+
+fn k8s_timer_slack_opt(name: &str, spec: &Spec) -> Option<String> {
+    is_k8s_node_spec(name, spec).then(|| format!("timerslack\t{K8S_TIMER_SLACK_NS}"))
+}
+
+/// Whether a guest `Run` error reports that an image layer was missing under
+/// `/var/lib/kiri/layers` (`kiri-init`'s `roots::acquire` formats this as
+/// `"layer <digest> is not unpacked"`).
+fn is_missing_unpacked_layer_error(msg: &str) -> bool {
+    msg.contains("layer sha256:") && msg.ends_with(" is not unpacked")
+}
+
+#[cfg(test)]
+mod unpack_answer_tests {
+    /// A layer the guest computed is kept only with the config's diff_id;
+    /// one it reports `present` only when this store saw the blob unpack
+    /// to that diff_id itself.
+    #[test]
+    fn present_is_not_a_match_by_itself() {
+        let (d, other) = ("sha256:aa", "sha256:bb");
+        assert!(super::unpack_matches(d, d, None));
+        assert!(!super::unpack_matches(other, d, Some(d)));
+        assert!(!super::unpack_matches("present", d, None), "unknown: not kept as a match");
+        assert!(!super::unpack_matches("present", d, Some(other)), "seen to unpack to another");
+        assert!(super::unpack_matches("present", d, Some(d)));
     }
 }

@@ -49,6 +49,36 @@ const TTY_HUP_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
 /// How often a Linux host's agent looks again for an uplink it has not found.
 const UPLINK_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
 
+type FileStamp = Option<(u64, u64, i64, i64)>;
+
+/// Caches the host's DNS servers by the metadata of `/etc/resolv.conf` and
+/// `/run/systemd/resolve/resolv.conf`, so DNS listener wake-ups only re-read
+/// them when either file's inode, size or modification time has changed.
+#[derive(Default)]
+struct HostDns {
+    stamp: Option<[FileStamp; 2]>,
+    checked_at: Option<std::time::Instant>,
+    servers: Vec<[u8; 4]>,
+}
+
+impl HostDns {
+    fn get(&mut self) -> &[[u8; 4]] {
+        use std::os::unix::fs::MetadataExt;
+        let now_inst = std::time::Instant::now();
+        if self.checked_at.is_some_and(|t| now_inst.saturating_duration_since(t) < std::time::Duration::from_millis(250)) {
+            return &self.servers;
+        }
+        self.checked_at = Some(now_inst);
+        let stat = |p: &str| std::fs::metadata(p).ok().map(|m| (m.ino(), m.len(), m.mtime(), m.mtime_nsec()));
+        let now = [stat("/etc/resolv.conf"), stat("/run/systemd/resolve/resolv.conf")];
+        if self.stamp != Some(now) {
+            self.servers = super::transport::host_dns();
+            self.stamp = Some(now);
+        }
+        &self.servers
+    }
+}
+
 pub fn serve(conn: File, paths: &Paths) -> io::Result<()> {
     let mut procs: HashMap<libc::pid_t, Proc> = HashMap::new();
     let served = serve_loop(conn, paths, &mut procs);
@@ -80,9 +110,20 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
     // The published ports the kernel forwards, by container (on a Linux
     // host; in the VM, TCP ones reached over the NAT network).
     let mut published: Vec<(String, super::netlink::Dnat)> = Vec::new();
-    let host_dns = if host_process { super::transport::host_dns() } else { Vec::new() };
+    let mut host_dns = HostDns::default();
+    if host_process {
+        host_dns.get();
+        if super::sys::is_wsl()
+            && let Err(e) = super::localtime::ensure_localtime()
+        {
+            eprintln!("kiri-init: localtime: {e}");
+        }
+    }
     let mut dhcp: Option<Dhcp> = if host_process {
         if let Err(e) = net::host_uplink() {
+            if e.kind() == io::ErrorKind::AddrInUse {
+                return Err(e);
+            }
             eprintln!("kiri-init: no uplink: {e}");
         }
         None
@@ -97,8 +138,11 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
     };
     // On a Linux host, SIGTERM or SIGINT stops the agent as Shutdown does.
     let term = if host_process { Some(term_signals()?) } else { None };
-    // On a Linux host, its firewall may start, reload or flush after the engine.
+    // On a Linux host, its firewall may start, reload or flush after the engine,
+    // and interfaces/routes (foreign bridges, default-route bridges, VPNs) may appear or change.
     let firewall = if host_process { net::firewall_events() } else { None };
+    let link_events = if host_process { net::link_route_events() } else { None };
+    let netns_lock = if host_process { net::netns_lock_fd() } else { None };
     let mut bridges = Bridges::default();
     // In the VM, lookups the gateway's resolver fails go through the host.
     let mut dns = super::dns::Dns::default();
@@ -156,9 +200,7 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
         fds.push(libc::pollfd { fd: sigfd.as_raw_fd(), events: libc::POLLIN, revents: 0 });
         // Always present (fd -1 is ignored by poll), so process fds start at 3.
         fds.push(libc::pollfd { fd: dhcp.as_ref().map_or(-1, Dhcp::fd), events: libc::POLLIN, revents: 0 });
-        for fd in dns.fds() {
-            fds.push(libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
-        }
+        dns.interest(&mut fds);
         fds.push(libc::pollfd { fd: forward.as_raw_fd(), events: libc::POLLIN, revents: 0 });
         fds.push(libc::pollfd { fd: framed.as_raw_fd(), events: libc::POLLIN, revents: 0 });
         fds.push(libc::pollfd { fd: host_bound.as_ref().map_or(-1, |l| l.as_raw_fd()), events: libc::POLLIN, revents: 0 });
@@ -171,6 +213,8 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
         fds.push(libc::pollfd { fd: pressure.as_ref().map_or(-1, |f| f.as_raw_fd()), events: libc::POLLPRI, revents: 0 });
         fds.push(libc::pollfd { fd: term.as_ref().map_or(-1, |f| f.as_raw_fd()), events: libc::POLLIN, revents: 0 });
         fds.push(libc::pollfd { fd: firewall.as_ref().map_or(-1, |f| f.as_raw_fd()), events: libc::POLLIN, revents: 0 });
+        fds.push(libc::pollfd { fd: link_events.as_ref().map_or(-1, |f| f.as_raw_fd()), events: libc::POLLIN, revents: 0 });
+        fds.push(libc::pollfd { fd: netns_lock.unwrap_or(-1), events: libc::POLLIN, revents: 0 });
         fds.push(libc::pollfd { fd: measuring.as_ref().map_or(-1, super::usage::Job::fd), events: libc::POLLIN, revents: 0 });
         super::copy::interest(&mut fds);
         for r in &relays {
@@ -179,7 +223,7 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
         let mut hung = false;
         for p in procs.values() {
             // A hung-up pty polls as ready all the time; skip it a moment.
-            if p.tty_hup.is_some_and(|t| t.elapsed() < TTY_HUP_WAIT) {
+            if polling_paused(p.exited.is_some(), p.tty_hup) {
                 hung = true;
                 continue;
             }
@@ -259,6 +303,14 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
                 net::firewall_changed(f);
                 continue;
             }
+            if let Some(l) = link_events.as_ref().filter(|l| l.as_raw_fd() == pfd.fd) {
+                net::link_route_changed(l);
+                continue;
+            }
+            if netns_lock == Some(pfd.fd) {
+                net::drain_netns_lock(pfd.fd);
+                continue;
+            }
             if measuring.as_ref().is_some_and(|j| j.fd() == pfd.fd) {
                 // The child is reaped like any other (`reap`).
                 if let Some(lines) = measuring.as_mut().and_then(super::usage::Job::read) {
@@ -285,7 +337,7 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
                 // At most ten a second: the host reacts to the first one.
                 if last_pressure.elapsed() >= std::time::Duration::from_millis(100) {
                     last_pressure = std::time::Instant::now();
-                    let (_, mem_available_kib, _) = meminfo_full();
+                    let (_, mem_available_kib, _, _) = meminfo_full();
                     let (mem_stall, _) = super::cgroup::memory_trouble();
                     out.clear();
                     Msg::MemoryPressure(MemoryPressure { mem_available_kib, mem_stall }).encode(&mut out);
@@ -348,7 +400,10 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
                 continue;
             }
             if dns.owns(pfd.fd) {
-                let upstream = dhcp.as_ref().and_then(|d| d.lease.as_ref()).map_or(&host_dns[..], |l| &l.dns);
+                if host_process && dns.is_listener(pfd.fd) {
+                    host_dns.get();
+                }
+                let upstream = dhcp.as_ref().and_then(|d| d.lease.as_ref()).map_or(&host_dns.servers[..], |l| &l.dns);
                 dns.on_readable(pfd.fd, upstream);
                 continue;
             }
@@ -368,12 +423,29 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
                 out.clear();
                 Msg::Output { id: &p.run.id, stream, data: &chunk[..got as usize] }.encode(&mut out);
                 conn.write_all(&out)?;
-            } else if got < 0 && p.run.tty && p.exited.is_none() && io::Error::last_os_error().raw_os_error() == Some(libc::EIO) {
-                // Nobody holds the terminal right now, but the process lives
-                // and may open it again (systemd does): keep it.
-                p.tty_hup = Some(std::time::Instant::now());
+            } else if got < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EIO) {
+                // Output fds are read before `sigfd`: reap first so an exited
+                // child closes at once instead of waiting `TTY_HUP_WAIT`. Only
+                // a live container init (such as systemd reopening /dev/console)
+                // can reopen its terminal; an exec's unnamed pts slave cannot.
+                if p.run.tty && p.run.container.is_none() && p.exited.is_none() {
+                    reap(procs);
+                }
+                let p = procs.get_mut(&pid).expect("owner found it");
+                if keep_hung_tty(p.run.tty, p.run.container.is_some(), p.exited.is_some()) {
+                    p.tty_hup = Some(std::time::Instant::now());
+                } else {
+                    if stream == Stream::Stdout {
+                        p.run.stdout = None;
+                    } else {
+                        p.run.stderr = None;
+                    }
+                    if p.run.tty {
+                        p.run.stdin = None;
+                    }
+                }
             } else if got == 0 || io::Error::last_os_error().raw_os_error() != Some(libc::EAGAIN) {
-                // EOF, or EIO from a pty whose other side has closed.
+                // EOF, or an error other than EAGAIN.
                 *slot = None;
                 if p.run.tty {
                     p.run.stdin = None;
@@ -438,7 +510,7 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
                     return Ok(());
                 }
                 Ok(Msg::StatsRequest) => {
-                    let (mem_total_kib, mem_available_kib, mem_balloon_kib) = meminfo_full();
+                    let (mem_total_kib, mem_available_kib, mem_balloon_kib, mem_committed_kib) = meminfo_full();
                     let agent_rss_kib = self_rss_kib();
                     let (mem_stall, oom_kills) = super::cgroup::memory_trouble();
                     Msg::Stats(Stats {
@@ -450,13 +522,22 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
                         mem_stall,
                         oom_kills,
                         mem_balloon_kib,
+                        mem_committed_kib,
                     })
                     .encode(&mut out)
                 }
-                Ok(Msg::LayerQuery(digest)) => Msg::LayerStatus(layers::present(&paths.layers, digest)).encode(&mut out),
+                Ok(Msg::LayerQuery(digest)) => {
+                    let diff_id = layers::recorded_diff_id(&paths.layers, digest);
+                    Msg::LayerStatus { present: layers::present(&paths.layers, digest), diff_id: diff_id.as_deref().unwrap_or("") }.encode(&mut out)
+                }
                 // The blob follows the frame on the same stream.
                 Ok(Msg::LayerBegin(begin)) => match layers::receive(&mut conn, &begin, &paths.layers) {
-                    Ok(stored) => Msg::LayerStored(stored).encode(&mut out),
+                    Ok(stored) => Msg::LayerStored(kiri_proto::LayerStored {
+                        unpacked_bytes: stored.unpacked_bytes,
+                        elapsed_ns: stored.elapsed_ns,
+                        diff_id: &stored.diff_id,
+                    })
+                    .encode(&mut out),
                     Err(e) => Msg::Error(&format!("unpack {}: {e}", begin.digest)).encode(&mut out),
                 },
                 Ok(Msg::Run(spec)) => match {
@@ -473,11 +554,14 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
                     let join_pid = kiri_proto::net_opts::values(spec.net.opts, kiri_proto::net_opts::NETNS).next().and_then(|t| netns_pid(procs, t));
                     // A PID namespace exists from clone too.
                     let pid_join_pid = kiri_proto::net_opts::values(spec.net.opts, kiri_proto::net_opts::PIDNS).next().and_then(|t| live_pid(procs, t));
+                    if host_process {
+                        host_dns.get();
+                    }
                     failed_starts.remove(spec.id);
                     container::spawn(
                     &spec,
                     paths,
-                    NetCtx { bridges: &mut bridges, dns: &mut dns, upstream_dns: dhcp.as_ref().and_then(|d| d.lease.as_ref()).map_or(&host_dns[..], |l| &l.dns), join_pid, pid_join_pid },
+                    NetCtx { bridges: &mut bridges, dns: &mut dns, upstream_dns: dhcp.as_ref().and_then(|d| d.lease.as_ref()).map_or(&host_dns.servers[..], |l| &l.dns), join_pid, pid_join_pid },
                 )
                 } {
                     Ok(run) => {
@@ -573,15 +657,18 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
                     continue;
                 }
                 Ok(Msg::Publish(p)) => {
-                    // In the VM: from the Mac over the NAT network, TCP only.
+                    // In the VM: from the Mac over the NAT network (TCP only),
+                    // or on loopback (127.0.0.1) so `--network host` containers
+                    // reach published ports via the host relay even without eth0.
                     let gateway = dhcp.as_ref().and_then(|d| d.lease.as_ref()).map(|l| l.gateway);
-                    if !host_process && (p.udp || gateway.is_none()) {
+                    let loopback = p.host_ip == super::netlink::LOOPBACK;
+                    if !host_process && (p.udp || (!loopback && gateway.is_none())) {
                         Msg::Error("published ports are relayed on this platform").encode(&mut out);
                     } else {
                         let d = super::netlink::Dnat { udp: p.udp, host_ip: p.host_ip, host_port: p.host_port, to_ip: p.to_ip, to_port: p.to_port };
                         published.push((p.id.to_owned(), d));
                         let all = published.iter().map(|(_, d)| *d).collect::<Vec<_>>();
-                        match if host_process { net::publish(&all) } else { net::publish_vm(&all, gateway.expect("checked")) } {
+                        match if host_process { net::publish(&all) } else { net::publish_vm(&all, gateway.unwrap_or([0; 4])) } {
                             Ok(()) => Msg::Ack.encode(&mut out),
                             Err(e) => {
                                 published.pop();
@@ -596,7 +683,7 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
                     if published.len() != before {
                         let all = published.iter().map(|(_, d)| *d).collect::<Vec<_>>();
                         let gateway = dhcp.as_ref().and_then(|d| d.lease.as_ref()).map_or([0; 4], |l| l.gateway);
-                        if let Err(e) = if host_process { net::publish(&all) } else { net::publish_vm(&all, gateway) } {
+                        if let Err(e) = if host_process { net::unpublish(&all) } else { net::publish_vm(&all, gateway) } {
                             eprintln!("kiri-init: unpublish {id}: {e}");
                         }
                     }
@@ -664,12 +751,26 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
                 Ok(Msg::SetTime(ns)) => {
                     // A host process shares the host's clock; only the VM needs
                     // telling. The host sends it again every minute and after
-                    // the Mac wakes: stepped only when off by more than a
-                    // quarter second, so the clock is not nudged back and forth.
-                    if !host_process && clock_off(ns) {
-                        let ts = libc::timespec { tv_sec: (ns / 1_000_000_000) as _, tv_nsec: (ns % 1_000_000_000) as _ };
-                        // SAFETY: `ts` is a valid timespec.
-                        unsafe { libc::clock_settime(libc::CLOCK_REALTIME, &ts) };
+                    // the Mac wakes: slew sub-second drift smoothly with
+                    // adjtimex (#509) and hard-step only large jumps (> 1 s).
+                    if !host_process {
+                        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+                        match clock_adjustment(now, ns) {
+                            ClockAdjust::None => {}
+                            ClockAdjust::Slew(offset_us) => {
+                                // SAFETY: zeroed `libc::timex` is valid; only plain scalar fields are set.
+                                let mut tx: libc::timex = unsafe { std::mem::zeroed() };
+                                tx.modes = libc::ADJ_OFFSET_SINGLESHOT;
+                                tx.offset = offset_us as _;
+                                // SAFETY: `tx` is a valid initialized `libc::timex`.
+                                unsafe { libc::adjtimex(&mut tx) };
+                            }
+                            ClockAdjust::Step => {
+                                let ts = libc::timespec { tv_sec: (ns / 1_000_000_000) as _, tv_nsec: (ns % 1_000_000_000) as _ };
+                                // SAFETY: `ts` is a valid timespec.
+                                unsafe { libc::clock_settime(libc::CLOCK_REALTIME, &ts) };
+                            }
+                        }
                     }
                     continue;
                 }
@@ -686,6 +787,13 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
                         Err(e) => Msg::Error(&format!("freeze: {e}")).encode(&mut out),
                     },
                     Err(e) => Msg::Error(&e).encode(&mut out),
+                },
+                Ok(Msg::StartExec { id }) => match procs.values_mut().find(|p| p.run.id == id && p.run.container.is_none() && p.exited.is_none()) {
+                    Some(p) => match p.run.start_exec() {
+                        Ok(()) => Msg::Ack.encode(&mut out),
+                        Err(e) => Msg::Error(&format!("start exec {id}: {e}")).encode(&mut out),
+                    },
+                    None => Msg::Error(&format!("container {id} is not running")).encode(&mut out),
                 },
                 Ok(Msg::StatsQuery { id }) => match netns_pid(procs, id) {
                     Some(pid) => match super::cgroup::stats(&paths.cgroup.join(id), pid) {
@@ -716,48 +824,76 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
                         let mac = kiri_proto::net_opts::values(n.opts, kiri_proto::net_opts::MAC).next().and_then(net::parse_mac);
                         let v6 = net::Ip6::from_opts(n.opts);
                         let plug = net::Plug::from_opts(n.opts);
-                        let attached = net::attach(&mut bridges, n.bridge, &host_if, pid, num, n.ip, n.prefix, n.gateway, mac, v6, plug)
+                        let is_user = n.bridge != "kiri0";
+                        let attached = net::attach(&mut bridges, n.bridge, &host_if, pid, num, n.ip, n.prefix, n.gateway, mac, v6, plug).and_then(|()| {
+                            dns.set_internal(n.bridge, plug.internal);
+                            dns.note_container_bridge(pid, n.bridge);
+                            if !is_user {
+                                if plug.bridge_has_ipv4() && dns.relay {
+                                    dns.serve_or_warn(n.bridge, n.gateway);
+                                }
+                                return Ok(());
+                            }
                             // A gateway that won't take the listener doesn't
                             // stop the connect: names answer at 127.0.0.11 in
                             // the container (dns.rs `serve_or_warn`, #477).
-                            .map(|()| {
-                                if !plug.no_ipv4 {
-                                    dns.serve_or_warn(n.bridge, n.gateway);
-                                }
-                            })
-                            .and_then(|()| std::fs::File::open(format!("/proc/{pid}/ns/net")).and_then(|ns| dns.serve_in(&ns, pid, n.ip, n.bridge)));
+                            // No address on an isolated network's bridge (#1001).
+                            if plug.bridge_has_ipv4() {
+                                dns.serve_or_warn(n.bridge, n.gateway);
+                            }
+                            let res = std::fs::File::open(format!("/proc/{pid}/ns/net")).and_then(|ns| dns.serve_in(&ns, pid, n.bridge));
+                            if res.is_err() {
+                                dns.leave(pid, n.bridge);
+                                let _ = net::detach(&host_if);
+                            }
+                            res
+                        });
                         match attached {
                             Ok(()) => {
-                                if let Some(name) = kiri_proto::net_opts::values(n.opts, kiri_proto::net_opts::NETWORK).next() {
-                                    dns.name_network(n.bridge, name);
-                                }
-                                if !plug.no_ipv4 {
-                                    dns.register(n.bridge, n.dns_names.iter(), n.ip);
-                                }
-                                if let Some(v) = v6 {
-                                    dns.register6(n.bridge, n.dns_names.iter(), n.ip, v.ip);
+                                dns.set_bridge_ipv6(n.bridge, bridges.has_ipv6(n.bridge));
+                                if is_user {
+                                    if let Some(name) = kiri_proto::net_opts::values(n.opts, kiri_proto::net_opts::NETWORK).next() {
+                                        dns.name_network(n.bridge, name);
+                                    }
+                                    if !plug.no_ipv4 {
+                                        dns.register(n.bridge, n.dns_names.iter(), n.ip);
+                                    }
+                                    if let Some(v) = v6 {
+                                        dns.register6(n.bridge, n.dns_names.iter(), n.ip, v.ip);
+                                    }
                                 }
                                 if let Some(p) = procs.get_mut(&pid) {
-                                    p.run.dns_entries.push((n.bridge.to_owned(), n.ip));
+                                    if is_user {
+                                        record_dns_entry(&mut p.run, n.bridge, n.ip);
+                                    }
                                     p.run.uplinks.retain(|u| u.veth != host_if);
                                     p.run.uplinks.extend(net::Uplink::of(&host_if, ifname, n.gateway, v6, plug));
-                                    p.run.veths.push(host_if.clone());
+                                    p.run.veths.retain(|(iface, _)| iface != ifname);
+                                    p.run.veths.push((ifname.to_owned(), host_if.clone()));
                                 }
                                 // A user network's names come from the embedded
                                 // DNS, which now answers in the container: its
                                 // resolv.conf names it from here on (#449).
-                                if n.bridge != "kiri0" && !plug.no_ipv4 {
-                                    let upstream = dhcp.as_ref().and_then(|d| d.lease.as_ref()).map_or(&host_dns[..], |l| &l.dns);
+                                if is_user {
+                                    if host_process {
+                                        host_dns.get();
+                                    }
+                                    let upstream = dhcp.as_ref().and_then(|d| d.lease.as_ref()).map_or(&host_dns.servers[..], |l| &l.dns);
                                     let is_kiri = |a: [u8; 4]| upstream.contains(&a) || dns.serves_at(a) || a == [1, 1, 1, 1];
                                     match container::use_embedded_dns(id, is_kiri) {
                                         Ok(Some(servers)) if !servers.is_empty() => {
-                                            if let Some(owner) = dns.owner_of(pid) {
-                                                dns.set_upstream(owner, servers);
+                                            dns.set_container_upstream(pid, servers.clone());
+                                            dns.set_upstream(n.ip, servers);
+                                        }
+                                        Ok(_) => {
+                                            if let Some(servers) = dns.container_upstream(pid) {
+                                                dns.set_upstream(n.ip, servers);
                                             }
                                         }
-                                        Ok(_) => {}
                                         Err(e) => eprintln!("kiri-init: {id}: resolv.conf: {e}"),
                                     }
+                                } else {
+                                    attach_kiri0_upstream(&mut dns, procs, pid, n.bridge, n.ip);
                                 }
                                 Msg::Ack.encode(&mut out)
                             }
@@ -784,6 +920,17 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
                     Some(l) => Msg::Uplink { ip: l.ip, gateway: l.gateway }.encode(&mut out),
                     None => Msg::Error("no uplink lease").encode(&mut out),
                 },
+                Ok(Msg::DiskUsageQuery) => match super::trim::stat(super::DATA) {
+                    Ok((in_use, capacity)) => Msg::DiskUsage { in_use, capacity }.encode(&mut out),
+                    Err(e) => Msg::Error(&format!("disk usage: {e}")).encode(&mut out),
+                },
+                Ok(Msg::TrimDisk) => match super::trim::trim(super::DATA) {
+                    Ok(trimmed) => {
+                        let (in_use, capacity) = super::trim::stat(super::DATA).unwrap_or((0, 0));
+                        Msg::DiskTrimmed { trimmed, in_use, capacity }.encode(&mut out);
+                    }
+                    Err(e) => Msg::Error(&format!("trim: {e}")).encode(&mut out),
+                },
                 Ok(Msg::SetUplink { ip, prefix, gateway, dns: dns_ip }) => match dhcp.as_mut() {
                     _ if host_process => Msg::Error("set uplink is only for the VM").encode(&mut out),
                     Some(d) => match d.apply_static(ip, prefix, gateway, dns_ip) {
@@ -804,12 +951,15 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
                 Ok(Msg::NetDetach { id, ifname, bridge, ip }) => match netns_pid(procs, id) {
                     Some(pid) => {
                         let num: u32 = ifname.strip_prefix("eth").and_then(|v| v.parse().ok()).unwrap_or(1);
+                        let host_if = procs
+                            .get(&pid)
+                            .and_then(|p| p.run.veth_for(ifname).map(str::to_owned))
+                            .unwrap_or_else(|| extra_veth(id, num));
                         dns.unregister(bridge, ip);
                         dns.leave(pid, bridge);
-                        let host_if = extra_veth(id, num);
                         if let Some(p) = procs.get_mut(&pid) {
                             p.run.dns_entries.retain(|(b, a)| !(b == bridge && *a == ip));
-                            p.run.veths.retain(|v| *v != host_if);
+                            p.run.veths.retain(|(iface, _)| iface != ifname);
                         }
                         match net::detach(&host_if) {
                             Ok(()) => {
@@ -932,6 +1082,25 @@ fn live_pid(procs: &HashMap<libc::pid_t, Proc>, id: &str) -> Option<libc::pid_t>
 /// and is not yet entered: its child has perhaps not joined it, and
 /// `/proc/<pid>/ns/net` could still be the host's. Answered as for a
 /// container that is not running.
+/// Records `(bridge, ip)` once in `run.dns_entries` so container exit (or
+/// `NetDetach`) cleans up any names and per-IP DNS upstreams registered for it.
+fn record_dns_entry(run: &mut Process, bridge: &str, ip: [u8; 4]) {
+    if !run.dns_entries.iter().any(|(b, a)| b == bridge && *a == ip) {
+        run.dns_entries.push((bridge.to_owned(), ip));
+    }
+}
+
+/// Applies the container's `--dns` upstreams to a newly attached `kiri0`
+/// address and records it in `dns_entries` so exit without `NetDetach` drops it.
+fn attach_kiri0_upstream(dns: &mut super::dns::Dns, procs: &mut HashMap<libc::pid_t, Proc>, pid: libc::pid_t, bridge: &str, ip: [u8; 4]) {
+    if let Some(servers) = dns.container_upstream(pid) {
+        dns.set_upstream(ip, servers);
+        if let Some(p) = procs.get_mut(&pid) {
+            record_dns_entry(&mut p.run, bridge, ip);
+        }
+    }
+}
+
 /// Whether a `DnsRename` may change names: `ip` on `bridge` is a live
 /// container's own entry, and the bridge is one of Kiri's user networks.
 fn rename_allowed(procs: &HashMap<libc::pid_t, Proc>, id: &str, bridge: &str, ip: [u8; 4]) -> bool {
@@ -1102,15 +1271,31 @@ fn self_rss_kib() -> u64 {
     pages * unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64 / 1024
 }
 
-/// Whether the guest's clock is more than a quarter second from `ns`
-/// (Unix nanoseconds, the host's time).
-fn clock_off(ns: u64) -> bool {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
-    off_by_more(now, ns, 250_000_000)
+const CLOCK_SLOP_NS: u64 = 250_000_000;
+const CLOCK_STEP_NS: u64 = 1_000_000_000;
+const ADJ_MAX_PHASE_US: i64 = 500_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClockAdjust {
+    None,
+    /// Smoothly slew `offset_us` microseconds via `adjtimex(ADJ_OFFSET_SINGLESHOT)`.
+    Slew(i64),
+    /// Hard-step `CLOCK_REALTIME` after large jumps (e.g. VM wake from sleep).
+    Step,
 }
 
-fn off_by_more(a: u64, b: u64, limit: u64) -> bool {
-    a.abs_diff(b) > limit
+/// Decides how the guest clock should correct drift toward `target_ns` (Unix ns):
+/// ignore `<= 250 ms`, slew `(250 ms, 1 s]` smoothly, and hard-step `> 1 s` (#509).
+fn clock_adjustment(now_ns: u64, target_ns: u64) -> ClockAdjust {
+    let diff = now_ns.abs_diff(target_ns);
+    if diff <= CLOCK_SLOP_NS {
+        return ClockAdjust::None;
+    }
+    if diff > CLOCK_STEP_NS {
+        return ClockAdjust::Step;
+    }
+    let signed_us = if target_ns >= now_ns { (diff / 1_000) as i64 } else { -((diff / 1_000) as i64) };
+    ClockAdjust::Slew(signed_us.clamp(-ADJ_MAX_PHASE_US, ADJ_MAX_PHASE_US))
 }
 
 /// Reads one frame into `buf`. Returns false on a clean end of stream.
@@ -1312,12 +1497,27 @@ fn reap(procs: &mut HashMap<libc::pid_t, Proc>) {
         };
         super::copy::exited(pid);
         if let Some(p) = procs.get_mut(&pid) {
+            // A build step's ssh agent relays last as long as its process.
+            super::stepssh::forget(&p.run.id);
             p.exited = Some((code, sys::boottime_ns()));
+            p.tty_hup = None;
             // Nobody will read input any more.
             p.input.clear();
             p.run.stdin = None;
         }
     }
+}
+
+/// Whether a PTY returning `EIO` should stay open briefly (`TTY_HUP_WAIT`):
+/// only a live container PID 1 (`!is_exec && !exited`) can reopen `/dev/console`.
+fn keep_hung_tty(run_tty: bool, is_exec: bool, exited: bool) -> bool {
+    run_tty && !is_exec && !exited
+}
+
+/// Whether polling a process's PTY output should pause for `TTY_HUP_WAIT`.
+/// Once reaped (`exited`), remaining output/EOF must be drained immediately.
+fn polling_paused(exited: bool, tty_hup: Option<std::time::Instant>) -> bool {
+    !exited && tty_hup.is_some_and(|t| t.elapsed() < TTY_HUP_WAIT)
 }
 
 #[cfg(test)]
@@ -1346,6 +1546,27 @@ mod running_tests {
         // must not put them back.
         procs.get_mut(&100).unwrap().exited = Some((0, 0));
         assert!(!rename_allowed(&procs, "c1", "kiri1", ip));
+    }
+
+    #[test]
+    fn kiri0_upstream_is_recorded_in_dns_entries_and_cleaned_up_on_exit() {
+        let kiri0_ip = [172, 17, 0, 5];
+        let mut dns = super::super::dns::Dns::default();
+        let mut procs = HashMap::new();
+        procs.insert(100, new_proc(Process::for_test("c1", 100), 0, 0));
+        dns.set_container_upstream(100, vec![[8, 8, 8, 8]]);
+
+        super::attach_kiri0_upstream(&mut dns, &mut procs, 100, "kiri0", kiri0_ip);
+        assert_eq!(procs[&100].run.dns_entries, [("kiri0".to_owned(), kiri0_ip)]);
+        assert_eq!(dns.ip_upstream(kiri0_ip), Some(vec![[8, 8, 8, 8]]));
+        assert!(!rename_allowed(&procs, "c1", "kiri0", kiri0_ip), "kiri0 stays disallowed for DnsRename");
+
+        let (_host, mut conn) = pipe();
+        let mut exited = procs.remove(&100).unwrap();
+        exited.exited = Some((0, 0));
+        super::finish(&mut conn, &mut dns, &procs, exited, true).unwrap();
+        assert_eq!(dns.ip_upstream(kiri0_ip), None, "container exit cleans up kiri0 per-IP upstream");
+        assert_eq!(dns.container_upstream(100), None);
     }
 
     #[test]
@@ -1693,17 +1914,53 @@ mod running_tests {
 
 #[cfg(test)]
 mod clock_tests {
-    use super::off_by_more;
+    use super::{ClockAdjust, clock_adjustment};
 
     #[test]
-    fn steps_only_when_the_clock_is_off() {
+    fn slews_subsecond_drift_and_steps_only_large_jumps() {
         let now = 1_792_800_000_000_000_000;
-        assert!(!off_by_more(now, now, 250_000_000));
-        assert!(!off_by_more(now, now + 200_000_000, 250_000_000));
-        assert!(!off_by_more(now + 200_000_000, now, 250_000_000));
-        // An hour behind, after the Mac slept.
-        assert!(off_by_more(now - 3_600_000_000_000, now, 250_000_000));
-        assert!(off_by_more(now + 300_000_000, now, 250_000_000));
+        assert_eq!(clock_adjustment(now, now), ClockAdjust::None);
+        assert_eq!(clock_adjustment(now, now + 200_000_000), ClockAdjust::None);
+        assert_eq!(clock_adjustment(now + 200_000_000, now), ClockAdjust::None);
+        // Sub-second drift (> 250 ms, <= 1 s) slews smoothly via adjtimex instead of stepping.
+        assert_eq!(clock_adjustment(now, now + 300_000_000), ClockAdjust::Slew(300_000));
+        assert_eq!(clock_adjustment(now + 300_000_000, now), ClockAdjust::Slew(-300_000));
+        assert_eq!(clock_adjustment(now, now + 800_000_000), ClockAdjust::Slew(500_000));
+        assert_eq!(clock_adjustment(now + 800_000_000, now), ClockAdjust::Slew(-500_000));
+        // An hour behind, after the Mac slept, still hard-steps.
+        assert_eq!(clock_adjustment(now - 3_600_000_000_000, now), ClockAdjust::Step);
+        assert_eq!(clock_adjustment(now, now + 1_500_000_000), ClockAdjust::Step);
+    }
+}
+
+#[cfg(test)]
+mod veth_tests {
+    use super::extra_veth;
+    use super::super::container::Process;
+
+    #[test]
+    fn detach_looks_up_first_kv_and_fallback_kx_veths() {
+        let mut p = Process::for_test("0123456789abcdef", 10);
+        p.veths.push(("eth0".into(), "kv0123456780001".into()));
+        p.veths.push(("eth1".into(), extra_veth(&p.id, 1)));
+        assert_eq!(p.veth_for("eth0"), Some("kv0123456780001"));
+        assert_eq!(p.veth_for("eth1"), Some("kx0123456781"));
+        assert_eq!(p.veth_for("eth2"), None);
+    }
+
+    #[test]
+    fn tty_hup_only_pauses_live_container_init_never_execs_or_exited_procs() {
+        let recent = Some(std::time::Instant::now());
+        let expired = Some(std::time::Instant::now() - super::TTY_HUP_WAIT - std::time::Duration::from_millis(5));
+        assert!(super::keep_hung_tty(true, false, false), "live container init may reopen /dev/console");
+        assert!(!super::keep_hung_tty(true, true, false), "exec pts cannot be reopened and must close on EIO");
+        assert!(!super::keep_hung_tty(true, false, true), "exited init must close immediately");
+        assert!(!super::keep_hung_tty(false, false, false), "pipes are not ttys");
+
+        assert!(super::polling_paused(false, recent));
+        assert!(!super::polling_paused(true, recent), "exited process never waits TTY_HUP_WAIT");
+        assert!(!super::polling_paused(false, expired));
+        assert!(!super::polling_paused(false, None));
     }
 }
 

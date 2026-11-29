@@ -48,6 +48,17 @@ if [ -n "$window" ]; then
   [ -x "$window" ] || { echo "no $window" >&2; exit 1; }
   window=$(cd "$(dirname "$window")" && pwd)/$(basename "$window")
 fi
+# The strongest glibc the window binary really needs: the highest non-weak
+# GLIBC_ version it references. Weak refs (pidfd_spawnp, pidfd_getpid at
+# 2.39) only warn on older systems, so they must not raise the floor.
+# Reading the build host's glibc instead did exactly that and broke Ubuntu
+# 22.04 (#252). Empty when objdump is missing or finds nothing; the caller
+# then falls back to the host's version.
+glibc_floor() { # binary -> e.g. 2.34
+  local v
+  v=$(command -v objdump >/dev/null 2>&1 && objdump -T "$1" 2>/dev/null | grep -v ' w ' | grep -o 'GLIBC_2\.[0-9]*' | sed 's/GLIBC_//' | sort -Vu | tail -1)
+  [ -n "$v" ] && printf '%s' "$v"
+}
 mkdir -p "$outdir"
 outdir=$(cd "$outdir" && pwd)
 work=$(mktemp -d)
@@ -57,9 +68,17 @@ trap 'rm -rf "$work"' EXIT
 stage_engine() { # root unitdir
   mkdir -p "$1/usr/bin" "$1/$2"
   install -m 755 "$bindir/kiri" "$bindir/kiri-init" "$1/usr/bin/"
+  if [ -x "$bindir/kiri-forge" ]; then
+    install -m 755 "$bindir/kiri-forge" "$1/usr/bin/"
+  else
+    ln -sf kiri "$1/usr/bin/kiri-forge"
+  fi
+  ln -sf kiri-forge "$1/usr/bin/kfg"
   install -m 644 "$here/kiri.service" "$1/$2/kiri.service"
   # The password prompt for `kiri host-access` (the window's setup checklist).
   install -D -m 644 "$here/dev.kiri.host-access.policy" "$1/usr/share/polkit-1/actions/dev.kiri.host-access.policy"
+  # NetworkManager leaves Kiri's bridges and veths alone.
+  install -D -m 644 "$here/kiri-nm.conf" "$1/usr/lib/NetworkManager/conf.d/kiri.conf"
 }
 stage_cli() { # root
   # The plugins stay in Kiri's own directory: /usr/lib/docker/cli-plugins
@@ -133,8 +152,10 @@ Homepage: https://runkiri.com
 Conflicts: $other
 Replaces: $other
 $([ "$full" = 1 ] || echo "Suggests: docker-cli | docker.io")
-$([ "$full" = 1 ] && [ -n "$window" ] && echo "Depends: libc6 (>= $(ldd --version | sed -n '1s/.* //p')), libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0")
-$([ "$full" = 1 ] && [ -n "$window" ] && echo "Recommends: pkexec | policykit-1")
+$([ "$full" = 1 ] && [ -n "$window" ] && echo "Depends: libc6 (>= $(glibc_floor "$window" || ldd --version | sed -n '1s/.* //p')), libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0")
+$(# apparmor: apparmor_parser, with which the engine loads its container
+  # profile on a host with AppArmor enabled (crates/kiri/src/daemon/apparmor.rs).
+  r=apparmor; [ "$full" = 1 ] && [ -n "$window" ] && r="$r, pkexec | policykit-1"; echo "Recommends: $r")
 Description: Tiny, fast container runtime (Docker API)$([ "$full" = 1 ] || echo ", engine only")
  Kiri runs containers on this machine's kernel and speaks the Docker API on
  /run/kiri/docker.sock for users in the kiri group. No VM, no daemon other
@@ -161,12 +182,16 @@ EOF
 build_rpm() { # name full(0|1)
   local top=$work/rpm-$1
   mkdir -p "$top"/{SOURCES,BUILD,RPMS,SRPMS,SPECS}
-  cp "$bindir/kiri" "$bindir/kiri-init" "$here/kiri.service" "$here/dev.kiri.host-access.policy" "$root/LICENSE" "$root/NOTICE" "$top/SOURCES/"
+  cp "$bindir/kiri" "$bindir/kiri-init" "$here/kiri.service" "$here/dev.kiri.host-access.policy" "$here/kiri-nm.conf" "$root/LICENSE" "$root/NOTICE" "$top/SOURCES/"
   local with=()
+  if [ -x "$bindir/kiri-forge" ]; then
+    cp "$bindir/kiri-forge" "$top/SOURCES/kiri-forge"
+    with+=(--define "with_forge 1")
+  fi
   if [ "$2" = 1 ]; then
     cp "$clidir/docker" "$top/SOURCES/docker"
     cp "$clidir/docker-compose" "$clidir/docker-buildx" "$here/docker-wrapper" "$top/SOURCES/"
-    with=(--define "with_cli 1")
+    with+=(--define "with_cli 1")
     if [ -n "$window" ]; then
       cp "$window" "$top/SOURCES/kiri-window"
       cp "$root/contrib/linux/kiri.desktop" "$root/brand/icon/kiri-app-icon.svg" "$top/SOURCES/"

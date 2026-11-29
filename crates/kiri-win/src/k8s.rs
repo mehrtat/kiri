@@ -34,6 +34,12 @@ use items::{summarize, valid};
 mod kubeconfig;
 
 const IMAGE: (&str, &str) = ("rancher/k3s", "v1.37.1-k3s1");
+const DEFAULT_IMAGE: &str = "rancher/k3s:v1.37.1-k3s1";
+const PINNED_IMAGE: &str = "rancher/k3s@sha256:ca7f37d993d82ef0dcdcfecb2e0e2618ea541dbaffc620c8cedebe01a82acd0d";
+const PINNED_CONFIGS: [&str; 2] = [
+    "sha256:3a6621a59ca96f00a38c2455cd3f2635585e06c2891b4800b4b38fcfd657e5a0",
+    "sha256:9ef91591ba2b1a07146f334abcfbb1fd6f77bb75bdfc375561e158cdf2ab97aa",
+];
 /// The node container; the window reads the cluster through it.
 pub(crate) const NAME: &str = "kiri-k8s";
 const VOLUME: &str = "kiri-k8s";
@@ -62,6 +68,10 @@ static LOGS_GEN: AtomicU64 = AtomicU64::new(0);
 /// The node's process for the stream: closing the connection doesn't end an
 /// exec, so a stop kills it.
 static LOGS_PID: Mutex<Option<u32>> = Mutex::new(None);
+static ACTIVE_LOGS: Mutex<Option<(String, String, String)>> = Mutex::new(None);
+static PAUSED_LOGS: Mutex<Option<(String, String, String, u64)>> = Mutex::new(None);
+
+const K8S_LOG_CHAN_CAP: usize = 512;
 
 fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
     let _ = std::thread::Builder::new().name(name.into()).spawn(f);
@@ -79,12 +89,33 @@ pub fn handle(action: &str, value: &Value) {
         "start" => op("start", |say| start(say)),
         "stop" => op("stop", |say| stop(say)),
         "deletecluster" => op("deletecluster", |say| delete_cluster(say)),
-        // Settings → Kubernetes → Network: saved, and the node recreated with them.
+        // Settings → Kubernetes: saved, and the node recreated with them.
         "set" => {
             let sans: Vec<String> = value["tls_san"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
             let lan = value["lan"] == true;
             let port = value["port"].as_u64().and_then(|p| u16::try_from(p).ok());
-            op("set", move |say| set(lan, sans, port, say));
+            let version = value.get("version").map(|v| {
+                v.as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
+                    .map(str::to_owned)
+            });
+            let k3s_args = value.get("k3s_args").and_then(Value::as_array).map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            });
+            op("set", move |say| set(lan, sans, port, version, k3s_args, say));
+        }
+        "manifests" => {
+            if let Ok(dir) = manifests_dir() {
+                let _ = std::fs::create_dir_all(&dir);
+                let mut cmd = crate::win::tool("explorer.exe");
+                let _ = cmd.arg(dir).spawn();
+            }
         }
         "delete" => delete(arg("ns"), arg("pod")),
         "logs" => logs(arg("ns"), arg("pod"), arg("container"), value["previous"] == true),
@@ -96,10 +127,11 @@ pub fn handle(action: &str, value: &Value) {
 
 /// Settings' Copy buttons (the API server's address, a kubectl command).
 fn copy(text: &str) {
-    match crate::engine::clipboard(text) {
+    let text = text.to_owned();
+    spawn("kiri-k8s-copy", move || match crate::engine::clipboard(&text) {
         Ok(()) => emit(notice("ok", &trf("Copied {text}", &[("text", &text)]))),
         Err(_) => emit(notice("error", &tr("Couldn't copy to the clipboard"))),
-    }
+    });
 }
 
 // --- the cluster's settings ---------------------------------------------------------
@@ -110,7 +142,7 @@ fn copy(text: &str) {
 /// and the port asked for. They are applied when the node container is
 /// created, so a change recreates it; the cluster's state is in the volume
 /// and stays.
-#[derive(Default, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Config {
     #[serde(default)]
     lan: bool,
@@ -120,12 +152,64 @@ struct Config {
     /// the node takes the next free one; `port` in its container says which.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     port: Option<u16>,
+    /// Custom k3s image tag (`rancher/k3s:<version>`), or `None` for `IMAGE.1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
+    /// Extra arguments appended to `k3s server`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    k3s_args: Vec<String>,
 }
+
+/// Maximum byte length of a single custom `--k3s-arg` value.
+const MAX_K3S_ARG_LEN: usize = 512;
 
 impl Config {
     fn api_port(&self) -> u16 {
         self.port.unwrap_or(API_PORT)
     }
+
+    fn version_tag(&self) -> &str {
+        self.version.as_deref().filter(|v| valid_version(v)).unwrap_or(IMAGE.1)
+    }
+}
+
+fn valid_version(tag: &str) -> bool {
+    !tag.is_empty()
+        && tag.len() <= 128
+        && !tag.eq_ignore_ascii_case("default")
+        && !tag.contains("..")
+        && tag.as_bytes()[0].is_ascii_alphanumeric()
+        && tag.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn valid_k3s_arg(arg: &str) -> bool {
+    !arg.trim().is_empty()
+        && arg.len() <= MAX_K3S_ARG_LEN
+        && !arg.bytes().any(|b| b < 0x20 || b == 0x7f)
+        && !arg.chars().any(char::is_control)
+}
+
+fn server_cmd(cfg: &Config) -> Vec<String> {
+    let mut cmd: Vec<String> = [
+        "server",
+        "--disable",
+        "traefik",
+        "--tls-san",
+        "127.0.0.1",
+        "--tls-san",
+        "localhost",
+        "--write-kubeconfig-mode",
+        "644",
+    ]
+    .map(String::from)
+    .to_vec();
+    for name in cfg.tls_san.iter().filter(|n| valid_san(n)) {
+        cmd.extend(["--tls-san".to_owned(), name.clone()]);
+    }
+    for arg in cfg.k3s_args.iter().filter(|a| valid_k3s_arg(a)) {
+        cmd.push(arg.clone());
+    }
+    cmd
 }
 
 /// %LOCALAPPDATA%\Kiri, where the window keeps its settings.
@@ -137,6 +221,10 @@ fn config_path() -> io::Result<PathBuf> {
     Ok(state_dir()?.join("k8s.json"))
 }
 
+fn manifests_dir() -> io::Result<PathBuf> {
+    Ok(state_dir()?.join("k8s-manifests"))
+}
+
 fn config() -> Config {
     config_path().ok().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
@@ -145,7 +233,11 @@ fn config() -> Config {
 /// drives' folder is in it too, so a node made before it had it is made
 /// again at its next start.
 fn made_with(cfg: &Config) -> String {
-    serde_json::to_string(&(cfg.lan, &cfg.tls_san, cfg.api_port(), drives())).unwrap_or_default()
+    if cfg.version.is_none() && cfg.k3s_args.is_empty() {
+        serde_json::to_string(&(cfg.lan, &cfg.tls_san, cfg.api_port(), drives())).unwrap_or_default()
+    } else {
+        serde_json::to_string(&(cfg.lan, &cfg.tls_san, cfg.api_port(), drives(), cfg.version_tag(), &cfg.k3s_args)).unwrap_or_default()
+    }
 }
 
 /// Where WSL puts this PC's drives (`/mnt`, unless `[automount] root` in
@@ -305,6 +397,10 @@ fn read_lists() -> Value {
     v["op"] = json!(current_op());
     v["context"] = json!(context());
     v["config"] = json!(config());
+    v["default_version"] = json!(IMAGE.1);
+    if let Ok(dir) = manifests_dir() {
+        v["manifests_dir"] = json!(dir);
+    }
     v
 }
 
@@ -418,7 +514,11 @@ fn start(say: &dyn Fn(&str)) -> io::Result<()> {
     let mut moved_to = None;
     if exists()? {
         let info = client::get(&format!("/containers/{NAME}/json"))?;
-        if info["State"]["Running"] != true {
+        let image = format!("{}:{}", IMAGE.0, cfg.version_tag());
+        if image == DEFAULT_IMAGE && !is_pinned_config(info["Image"].as_str()) {
+            say(&format!("recreating the node from the verified {DEFAULT_IMAGE} image…"));
+            ok(client::request("DELETE", &format!("/containers/{NAME}?force=1"), None))?;
+        } else if info["State"]["Running"] != true {
             // Settings changed while it was stopped (a node from before the label: its port).
             let stale = match info["Config"]["Labels"][CONFIG_LABEL].as_str() {
                 Some(made) => made != made_with(&cfg),
@@ -443,15 +543,13 @@ fn start(say: &dyn Fn(&str)) -> io::Result<()> {
         if port != want {
             say(&format!("port {want} is in use; the API server takes {port}"));
         }
-        let (repo, tag) = IMAGE;
-        say(&format!("pulling {repo}:{tag}…"));
-        pull(repo, tag)?;
-        let mut cmd: Vec<String> = ["server", "--disable", "traefik", "--tls-san", "127.0.0.1", "--tls-san", "localhost", "--write-kubeconfig-mode", "644"].map(String::from).to_vec();
-        for name in cfg.tls_san.iter().filter(|n| valid_san(n)) {
-            cmd.extend(["--tls-san".to_owned(), name.clone()]);
-        }
+        let repo = IMAGE.0;
+        let tag = cfg.version_tag();
+        let image = format!("{repo}:{tag}");
+        ensure_k3s_image(repo, tag, &image, say)?;
+        let cmd = server_cmd(&cfg);
         let body = json!({
-            "Image": format!("{repo}:{tag}"),
+            "Image": image,
             "Cmd": cmd,
             "Hostname": "kiri",
             "Labels": {"dev.kiri.k8s": "1", PORT_LABEL: port.to_string(), CONFIG_LABEL: made_with(&cfg)},
@@ -465,6 +563,16 @@ fn start(say: &dyn Fn(&str)) -> io::Result<()> {
             },
         });
         ok(client::request("POST", &format!("/containers/create?name={NAME}"), Some(&body)))?;
+        if image == DEFAULT_IMAGE {
+            let created = client::get(&format!("/containers/{NAME}/json"))?;
+            if !is_pinned_config(created["Image"].as_str()) {
+                let _ = client::request("DELETE", &format!("/containers/{NAME}?force=1"), None);
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("refusing to start privileged {NAME}: container image digest {:?} does not match pinned {DEFAULT_IMAGE}", created["Image"].as_str()),
+                ));
+            }
+        }
     }
     let started = client::request("POST", &format!("/containers/{NAME}/start"), None)?;
     if !started.ok() && started.status != 304 {
@@ -490,11 +598,49 @@ fn start(say: &dyn Fn(&str)) -> io::Result<()> {
     Ok(())
 }
 
+fn is_pinned_config(id: Option<&str>) -> bool {
+    id.is_some_and(|d| PINNED_CONFIGS.contains(&d))
+}
+
+fn local_default_k3s_verified() -> io::Result<bool> {
+    let r = client::request("GET", &format!("/images/{DEFAULT_IMAGE}/json"), None)?;
+    if r.status == 404 {
+        return Ok(false);
+    }
+    if !r.ok() {
+        return Err(io::Error::other(r.error()));
+    }
+    Ok(is_pinned_config(r.json()["Id"].as_str()))
+}
+
+fn ensure_k3s_image(repo: &str, tag: &str, image: &str, say: &dyn Fn(&str)) -> io::Result<()> {
+    if image == DEFAULT_IMAGE {
+        if local_default_k3s_verified()? {
+            return Ok(());
+        }
+        say(&format!("pulling {DEFAULT_IMAGE} (pinned digest)…"));
+        pull_path(&format!("/images/create?fromImage={}", crate::engine::path_escape(PINNED_IMAGE)))?;
+        ok(client::request("POST", &format!("/images/{PINNED_IMAGE}/tag?repo={}&tag={}", crate::engine::path_escape(repo), crate::engine::path_escape(tag)), None))?;
+        if !local_default_k3s_verified()? {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("pulled {DEFAULT_IMAGE} does not match pinned config digest"),
+            ));
+        }
+        return Ok(());
+    }
+    say(&format!("pulling {repo}:{tag}…"));
+    pull(repo, tag)
+}
+
 /// Pulls the node's image through the engine, waiting for the whole of it.
 fn pull(repo: &str, tag: &str) -> io::Result<()> {
+    pull_path(&format!("/images/create?fromImage={}&tag={}", crate::engine::path_escape(repo), crate::engine::path_escape(tag)))
+}
+
+fn pull_path(path: &str) -> io::Result<()> {
     let mut error = None;
-    let path = format!("/images/create?fromImage={}&tag={}", crate::engine::path_escape(repo), crate::engine::path_escape(tag));
-    let status = client::post_lines(&path, |v| {
+    let status = client::post_lines(path, |v| {
         if let Some(e) = v["error"].as_str().or(v["message"].as_str()) {
             error = Some(e.to_owned());
         }
@@ -537,9 +683,16 @@ fn delete_cluster(say: &dyn Fn(&str)) -> io::Result<()> {
 
 /// `kiri k8s set`: saves the settings and, if the cluster exists and they
 /// changed, recreates its node with them.
-fn set(lan: bool, sans: Vec<String>, port: Option<u16>, say: &dyn Fn(&str)) -> io::Result<()> {
+fn set(
+    lan: bool,
+    sans: Vec<String>,
+    port: Option<u16>,
+    version: Option<Option<String>>,
+    k3s_args: Option<Vec<String>>,
+    say: &dyn Fn(&str),
+) -> io::Result<()> {
     let mut cfg = config();
-    let before = (cfg.lan, cfg.tls_san.clone(), cfg.api_port());
+    let before = cfg.clone();
     cfg.lan = lan;
     let list: Vec<String> = sans.iter().map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()).collect();
     if let Some(bad) = list.iter().find(|n| !valid_san(n)) {
@@ -552,10 +705,26 @@ fn set(lan: bool, sans: Vec<String>, port: Option<u16>, say: &dyn Fn(&str)) -> i
         }
         cfg.port = (p != API_PORT).then_some(p);
     }
+    if let Some(ver) = version {
+        match ver {
+            None => cfg.version = None,
+            Some(tag) if valid_version(&tag) => cfg.version = Some(tag),
+            Some(tag) => return Err(io::Error::other(format!("invalid k3s version tag `{tag}`"))),
+        }
+    }
+    if let Some(args) = k3s_args {
+        if args.len() > 64 {
+            return Err(io::Error::other("too many --k3s-arg values (at most 64)"));
+        }
+        if let Some(bad) = args.iter().find(|a| !valid_k3s_arg(a)) {
+            return Err(io::Error::other(format!("invalid --k3s-arg `{bad}`")));
+        }
+        cfg.k3s_args = args;
+    }
     let node = if exists()? { Some(client::get(&format!("/containers/{NAME}/json"))?) } else { None };
     // A port asked for that the node doesn't already hold must be free now.
     let port = cfg.api_port();
-    if port != before.2 && node.as_ref().and_then(bound_port) != Some(port) && !port_free(port, cfg.lan) {
+    if port != before.api_port() && node.as_ref().and_then(bound_port) != Some(port) && !port_free(port, cfg.lan) {
         return Err(io::Error::other(format!("port {port} is in use on this PC; choose another")));
     }
     let path = config_path()?;
@@ -567,7 +736,7 @@ fn set(lan: bool, sans: Vec<String>, port: Option<u16>, say: &dyn Fn(&str)) -> i
         if cfg.tls_san.is_empty() { "none".to_owned() } else { cfg.tls_san.join(", ") }
     ));
     let Some(node) = node else { return Ok(()) };
-    if (cfg.lan, cfg.tls_san.clone(), port) == before {
+    if cfg == before {
         return Ok(());
     }
     if node["State"]["Running"] != true {
@@ -597,7 +766,13 @@ fn k3s_yaml() -> io::Result<String> {
 /// node's certificate names 127.0.0.1. Whether kubectl's file changed.
 fn kubeconfig(port: u16, say: &dyn Fn(&str)) -> io::Result<bool> {
     let ctx = context();
-    let ours = kubeconfig::from_k3s(&k3s_yaml()?, ctx, port);
+    let raw = k3s_yaml()?;
+    let ours = if ctx == "kiri" {
+        kubeconfig::from_k3s(&raw, port)
+    } else {
+        kubeconfig::from_k3s_named(&raw, ctx, port)
+    }
+    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("refused unsafe k3s kubeconfig: {e}")))?;
     let own = state_dir()?.join("kubeconfig");
     std::fs::create_dir_all(own.parent().expect("has a parent"))?;
     std::fs::write(&own, &ours)?;
@@ -627,6 +802,9 @@ pub(crate) fn sync_soon() {
         let result = (|| -> io::Result<bool> {
             let deadline = Instant::now() + Duration::from_secs(180);
             loop {
+                if crate::serve::is_stopped() {
+                    return Ok(false);
+                }
                 let (status, info) = request("GET", &format!("/containers/{NAME}/json"), None)?;
                 if status == 404 || info["State"]["Running"] != true {
                     return Ok(false);
@@ -662,33 +840,76 @@ pub(crate) fn forget() -> io::Result<()> {
 /// batches of a few milliseconds as the container page's logs. `previous`
 /// shows the run before the last restart instead (a crash loop's reason).
 fn logs(ns: String, pod: String, container: String, previous: bool) {
-    stop_logs();
+    logs_inner(ns, pod, container, previous, None);
+}
+
+fn logs_inner(ns: String, pod: String, container: String, previous: bool, since_secs: Option<u64>) {
+    stop_logs_inner(true);
     if !valid(&ns) || !valid(&pod) || !valid(&container) {
         return;
+    }
+    if !previous {
+        *ACTIVE_LOGS.lock().unwrap_or_else(|e| e.into_inner()) = Some((ns.clone(), pod.clone(), container.clone()));
     }
     let generation = LOGS_GEN.load(Ordering::SeqCst);
     let key = format!("{ns}/{pod}/{container}{}", if previous { "/previous" } else { "" });
     spawn("kiri-k8s-logs", move || {
+        if LOGS_GEN.load(Ordering::SeqCst) != generation {
+            return;
+        }
         let which = if previous { "--previous" } else { "-f" };
-        // The shell says its pid first, then becomes kubectl.
-        let mut r = match client::exec_start(NAME, &["sh", "-c", "echo $$; exec kubectl logs \"$@\"", "logs", which, "--tail=2000", "-n", &ns, &pod, "-c", &container], true) {
-            Ok(s) => s,
-            Err(e) => return emit(notice("error", &trf("Logs: {error}", &[("error", &e)]))),
+        let tail_or_since = match since_secs {
+            Some(paused_at) => {
+                let elapsed = now().saturating_sub(paused_at).max(1);
+                format!("--since={elapsed}s")
+            }
+            None => "--tail=2000".to_owned(),
         };
+        // The shell says its pid first, then becomes kubectl.
+        let mut r = match client::exec_start(
+            NAME,
+            &["sh", "-c", "echo $$; exec kubectl logs \"$@\"", "logs", which, &tail_or_since, "-n", &ns, &pod, "-c", &container],
+            true,
+        ) {
+            Ok(s) => s,
+            Err(e) => {
+                if LOGS_GEN.load(Ordering::SeqCst) == generation {
+                    emit(notice("error", &trf("Logs: {error}", &[("error", &e)])));
+                }
+                return;
+            }
+        };
+        let closer = r.closer();
+        {
+            let mut slot = LOGS.lock().unwrap_or_else(|e| e.into_inner());
+            if LOGS_GEN.load(Ordering::SeqCst) != generation {
+                closer.close();
+                return;
+            }
+            if let Some(prev) = slot.replace(closer) {
+                prev.close();
+            }
+        }
         let mut first = String::new();
         let _ = r.read_line(&mut first);
         if let Ok(pid) = first.trim().parse::<u32>() {
+            let mut pid_slot = LOGS_PID.lock().unwrap_or_else(|e| e.into_inner());
             if LOGS_GEN.load(Ordering::SeqCst) != generation {
+                r.closer().close();
                 return kill(pid);
             }
-            *LOGS_PID.lock().unwrap_or_else(|e| e.into_inner()) = Some(pid);
+            if let Some(prev_pid) = pid_slot.replace(pid) {
+                kill(prev_pid);
+            }
         }
-        *LOGS.lock().unwrap_or_else(|e| e.into_inner()) = Some(r.closer());
-        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(K8S_LOG_CHAN_CAP);
         let flush_key = key.clone();
         spawn("kiri-k8s-logs-emit", move || {
             let mut batch: Vec<u8> = Vec::new();
             loop {
+                if LOGS_GEN.load(Ordering::SeqCst) != generation {
+                    return;
+                }
                 let ended = match rx.recv_timeout(Duration::from_millis(60)) {
                     Ok(piece) => {
                         batch.extend_from_slice(&piece);
@@ -707,6 +928,9 @@ fn logs(ns: String, pod: String, container: String, previous: bool) {
                     let text = String::from_utf8_lossy(&batch).replace("\r\n", "\n");
                     emit(json!({"type": "k8slogs", "key": flush_key, "parts": [{"e": false, "t": text}]}).to_string());
                     batch.clear();
+                    if batch.capacity() > 64 * 1024 {
+                        batch.shrink_to(16 * 1024);
+                    }
                 }
                 if ended {
                     return emit(json!({"type": "k8slogs-end", "key": flush_key}).to_string());
@@ -715,6 +939,9 @@ fn logs(ns: String, pod: String, container: String, previous: bool) {
         });
         let mut buf = [0u8; 16 * 1024];
         loop {
+            if LOGS_GEN.load(Ordering::SeqCst) != generation {
+                break;
+            }
             match r.read(&mut buf) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
@@ -739,13 +966,39 @@ fn kill(pid: u32) {
     });
 }
 
-fn stop_logs() {
-    LOGS_GEN.fetch_add(1, Ordering::SeqCst);
+pub(crate) fn stop_logs() {
+    stop_logs_inner(true);
+}
+
+fn stop_logs_inner(clear_paused: bool) {
+    *ACTIVE_LOGS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    if clear_paused {
+        *PAUSED_LOGS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+    let prev = {
+        let mut slot = LOGS.lock().unwrap_or_else(|e| e.into_inner());
+        LOGS_GEN.fetch_add(1, Ordering::SeqCst);
+        slot.take()
+    };
     if let Some(pid) = LOGS_PID.lock().unwrap_or_else(|e| e.into_inner()).take() {
         kill(pid);
     }
-    if let Some(c) = LOGS.lock().unwrap_or_else(|e| e.into_inner()).take() {
+    if let Some(c) = prev {
         c.close();
+    }
+}
+
+pub(crate) fn pause_logs() {
+    if let Some((ns, pod, container)) = ACTIVE_LOGS.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        *PAUSED_LOGS.lock().unwrap_or_else(|e| e.into_inner()) = Some((ns, pod, container, now()));
+        stop_logs_inner(false);
+    }
+}
+
+pub(crate) fn resume_logs() {
+    let paused = PAUSED_LOGS.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some((ns, pod, container, paused_at)) = paused {
+        logs_inner(ns, pod, container, false, Some(paused_at));
     }
 }
 
@@ -795,5 +1048,47 @@ mod tests {
         for bad in ["", "a b", "-x.com", "a..b", "x/y", "--flag"] {
             assert!(!super::valid_san(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn custom_k3s_version_and_args_are_validated_and_applied() {
+        assert!(super::valid_version("v1.31.4-k3s1"));
+        assert!(!super::valid_version("default"));
+        assert!(!super::valid_version("rancher/k3s:v1.31.4-k3s1"));
+        assert!(super::valid_k3s_arg("--flannel-backend=none"));
+        assert!(!super::valid_k3s_arg(""));
+        assert!(!super::valid_k3s_arg("--bad\0arg"));
+
+        let cfg = super::Config {
+            lan: false,
+            tls_san: vec!["my-pc.local".into()],
+            port: None,
+            version: Some("v1.31.4-k3s1".into()),
+            k3s_args: vec!["--flannel-backend=none".into(), "--disable-network-policy".into()],
+        };
+        assert_eq!(cfg.version_tag(), "v1.31.4-k3s1");
+        assert_eq!(
+            super::server_cmd(&cfg),
+            vec![
+                "server",
+                "--disable",
+                "traefik",
+                "--tls-san",
+                "127.0.0.1",
+                "--tls-san",
+                "localhost",
+                "--write-kubeconfig-mode",
+                "644",
+                "--tls-san",
+                "my-pc.local",
+                "--flannel-backend=none",
+                "--disable-network-policy",
+            ]
+        );
+        assert_ne!(super::made_with(&cfg), super::made_with(&super::Config::default()));
+        for d in super::PINNED_CONFIGS {
+            assert!(super::is_pinned_config(Some(d)), "{d}");
+        }
+        assert!(!super::is_pinned_config(Some("sha256:bad")));
     }
 }

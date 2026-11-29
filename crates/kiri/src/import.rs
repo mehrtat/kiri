@@ -5,7 +5,9 @@
 //! mounts it read-only and is removed after (keeping file owners and `user.*`
 //! extended attributes, which `docker cp` or a copy through the Finder would
 //! lose; falling back to `docker cp` when offline without GNU tar).
-//! Containers arrive stopped.
+//! Containers arrive stopped, with the files they wrote outside their
+//! volumes: what `docker diff` lists, read path by path with `docker cp`
+//! into the container's writable layer in Kiri (#410).
 
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
@@ -32,6 +34,7 @@ fn cli() -> io::Result<Command> {
     let mut cmd = Command::new(docker()?);
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+    cmd.env_remove("DOCKER_HOST").env_remove("DOCKER_CONTEXT");
     Ok(cmd)
 }
 
@@ -271,8 +274,12 @@ fn put_number(field: &mut [u8], v: u64) {
 
 /// A tar number field as written: octal, or base-256.
 fn get_number(field: &[u8]) -> Option<u64> {
-    if field[0] & 0x80 != 0 {
-        return Some(field[1..].iter().fold(0u64, |n, b| n << 8 | u64::from(*b)));
+    if field.first().copied()? & 0x80 != 0 {
+        let val = &field[1..];
+        if field[0] != 0x80 || val[..val.len().saturating_sub(8)].iter().any(|b| *b != 0) {
+            return None;
+        }
+        return Some(val[val.len().saturating_sub(8)..].iter().fold(0u64, |n, b| n << 8 | u64::from(*b)));
     }
     let text = String::from_utf8_lossy(field.split(|c| *c == 0).next().unwrap_or_default()).trim().to_owned();
     if text.is_empty() { Some(0) } else { u64::from_str_radix(&text, 8).ok() }
@@ -295,6 +302,52 @@ fn pax_records(data: &[u8]) -> Vec<(String, String)> {
     out
 }
 
+fn pax_record(k: &str, v: &str) -> Vec<u8> {
+    let rest = k.len() + v.len() + 3;
+    let mut n = rest + 1;
+    while rest + n.to_string().len() != n {
+        n = rest + n.to_string().len();
+    }
+    format!("{n} {k}={v}\n").into_bytes()
+}
+
+/// Rewrites `size` records in `data` to `new_size`, keeping every other pax
+/// record's raw bytes unchanged (including binary `SCHILY.xattr.*` values).
+fn rewrite_pax_size(data: &[u8], new_size: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len() + 16);
+    let mut rest = data;
+    let mut replaced = false;
+    while let Some(sp) = rest.iter().position(|b| *b == b' ') {
+        let Some(len) = std::str::from_utf8(&rest[..sp]).ok().and_then(|l| l.parse::<usize>().ok()).filter(|l| *l > sp + 1 && *l <= rest.len()) else { break };
+        let record = &rest[sp + 1..len];
+        let record = record.strip_suffix(b"\n").unwrap_or(record);
+        if record.iter().position(|b| *b == b'=').is_some_and(|eq| &record[..eq] == b"size") {
+            out.extend_from_slice(&pax_record("size", new_size));
+            replaced = true;
+        } else {
+            out.extend_from_slice(&rest[..len]);
+        }
+        rest = &rest[len..];
+    }
+    out.extend_from_slice(rest);
+    if !replaced {
+        out.extend_from_slice(&pax_record("size", new_size));
+    }
+    out
+}
+
+fn update_checksum(h: &mut [u8; 512]) {
+    h[148..156].fill(b' ');
+    let sum: u32 = h.iter().map(|b| u32::from(*b)).sum();
+    h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+}
+
+fn write_small(to: &mut impl Write, h: &[u8; 512], data: &[u8]) -> io::Result<()> {
+    to.write_all(h)?;
+    to.write_all(data)?;
+    to.write_all(&[0u8; 512][..data.len().next_multiple_of(512) - data.len()])
+}
+
 /// Passes a tar stream from `from` to `to`, entry by entry. A pax header's
 /// size, uid and gid are written into the next entry's own header as well:
 /// `docker cp` puts a size of 8 GiB or more and an owner above 2097151 only
@@ -309,36 +362,62 @@ fn retar(mut from: impl Read, mut to: impl Write, name: Option<&str>) -> io::Res
     let mut h = [0u8; 512];
     // What a pax header said, for the entry after it.
     let mut pax: Vec<(String, String)> = Vec::new();
+    let mut pax_bytes = 0usize;
+    let mut pending_pax: Option<([u8; 512], Vec<u8>)> = None;
     loop {
         from.read_exact(&mut h).map_err(cut("a header, before the archive's end"))?;
         if h.iter().all(|b| *b == 0) {
+            if let Some((px_h, px_data)) = pending_pax.take() {
+                write_small(&mut to, &px_h, &px_data)?;
+            }
             to.write_all(&h)?;
             io::copy(&mut from, &mut to)?;
             return to.flush();
         }
+        if h[156] == b'x' {
+            if let Some((px_h, px_data)) = pending_pax.take() {
+                write_small(&mut to, &px_h, &px_data)?;
+            }
+            let size = get_number(&h[124..136]).ok_or_else(|| bad("a damaged header"))?;
+            let padded = size.checked_next_multiple_of(512).ok_or_else(|| bad("a damaged header"))?;
+            if size > 16 << 20 || pax_bytes.saturating_add(size as usize) > 16 << 20 {
+                return Err(bad("a header or manifest.json too large"));
+            }
+            let mut data = vec![0u8; padded as usize];
+            from.read_exact(&mut data).map_err(cut("a pax header"))?;
+            data.truncate(size as usize);
+            pax_bytes += data.len();
+            pax.extend(pax_records(&data));
+            pending_pax = Some((h, data));
+            continue;
+        }
         let mut changed = false;
         for (key, at) in [("size", 124..136), ("uid", 108..116), ("gid", 116..124)] {
-            if let Some(v) = pax.iter().find(|(k, _)| k == key).and_then(|(_, v)| v.parse::<u64>().ok()) {
+            if let Some(v) = pax.iter().rfind(|(k, _)| k == key).and_then(|(_, v)| v.parse::<u64>().ok()) {
                 put_number(&mut h[at], v);
                 changed = true;
             }
         }
-        pax.clear();
+        let pax_path = pax.iter().rfind(|(k, _)| k == "path").map(|(_, v)| v.clone());
         let size = get_number(&h[124..136]).ok_or_else(|| bad("a damaged header"))?;
-        let padded = size.div_ceil(512) * 512;
-        let manifest = name.is_some() && matches!(h[156], b'0' | 0) && text(&h[345..500]).is_empty() && text(&h[..100]).trim_start_matches("./") == "manifest.json";
-        let small = manifest || h[156] == b'x';
-        if small && size > 16 << 20 {
+        let padded = size.checked_next_multiple_of(512).ok_or_else(|| bad("a damaged header"))?;
+        let entry_path = match pax_path {
+            Some(p) => p,
+            None => match text(&h[345..500]) {
+                prefix if &h[257..263] == b"ustar\0" && !prefix.is_empty() => format!("{prefix}/{}", text(&h[..100])),
+                _ if text(&h[345..500]).is_empty() || &h[257..265] == b"ustar  \0" => text(&h[..100]),
+                _ => String::new(),
+            },
+        };
+        let manifest = name.is_some() && matches!(h[156], b'0' | 0) && entry_path.trim_start_matches("./") == "manifest.json";
+        if manifest && size > 16 << 20 {
             return Err(bad("a header or manifest.json too large"));
         }
         let mut data = Vec::new();
-        if small {
+        if manifest {
             data = vec![0u8; padded as usize];
-            from.read_exact(&mut data).map_err(cut(if manifest { "manifest.json" } else { "a pax header" }))?;
+            from.read_exact(&mut data).map_err(cut("manifest.json"))?;
             data.truncate(size as usize);
-        }
-        if h[156] == b'x' {
-            pax = pax_records(&data);
         }
         if let (true, Some(name)) = (manifest, name) {
             let mut m: Value = serde_json::from_slice(&data).map_err(|e| bad(&format!("manifest.json: {e}")))?;
@@ -352,18 +431,31 @@ fn retar(mut from: impl Read, mut to: impl Write, name: Option<&str>) -> io::Res
             data = serde_json::to_vec(&m).map_err(io::Error::other)?;
             put_number(&mut h[124..136], data.len() as u64);
             changed = true;
+            if let Some((mut px_h, mut px_data)) = pending_pax.take() {
+                let new_size = data.len().to_string();
+                if pax.iter().any(|(k, v)| k == "size" && v != &new_size) {
+                    px_data = rewrite_pax_size(&px_data, &new_size);
+                    put_number(&mut px_h[124..136], px_data.len() as u64);
+                    update_checksum(&mut px_h);
+                }
+                write_small(&mut to, &px_h, &px_data)?;
+            }
+        }
+        pax.clear();
+        pax_bytes = 0;
+        if let Some((px_h, px_data)) = pending_pax.take() {
+            write_small(&mut to, &px_h, &px_data)?;
         }
         if changed {
-            h[148..156].fill(b' ');
-            let sum: u32 = h.iter().map(|b| u32::from(*b)).sum();
-            h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+            update_checksum(&mut h);
         }
-        to.write_all(&h)?;
-        if small {
-            to.write_all(&data)?;
-            to.write_all(&vec![0u8; data.len().div_ceil(512) * 512 - data.len()])?;
-        } else if io::copy(&mut (&mut from).take(padded), &mut to)? != padded {
-            return Err(bad("cut off inside a file's body"));
+        if manifest {
+            write_small(&mut to, &h, &data)?;
+        } else {
+            to.write_all(&h)?;
+            if io::copy(&mut (&mut from).take(padded), &mut to)? != padded {
+                return Err(bad("cut off inside a file's body"));
+            }
         }
     }
 }
@@ -833,7 +925,7 @@ pub fn container_with(source: &str, name: &str, force: bool, joining: &[&str]) -
     let info = json_lines(ctx, &["inspect", "--type", "container", "--format", "{{json .}}", name])?.into_iter().next().ok_or_else(|| io::Error::other(format!("{name}: not found in {ctx}")))?;
     let image = info["Config"]["Image"].as_str().unwrap_or("").to_owned();
     if !has(kiri, "image", &image) {
-        self::image(source, &image)?;
+        self::image(source, &image).map_err(|e| io::Error::other(format!("image {image}: {e}")))?;
     }
     // Else create would make them in Kiri, empty.
     for v in volumes_of(&info) {
@@ -869,9 +961,617 @@ pub fn container_with(source: &str, name: &str, force: bool, joining: &[&str]) -
     }
     let r = client::request("POST", &format!("/containers/create?name={name}"), Some(&create_body(&info, &mode, networks.into())))?;
     if !r.ok() {
-        return Err(io::Error::other(r.error()));
+        return Err(io::Error::other(create_error(r.status, &r.error())));
+    }
+    if let Err(e) = writable_layer(ctx, &info, name) {
+        // Without the files it wrote, the container is not the one it was:
+        // it goes again, and the reason is said. Its volumes stay.
+        let _ = client::request("DELETE", &format!("/containers/{name}?force=1"), None);
+        return Err(io::Error::other(format!("its writable layer: {e}")));
     }
     Ok(())
+}
+
+/// The engine's own files, which each engine makes and mounts over the
+/// container's for itself: never carried over.
+const ENGINE_FILES: [&str; 4] = ["/etc/hosts", "/etc/hostname", "/etc/resolv.conf", "/.dockerenv"];
+
+/// The kernel's filesystems and the engine's `/dev`, mounted in every
+/// container: nothing at or under them is carried over.
+const KERNEL_TREES: [&str; 3] = ["/proc", "/sys", "/dev"];
+
+/// How many `docker cp` run at once to read the paths a layer changed.
+const READERS: usize = 8;
+
+/// A file up to this size is read ahead, in parallel, while the paths
+/// before it are written; a bigger one is read when its turn comes.
+const READ_AHEAD_FILE: u64 = 1 << 20;
+
+/// What the files read ahead may hold at once, all together.
+const READ_AHEAD_TOTAL: u64 = 64 << 20;
+
+/// The container's writable layer on the source (#410): the files it wrote
+/// outside its volumes, its changes to the image's files and what it
+/// deleted of them, as `docker diff` lists them, become the writable layer
+/// of the container just made as `name` in Kiri, before it first runs.
+/// Nothing is made on the source: each path is read with `docker cp`, only
+/// what changed, never the image's unchanged files, and nothing at or under
+/// the container's mounts (volumes are copied as volumes, binds stay where
+/// they are). A container that changed nothing costs one `docker diff`.
+fn writable_layer(ctx: &str, info: &Value, name: &str) -> io::Result<()> {
+    let id = info["Id"].as_str().filter(|id| !id.is_empty()).ok_or_else(|| io::Error::other("the source gave no container id"))?;
+    let out = cli()?.args(["--context", ctx, "container", "diff", id]).stdin(Stdio::null()).stderr(Stdio::piped()).output()?;
+    if !out.status.success() {
+        return Err(io::Error::other(format!("{ctx}: docker diff: {}", String::from_utf8_lossy(&out.stderr).trim())));
+    }
+    let plan = plan_layer(&parse_diff(&String::from_utf8_lossy(&out.stdout)), &mount_points(info));
+    if plan.is_empty() {
+        return Ok(());
+    }
+    let r = client::post_stream(&format!("/kiri/containers/{name}/upper"), "application/x-tar", |w| write_layer(ctx, id, &plan, w))?;
+    if !r.ok() {
+        return Err(io::Error::other(create_error(r.status, &r.error())));
+    }
+    Ok(())
+}
+
+/// `docker diff`'s lines as (kind, path): `A` added, `C` changed, `D`
+/// deleted. A line that is none of these, or names a path that is not
+/// absolute and plain (no `.`, `..` or empty steps), is left out.
+fn parse_diff(text: &str) -> Vec<(char, String)> {
+    text.lines()
+        .filter_map(|l| {
+            let (kind, path) = l.strip_suffix('\r').unwrap_or(l).split_once(' ')?;
+            let kind = match kind {
+                "A" => 'A',
+                "C" => 'C',
+                "D" => 'D',
+                _ => return None,
+            };
+            let plain = path.len() > 1 && path.starts_with('/') && path[1..].split('/').all(|c| !matches!(c, "" | "." | ".."));
+            plain.then(|| (kind, path.to_owned()))
+        })
+        .collect()
+}
+
+/// Where the container has something mounted on the source: volumes, binds
+/// and tmpfs, as absolute paths without a trailing `/`.
+fn mount_points(info: &Value) -> Vec<String> {
+    let hc = &info["HostConfig"];
+    let mut found: Vec<&str> = info["Mounts"].as_array().into_iter().flatten().filter_map(|m| m["Destination"].as_str()).collect();
+    found.extend(hc["Mounts"].as_array().into_iter().flatten().filter_map(|m| m["Target"].as_str()));
+    found.extend(hc["Tmpfs"].as_object().into_iter().flatten().map(|(k, _)| k.as_str()));
+    let mut points: Vec<String> = Vec::new();
+    for p in found {
+        let clean = format!("/{}", p.split('/').filter(|c| !c.is_empty() && *c != ".").collect::<Vec<_>>().join("/"));
+        if clean != "/" && !points.contains(&clean) {
+            points.push(clean);
+        }
+    }
+    points
+}
+
+/// Whether `path` is `top` or under it.
+fn at_or_under(path: &str, top: &str) -> bool {
+    path == top || below(path, top)
+}
+
+/// Whether `path` is under `top` (not `top` itself).
+fn below(path: &str, top: &str) -> bool {
+    path.strip_prefix(top).is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Paths in the order a layer lists them: each directory right before
+/// what is under it.
+fn path_order(a: &str, b: &str) -> std::cmp::Ordering {
+    a.split('/').cmp(b.split('/'))
+}
+
+/// What of a container's writable layer is carried over, from what `docker
+/// diff` lists. `docker diff` names every path the layer holds (an added
+/// directory's contents too) and the directories they are in, so each is
+/// read on its own; only a new directory with nothing mounted under it is
+/// read whole, in one go.
+#[derive(Debug, Default, PartialEq)]
+struct LayerPlan {
+    /// Deleted on the source: a whiteout each, unless the path is there
+    /// again (a directory deleted and made again, which turns opaque).
+    deleted: Vec<String>,
+    /// Carried over by their own entry: a file whole, a directory with its
+    /// mode, owner and time and none of what is in it, which is listed (or
+    /// unchanged in the image) on its own. `/etc` changed because a file was
+    /// added to it brings that file and `/etc`'s own entry, not all of `/etc`.
+    entries: Vec<String>,
+    /// New directories, not in the image, carried over whole.
+    trees: Vec<String>,
+}
+
+impl LayerPlan {
+    fn is_empty(&self) -> bool {
+        self.deleted.is_empty() && self.entries.is_empty() && self.trees.is_empty()
+    }
+}
+
+/// The plan for `changes` (`docker diff`'s lines) of a container with
+/// `mounts`: nothing at or under a mount, the engine's own files or the
+/// kernel's filesystems; a directory listed only for those is left out;
+/// every directory a path is in comes too, so the layer keeps its mode
+/// and owner.
+fn plan_layer(changes: &[(char, String)], mounts: &[String]) -> LayerPlan {
+    let left_out = |p: &str| ENGINE_FILES.contains(&p) || KERNEL_TREES.iter().copied().chain(mounts.iter().map(String::as_str)).any(|t| at_or_under(p, t));
+    let mut sorted: Vec<&(char, String)> = changes.iter().collect();
+    sorted.sort_by(|a, b| path_order(&a.1, &b.1));
+    sorted.dedup_by(|a, b| a.1 == b.1);
+    let mut plan = LayerPlan::default();
+    let mut i = 0;
+    while i < sorted.len() {
+        let (kind, path) = (sorted[i].0, sorted[i].1.as_str());
+        let end = sorted[i + 1..].iter().position(|(_, p)| !below(p, path)).map_or(sorted.len(), |n| i + 1 + n);
+        let inside = &sorted[i + 1..end];
+        i += 1;
+        if left_out(path) {
+            continue;
+        }
+        match kind {
+            'D' => plan.deleted.push(path.to_owned()),
+            'A' if !inside.is_empty() && inside.iter().all(|(k, p)| *k == 'A' && !left_out(p)) => {
+                plan.trees.push(path.to_owned());
+                i = end;
+            }
+            'C' if !inside.is_empty() && inside.iter().all(|(_, p)| left_out(p)) => {}
+            _ => plan.entries.push(path.to_owned()),
+        }
+    }
+    let mut have: std::collections::HashSet<String> = plan.deleted.iter().chain(&plan.entries).chain(&plan.trees).cloned().collect();
+    let mut parents = Vec::new();
+    for p in plan.deleted.iter().chain(&plan.entries).chain(&plan.trees) {
+        let mut at = p.as_str();
+        while let Some((parent, _)) = at.rsplit_once('/').filter(|(parent, _)| !parent.is_empty()) {
+            if have.insert(parent.to_owned()) {
+                parents.push(parent.to_owned());
+            }
+            at = parent;
+        }
+    }
+    plan.entries.extend(parents);
+    plan.entries.sort_by(|a, b| path_order(a, b));
+    plan
+}
+
+/// One path the layer brings, read on its own ahead of its turn.
+enum Read1 {
+    /// Not there (gone since `docker diff`), or nothing a tar can hold (a socket).
+    Missing,
+    /// A directory's own entry.
+    Dir(Vec<u8>),
+    /// Anything else, whole.
+    Whole(Vec<u8>),
+    /// A file too big to read ahead: read when its turn comes.
+    Later,
+}
+
+/// Writes the layer `plan` names as an OCI layer tar (whiteouts as `.wh.`
+/// files, opaque directories with `.wh..wh..opq`), each path read from the
+/// source container `id` with `docker cp`. What the writer refuses keeps
+/// its error kind: `client::post_stream` then reads the daemon's reason.
+fn write_layer(ctx: &str, id: &str, plan: &LayerPlan, out: &mut dyn Write) -> io::Result<()> {
+    let ahead: Vec<&str> = plan.entries.iter().chain(&plan.deleted).map(String::as_str).collect();
+    let mut read = read_ahead(ctx, id, &ahead)?.into_iter();
+    let mut got: std::collections::HashMap<&str, Read1> = ahead.iter().map(|p| (*p, read.next().unwrap_or(Read1::Later))).collect();
+    let mut steps: Vec<(&str, u8)> = plan.entries.iter().map(|p| (p.as_str(), b'e')).collect();
+    steps.extend(plan.deleted.iter().map(|p| (p.as_str(), b'd')));
+    steps.extend(plan.trees.iter().map(|p| (p.as_str(), b't')));
+    steps.sort_by(|a, b| path_order(a.0, b.0));
+    for (path, step) in steps {
+        if step == b't' {
+            read_paths(ctx, id, path, out, true)?;
+            continue;
+        }
+        match (got.remove(path).unwrap_or(Read1::Later), step) {
+            (Read1::Missing, b'd') => write_marker(out, &whiteout_name(path))?,
+            (Read1::Missing, _) => {}
+            // Deleted, and a directory there again: what the image had in it is gone.
+            (Read1::Dir(bytes), b'd') => {
+                out.write_all(&bytes)?;
+                write_marker(out, &format!("{}/.wh..wh..opq", &path[1..]))?;
+            }
+            (Read1::Dir(bytes) | Read1::Whole(bytes), _) => out.write_all(&bytes)?,
+            (Read1::Later, _) => read_paths(ctx, id, path, out, false)?,
+        }
+    }
+    out.write_all(&[0u8; 1024])
+}
+
+/// The name of the whiteout that deletes `path`: `.wh.` and its name, in
+/// its directory.
+fn whiteout_name(path: &str) -> String {
+    let (dir, base) = path.rsplit_once('/').unwrap_or(("", path));
+    format!("{}.wh.{base}", if dir.is_empty() { String::new() } else { format!("{}/", &dir[1..]) })
+}
+
+/// Reads `paths` from the source container, [`READERS`] at a time: each
+/// one's entry, in the order given, ready to write.
+fn read_ahead(ctx: &str, id: &str, paths: &[&str]) -> io::Result<Vec<Read1>> {
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+    let next = AtomicUsize::new(0);
+    let held = AtomicU64::new(0);
+    let failed = AtomicBool::new(false);
+    let slots: Vec<std::sync::Mutex<Option<io::Result<Read1>>>> = paths.iter().map(|_| std::sync::Mutex::new(None)).collect();
+    std::thread::scope(|s| {
+        for _ in 0..READERS.min(paths.len()) {
+            s.spawn(|| {
+                while !failed.load(Ordering::Relaxed) {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(path) = paths.get(i) else { break };
+                    let r = read_one(ctx, id, path, &held);
+                    failed.fetch_or(r.is_err(), Ordering::Relaxed);
+                    *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+                }
+            });
+        }
+    });
+    slots.into_iter().map(|s| s.into_inner().unwrap_or_else(|e| e.into_inner()).unwrap_or(Ok(Read1::Later))).collect()
+}
+
+/// One path's own entry, read ahead: a directory's without what is in it,
+/// a small file's whole; a big one is left for later, so what is read
+/// ahead stays under [`READ_AHEAD_TOTAL`] (`held`).
+fn read_one(ctx: &str, id: &str, path: &str, held: &std::sync::atomic::AtomicU64) -> io::Result<Read1> {
+    use std::sync::atomic::Ordering;
+    let mut cp = Cp::start(ctx, id, path)?;
+    let entry = match read_entry(&mut cp.out) {
+        Ok(Some(e)) => e,
+        Ok(None) => return cp.finish().map(|_| Read1::Missing),
+        Err(e) => return cp.failed(e).map(|()| Read1::Missing),
+    };
+    let mut bytes = Vec::new();
+    write_renamed(&mut bytes, &entry, path)?;
+    if entry.header[156] == b'5' {
+        cp.stop();
+        return Ok(Read1::Dir(bytes));
+    }
+    if entry.size > READ_AHEAD_FILE {
+        cp.stop();
+        return Ok(Read1::Later);
+    }
+    let padded = entry.size.next_multiple_of(512);
+    if held.fetch_add(padded, Ordering::Relaxed).saturating_add(padded) > READ_AHEAD_TOTAL {
+        cp.stop();
+        return Ok(Read1::Later);
+    }
+    if let Err(e) = copy_body(&mut cp.out, &mut bytes, padded) {
+        return cp.failed(e).map(|()| Read1::Missing);
+    }
+    cp.stop();
+    Ok(Read1::Whole(bytes))
+}
+
+/// Writes `path` read from the source container now: its own entry (a
+/// directory's without what is in it), or with `whole` everything under
+/// it. Gone since `docker diff` (a running container), it is left out.
+fn read_paths(ctx: &str, id: &str, path: &str, out: &mut dyn Write, whole: bool) -> io::Result<()> {
+    let mut cp = Cp::start(ctx, id, path)?;
+    loop {
+        let entry = match read_entry(&mut cp.out) {
+            Ok(Some(e)) => e,
+            Ok(None) => return cp.finish().map(|_| ()),
+            Err(e) => return cp.failed(e),
+        };
+        write_renamed(out, &entry, path)?;
+        if !whole && entry.header[156] == b'5' {
+            cp.stop();
+            return Ok(());
+        }
+        let padded = entry.size.checked_next_multiple_of(512).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "tar stream: a damaged header"))?;
+        let mut body = (&mut cp.out).take(padded);
+        let copied = io::copy(&mut body, out)?;
+        if copied != padded {
+            return cp.failed(io::Error::new(io::ErrorKind::UnexpectedEof, "cut off inside a file's body"));
+        }
+        if !whole {
+            cp.stop();
+            return Ok(());
+        }
+    }
+}
+
+/// `docker cp` of one path out of the source container, as a tar stream.
+struct Cp {
+    child: std::process::Child,
+    out: std::process::ChildStdout,
+    said: Option<std::thread::JoinHandle<String>>,
+    path: String,
+}
+
+impl Cp {
+    fn start(ctx: &str, id: &str, path: &str) -> io::Result<Cp> {
+        let mut child = cli()?.args(["--context", ctx, "cp", &format!("{id}:{path}"), "-"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        let out = child.stdout.take().ok_or_else(|| io::Error::other("no output from docker"))?;
+        // Read meanwhile: a full pipe would stop it.
+        let said = child.stderr.take().map(|mut e| {
+            std::thread::spawn(move || {
+                let mut text = String::new();
+                let _ = e.read_to_string(&mut text);
+                text.trim().to_owned()
+            })
+        });
+        Ok(Cp { child, out, said, path: path.to_owned() })
+    }
+
+    /// Stops it: all that was wanted of it is read.
+    fn stop(self) {
+        drop(self);
+    }
+
+    /// Waits for it to end. `Ok(false)` when the path is not there.
+    fn finish(mut self) -> io::Result<bool> {
+        let _ = io::copy(&mut self.out, &mut io::sink());
+        let status = self.child.wait()?;
+        let said = self.said.take().and_then(|t| t.join().ok()).unwrap_or_default();
+        if status.success() {
+            return Ok(true);
+        }
+        if gone(&said) {
+            return Ok(false);
+        }
+        Err(io::Error::other(format!("docker cp {}: {}", self.path, if said.is_empty() { "failed" } else { &said })))
+    }
+
+    /// After reading its output failed with `e`: `Ok` when the path is
+    /// simply not there, else what docker said, or `e`.
+    fn failed(mut self, e: io::Error) -> io::Result<()> {
+        self.end();
+        let said = self.said.take().and_then(|t| t.join().ok()).unwrap_or_default();
+        if gone(&said) {
+            return Ok(());
+        }
+        let why = if said.is_empty() { e.to_string() } else { said };
+        Err(io::Error::new(if e.kind() == io::ErrorKind::BrokenPipe { io::ErrorKind::Other } else { e.kind() }, format!("docker cp {}: {why}", self.path)))
+    }
+}
+
+impl Cp {
+    fn end(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// One stopped early, or left when writing failed, ends with it.
+impl Drop for Cp {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+/// Whether `docker cp` said the path is not there.
+fn gone(said: &str) -> bool {
+    let said = said.to_ascii_lowercase();
+    said.contains("could not find the file") || said.contains("no such container:path")
+}
+
+/// A tar entry as read: its header, its pax records (`path` and
+/// `linkpath` taken out into `name` and `link`), and its body's size.
+struct TarEntry {
+    header: [u8; 512],
+    pax: Vec<(String, String)>,
+    name: String,
+    link: String,
+    size: u64,
+}
+
+/// The next entry's headers in a tar stream, its body still to read;
+/// `None` at the archive's end. Pax and GNU long-name headers are folded
+/// into the entry they come before.
+fn read_entry(r: &mut dyn Read) -> io::Result<Option<TarEntry>> {
+    let bad = |what: &str| io::Error::new(io::ErrorKind::InvalidData, format!("tar stream: {what}"));
+    let text = |b: &[u8]| String::from_utf8_lossy(b.split(|c| *c == 0).next().unwrap_or_default()).into_owned();
+    let mut pax: Vec<(String, String)> = Vec::new();
+    let (mut long_name, mut long_link) = (None, None);
+    loop {
+        let mut h = [0u8; 512];
+        r.read_exact(&mut h).map_err(|e| if e.kind() == io::ErrorKind::UnexpectedEof { bad("cut off before the archive's end") } else { e })?;
+        if h.iter().all(|b| *b == 0) {
+            return Ok(None);
+        }
+        let size = get_number(&h[124..136]).ok_or_else(|| bad("a damaged header"))?;
+        if matches!(h[156], b'x' | b'g' | b'L' | b'K') {
+            if size > 16 << 20 {
+                return Err(bad("a header too large"));
+            }
+            let mut data = vec![0u8; size.next_multiple_of(512) as usize];
+            r.read_exact(&mut data).map_err(|e| if e.kind() == io::ErrorKind::UnexpectedEof { bad("cut off inside a header") } else { e })?;
+            data.truncate(size as usize);
+            match h[156] {
+                b'x' => pax.extend(pax_records(&data)),
+                b'L' => long_name = Some(text(&data)),
+                b'K' => long_link = Some(text(&data)),
+                // A global header says nothing about this entry.
+                _ => {}
+            }
+            continue;
+        }
+        let posix = &h[257..263] == b"ustar\0";
+        let mut name = long_name.unwrap_or_else(|| match text(&h[345..500]) {
+            prefix if posix && !prefix.is_empty() => format!("{prefix}/{}", text(&h[..100])),
+            _ => text(&h[..100]),
+        });
+        let mut link = long_link.unwrap_or_else(|| text(&h[157..257]));
+        let mut size = size;
+        pax.retain(|(k, v)| match k.as_str() {
+            "path" => {
+                name.clone_from(v);
+                false
+            }
+            "linkpath" => {
+                link.clone_from(v);
+                false
+            }
+            "size" => {
+                size = v.parse().unwrap_or(size);
+                true
+            }
+            _ => true,
+        });
+        size.checked_next_multiple_of(512).ok_or_else(|| bad("a damaged header"))?;
+        return Ok(Some(TarEntry { header: h, pax, name, link, size }));
+    }
+}
+
+/// Writes `e`, which `docker cp` of `path` named from `path`'s last step
+/// (`hosts2` for `/etc/hosts2`), under its path in the layer instead
+/// (`etc/hosts2`); a hard link's target likewise. Anything else under
+/// that name is not what was asked for.
+fn write_renamed(out: &mut dyn Write, e: &TarEntry, path: &str) -> io::Result<()> {
+    let base = path.rsplit('/').next().unwrap_or_default();
+    let rebase = |name: &str| -> Option<String> {
+        let rest = name.trim_start_matches("./").trim_start_matches('/').strip_prefix(base)?;
+        (rest.is_empty() || rest.starts_with('/')).then(|| format!("{}{rest}", &path[1..]))
+    };
+    let name = rebase(&e.name).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("docker cp {path}: an entry named {:?}", e.name)))?;
+    let link = if e.header[156] == b'1' { rebase(&e.link).unwrap_or_else(|| e.link.clone()) } else { e.link.clone() };
+    write_entry(out, e, &name, &link)
+}
+
+/// Writes `e`'s headers as `name` (and `link`): in the header where they
+/// fit, else in a pax header before it, which also keeps the records it
+/// came with, less overlayfs's own attributes. Size, owner and group a pax
+/// record gives go in the header too, as [`retar`] puts them.
+fn write_entry(out: &mut dyn Write, e: &TarEntry, name: &str, link: &str) -> io::Result<()> {
+    let mut pax: Vec<(String, String)> = e.pax.iter().filter(|(k, _)| !k.starts_with("SCHILY.xattr.trusted.overlay.")).cloned().collect();
+    if name.len() > 100 {
+        pax.push(("path".into(), name.into()));
+    }
+    if link.len() > 100 {
+        pax.push(("linkpath".into(), link.into()));
+    }
+    let mut h = e.header;
+    put_text(&mut h[..100], name);
+    put_text(&mut h[157..257], link);
+    if &h[257..263] == b"ustar\0" {
+        h[345..500].fill(0);
+    }
+    for (key, at) in [("size", 124..136), ("uid", 108..116), ("gid", 116..124)] {
+        if let Some(v) = pax.iter().rfind(|(k, _)| k == key).and_then(|(_, v)| v.parse::<u64>().ok()) {
+            put_number(&mut h[at], v);
+        }
+    }
+    put_checksum(&mut h);
+    if !pax.is_empty() {
+        let mut data = Vec::new();
+        for (k, v) in &pax {
+            data.extend_from_slice(&pax_record(k, v));
+        }
+        let mut x = plain_header(b'x', "././@PaxHeader", data.len() as u64, 0o644);
+        put_checksum(&mut x);
+        out.write_all(&x)?;
+        data.resize(data.len().next_multiple_of(512), 0);
+        out.write_all(&data)?;
+    }
+    out.write_all(&h)
+}
+
+/// An empty file named `name`, owned by root: a whiteout or opaque mark.
+fn write_marker(out: &mut dyn Write, name: &str) -> io::Result<()> {
+    let e = TarEntry { header: plain_header(b'0', "", 0, 0o644), pax: Vec::new(), name: name.to_owned(), link: String::new(), size: 0 };
+    write_entry(out, &e, name, "")
+}
+
+/// A ustar header of kind `kind`, owned by root, with a time of 0.
+fn plain_header(kind: u8, name: &str, size: u64, mode: u32) -> [u8; 512] {
+    let mut h = [0u8; 512];
+    put_text(&mut h[..100], name);
+    put_number(&mut h[100..108], u64::from(mode));
+    put_number(&mut h[108..116], 0);
+    put_number(&mut h[116..124], 0);
+    put_number(&mut h[124..136], size);
+    put_number(&mut h[136..148], 0);
+    h[156] = kind;
+    h[257..263].copy_from_slice(b"ustar\0");
+    h[263..265].copy_from_slice(b"00");
+    h
+}
+
+/// A text field: as much of `s` as fits, the rest NUL.
+fn put_text(field: &mut [u8], s: &str) {
+    field.fill(0);
+    let n = s.len().min(field.len());
+    field[..n].copy_from_slice(&s.as_bytes()[..n]);
+}
+
+fn put_checksum(h: &mut [u8; 512]) {
+    update_checksum(h);
+}
+
+/// An entry's body, padded to whole blocks, from `from` to `to`.
+fn copy_body(from: &mut dyn Read, to: &mut Vec<u8>, padded: u64) -> io::Result<()> {
+    if (&mut *from).take(padded).read_to_end(to)? as u64 != padded {
+        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "cut off inside a file's body"));
+    }
+    Ok(())
+}
+
+/// Non-empty reason for a failed `/containers/create` call, falling back to
+/// the HTTP status if the daemon returned an empty body (#411).
+fn create_error(status: u16, msg: &str) -> String {
+    let trimmed = msg.trim();
+    if trimmed.is_empty() { format!("HTTP {status}") } else { trimmed.to_owned() }
+}
+
+/// Translates Docker Desktop's and OrbStack's VM-internal host-mount paths to
+/// host paths Kiri can bind directly (#411, #835):
+/// - macOS Docker Desktop: `/host_mnt/<path>` -> `/<path>`
+/// - macOS OrbStack: `/mnt/mac/<path>` -> `/<path>`
+/// - Windows Docker Desktop: `/run/desktop/mnt/host/<drive>/<path>` and
+///   `/host_mnt/<drive>/<path>` -> `<DRIVE>:/<path>`
+///
+/// Bare prefixes (`/host_mnt`, `/host_mnt/`, `/mnt/mac`, `/mnt/mac/`,
+/// `/run/desktop/mnt/host/`), look-alike prefixes (`/host_mnt_other/...`,
+/// `/mnt/mac_other/...`), and paths containing `..` segments stay unchanged
+/// so normalization never collapses to `/` or traverses outside the intended path.
+fn translate_bind_source_for(src: &str, windows: bool) -> String {
+    let has_dotdot = |p: &str| p.split('/').any(|s| s == "..");
+    let drive_path = |rest: &str| -> Option<String> {
+        let trimmed = rest.trim_start_matches('/');
+        if trimmed.is_empty() || has_dotdot(trimmed) {
+            return None;
+        }
+        let (drive, tail) = trimmed.split_once('/').unwrap_or((trimmed, ""));
+        if drive.len() != 1 || !drive.as_bytes()[0].is_ascii_alphabetic() {
+            return None;
+        }
+        let tail = tail.trim_start_matches('/');
+        if tail.is_empty() { Some(format!("{}:/", drive.to_ascii_uppercase())) } else { Some(format!("{}:/{tail}", drive.to_ascii_uppercase())) }
+    };
+    if windows {
+        if let Some(rest) = src.strip_prefix("/run/desktop/mnt/host/") {
+            return drive_path(rest).unwrap_or_else(|| src.to_owned());
+        }
+        if let Some(rest) = src.strip_prefix("/host_mnt/") {
+            return drive_path(rest).unwrap_or_else(|| src.to_owned());
+        }
+        return src.to_owned();
+    }
+    if let Some(rest) = src.strip_prefix("/host_mnt/").or_else(|| src.strip_prefix("/mnt/mac/")) {
+        let trimmed = rest.trim_start_matches('/');
+        if !has_dotdot(trimmed) && trimmed.split('/').any(|s| !s.is_empty() && s != ".") {
+            return format!("/{trimmed}");
+        }
+    }
+    src.to_owned()
+}
+
+/// Translates the source side of a `HostConfig.Binds` entry (`SRC:DST[:OPTS]`),
+/// preserving the destination and any mount options (`:ro`, `:delegated`, etc.).
+fn translate_bind_spec_for(spec: &str, windows: bool) -> String {
+    let Some((src, rest)) = spec.split_once(':') else {
+        return spec.to_owned();
+    };
+    if !rest.starts_with('/') {
+        return spec.to_owned();
+    }
+    let translated = translate_bind_source_for(src, windows);
+    if translated == src { spec.to_owned() } else { format!("{translated}:{rest}") }
 }
 
 /// The volumes a container has on the source, named and anonymous.
@@ -893,6 +1593,10 @@ fn volumes_of(info: &Value) -> Vec<String> {
 /// new empty ones. Beside `container:` mode, what Docker and Kiri refuse
 /// there is left out: the source fills some of it in itself (#375).
 fn create_body(info: &Value, mode: &str, networks: Value) -> Value {
+    create_body_for(info, mode, networks, cfg!(windows))
+}
+
+fn create_body_for(info: &Value, mode: &str, networks: Value, windows: bool) -> Value {
     let (cfg, hc) = (&info["Config"], &info["HostConfig"]);
     let anon: Vec<(&str, &str, bool)> = info["Mounts"]
         .as_array()
@@ -902,12 +1606,29 @@ fn create_body(info: &Value, mode: &str, networks: Value) -> Value {
         .filter_map(|m| Some((m["Name"].as_str().filter(|n| anonymous(n))?, m["Destination"].as_str()?, m["RW"] != false)))
         .collect();
     let mut mounts = hc["Mounts"].clone();
-    for m in mounts.as_array_mut().into_iter().flatten().filter(|m| m["Type"] == "volume" && m["Source"].as_str().unwrap_or("").is_empty()) {
-        if let Some((n, _, _)) = anon.iter().find(|(_, d, _)| m["Target"].as_str() == Some(d)) {
-            m["Source"] = (*n).into();
+    for m in mounts.as_array_mut().into_iter().flatten() {
+        if m["Type"] == "volume" && m["Source"].as_str().unwrap_or("").is_empty() {
+            if let Some((n, _, _)) = anon.iter().find(|(_, d, _)| m["Target"].as_str() == Some(d)) {
+                m["Source"] = (*n).into();
+            }
+        } else if m["Type"].as_str().unwrap_or("bind") == "bind"
+            && let Some(src) = m["Source"].as_str()
+        {
+            let translated = translate_bind_source_for(src, windows);
+            if translated != src {
+                m["Source"] = translated.into();
+            }
         }
     }
     let mut binds = hc["Binds"].clone();
+    for b in binds.as_array_mut().into_iter().flatten() {
+        if let Some(spec) = b.as_str() {
+            let translated = translate_bind_spec_for(spec, windows);
+            if translated != spec {
+                *b = translated.into();
+            }
+        }
+    }
     for (n, d, rw) in &anon {
         if !mounts.as_array().into_iter().flatten().any(|m| m["Target"].as_str() == Some(d)) {
             let bind = format!("{n}:{d}{}", if *rw { "" } else { ":ro" });
@@ -924,6 +1645,7 @@ fn create_body(info: &Value, mode: &str, networks: Value) -> Value {
         "NanoCpus": hc["NanoCpus"], "ShmSize": hc["ShmSize"], "PublishAllPorts": hc["PublishAllPorts"],
         "Devices": hc["Devices"], "DeviceCgroupRules": hc["DeviceCgroupRules"], "GroupAdd": hc["GroupAdd"], "Ulimits": hc["Ulimits"],
         "Sysctls": hc["Sysctls"], "Dns": hc["Dns"], "DnsSearch": hc["DnsSearch"], "DnsOptions": hc["DnsOptions"], "PidMode": hc["PidMode"],
+        "CgroupnsMode": hc["CgroupnsMode"],
         "Init": hc["Init"], "LogConfig": hc["LogConfig"], "AutoRemove": hc["AutoRemove"], "CpuShares": hc["CpuShares"],
         "CpuQuota": hc["CpuQuota"], "CpuPeriod": hc["CpuPeriod"], "PidsLimit": hc["PidsLimit"],
     });
@@ -978,13 +1700,28 @@ fn pick(given: Option<&str>, answers: impl Fn(&str) -> bool) -> io::Result<&'sta
 }
 
 const KINDS: [&str; 3] = ["image", "volume", "container"];
-const USAGE: &str = "usage: kiri import [orbstack|desktop-linux] [--list | [--force] [image|volume|container NAME]]";
+#[cfg(windows)]
+const USAGE: &str = "usage: kiri import [desktop-linux] [--images] [--volumes] [--containers] [--list | [--force] [image|volume|container NAME]]";
+#[cfg(not(windows))]
+const USAGE: &str = "usage: kiri import [orbstack|desktop-linux] [--images] [--volumes] [--containers] [--list | [--force] [image|volume|container NAME]]";
+
+/// Which resource kinds a bulk `kiri import` or `kiri import --list` includes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct KindFilter {
+    images: bool,
+    volumes: bool,
+    containers: bool,
+}
+
+impl KindFilter {
+    const ALL: Self = Self { images: true, volumes: true, containers: true };
+}
 
 /// What `kiri import` was asked to do.
 #[derive(Debug, PartialEq)]
 enum Ask<'a> {
-    Everything,
-    List,
+    Everything(KindFilter),
+    List(KindFilter),
     One(&'a str, &'a str),
 }
 
@@ -995,38 +1732,80 @@ enum Ask<'a> {
 fn parse<'a>(args: &[&'a str]) -> io::Result<(Option<&'a str>, Ask<'a>, bool)> {
     let usage = || io::Error::other(USAGE);
     let (mut list, mut force) = (false, false);
+    let (mut f_images, mut f_volumes, mut f_containers) = (false, false, false);
     let mut words = Vec::new();
     for a in args {
         match *a {
             "--list" => list = true,
             "--force" => force = true,
+            "--images" => f_images = true,
+            "--volumes" => f_volumes = true,
+            "--containers" => f_containers = true,
             f if f.starts_with('-') => return Err(usage()),
             w => words.push(w),
         }
     }
+    let explicit_filter = f_images || f_volumes || f_containers;
+    let filter = if explicit_filter {
+        KindFilter { images: f_images, volumes: f_volumes, containers: f_containers }
+    } else {
+        KindFilter::ALL
+    };
     let (given, rest) = match words.split_first() {
         Some((first, rest)) if !KINDS.contains(first) => (Some(*first), rest),
         _ => (None, &words[..]),
     };
     let ask = match (rest, list) {
-        ([], false) => Ask::Everything,
-        ([], true) if !force => Ask::List,
-        ([kind, name], false) if KINDS.contains(kind) => Ask::One(kind, name),
+        ([], false) => Ask::Everything(filter),
+        ([], true) if !force => Ask::List(filter),
+        ([kind, name], false) if !explicit_filter && KINDS.contains(kind) => Ask::One(kind, name),
         _ => return Err(usage()),
     };
     Ok((given, ask, force))
 }
 
-/// `kiri import [orbstack|desktop-linux] [--list | [--force] [image|volume|container NAME]]`:
+#[cfg(windows)]
+fn ensure_windows_kiri_context() {
+    let Some(dir) = crate::dockerctx::docker_dir() else { return };
+    let exe = std::env::current_exe().ok();
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let plugins = crate::dockerctx::find_windows_cli_plugins(exe.as_deref(), local.as_deref());
+    let desktop = std::env::var_os("ProgramFiles")
+        .is_some_and(|p| std::path::Path::new(&p).join(r"Docker\Docker\Docker Desktop.exe").is_file());
+    let host = crate::dockerctx::npipe_host(&client::pipe());
+    let _ = crate::dockerctx::repair_windows_config(
+        &dir,
+        crate::dockerctx::WindowsRepairOpts {
+            ours: crate::flavor::CONTEXT.get(),
+            description: "Kiri (WSL2)",
+            host: &host,
+            plugins_dir: plugins.as_deref(),
+            force_context_write: false,
+            set_current_if_empty: false,
+            force_use: false,
+            desktop_installed: desktop,
+        },
+    );
+}
+
+/// `kiri import [orbstack|desktop-linux] [--images] [--volumes] [--containers] [--list | [--force] [image|volume|container NAME]]`:
 /// one item, or every image, named volume and container Kiri lacks.
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 pub fn run(args: &[String]) -> io::Result<()> {
-    if args.iter().any(|a| a == "-h" || a == "--help") {
+    if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help"))
+        || matches!(args.first().map(String::as_str), Some("help"))
+    {
         println!("{USAGE}");
         return Ok(());
     }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let (given, ask, force) = parse(&args)?;
+    #[cfg(windows)]
+    ensure_windows_kiri_context();
     let source = pick(given, answers)?;
+    if !matches!(ask, Ask::List(_)) {
+        client::check_alive()?;
+    }
     if given.is_none() {
         println!("from {} ({source})", label(source));
     }
@@ -1040,8 +1819,11 @@ pub fn run(args: &[String]) -> io::Result<()> {
     }
     let inv = inventory(source)?;
     let list = |k: &str| inv[k].as_array().cloned().unwrap_or_default();
-    if ask == Ask::List {
-        for k in ["images", "volumes", "containers"] {
+    if let Ask::List(filter) = ask {
+        for (k, on) in [("images", filter.images), ("volumes", filter.volumes), ("containers", filter.containers)] {
+            if !on {
+                continue;
+            }
             println!("{k}:");
             for v in list(k) {
                 println!("  {}{}", v["name"].as_str().unwrap_or(""), if v["have"] == true { "  (already in Kiri)" } else { "" });
@@ -1049,30 +1831,66 @@ pub fn run(args: &[String]) -> io::Result<()> {
         }
         return Ok(());
     }
-    let mut failed = 0;
-    let mut step = |what: &str, name: &str, r: io::Result<()>| match r {
+    let Ask::Everything(filter) = ask else { unreachable!() };
+    let mut failures: Vec<(&str, String, String)> = Vec::new();
+    let mut step = |what: &'static str, name: &str, r: io::Result<()>| match r {
         Ok(()) => println!("{what} {name}: done"),
         Err(e) => {
-            failed += 1;
-            println!("{what} {name}: {e}");
+            let reason = e.to_string();
+            let why = if reason.trim().is_empty() { "unknown error" } else { reason.trim() };
+            println!("{what} {name}: skipped ({why})");
+            failures.push((what, name.to_owned(), why.to_owned()));
         }
     };
-    for v in list("images").iter().filter(|v| v["have"] != true) {
-        let n = v["name"].as_str().unwrap_or("");
-        step("image", n, image(source, n));
+    if filter.images {
+        for v in list("images").iter().filter(|v| v["have"] != true) {
+            let n = v["name"].as_str().unwrap_or("");
+            step("image", n, image(source, n));
+        }
     }
-    for v in list("volumes").iter().filter(|v| v["have"] != true && v["anonymous"] != true) {
-        let n = v["name"].as_str().unwrap_or("");
-        step("volume", n, volume_with(source, n, force));
+    if filter.volumes {
+        for v in list("volumes").iter().filter(|v| v["have"] != true && v["anonymous"] != true) {
+            let n = v["name"].as_str().unwrap_or("");
+            step("volume", n, volume_with(source, n, force));
+        }
     }
-    for v in list("containers").iter().filter(|v| v["have"] != true) {
-        let n = v["name"].as_str().unwrap_or("");
-        // Already brought as the one another joins the network of.
-        if !has(crate::flavor::CONTEXT.get(), "container", n) {
+    if filter.containers {
+        for v in list("containers") {
+            let n = v["name"].as_str().unwrap_or("");
+            let already_had = v["have"] == true;
+            let already_imported = !already_had && has(crate::flavor::CONTEXT.get(), "container", n);
+            if let Some(why) = container_skip_reason(already_had, already_imported) {
+                println!("container {n}: skipped ({why})");
+                continue;
+            }
             step("container", n, container_with(source, n, force, &[]));
         }
     }
-    if failed > 0 { Err(io::Error::other(format!("{failed} items could not be imported"))) } else { Ok(()) }
+    if !failures.is_empty() { Err(io::Error::other(format_failures(&failures))) } else { Ok(()) }
+}
+
+/// Why a container in `kiri import` is skipped without calling `container_with` (#411).
+fn container_skip_reason(already_had: bool, already_imported: bool) -> Option<&'static str> {
+    if already_had {
+        Some("already in Kiri")
+    } else if already_imported {
+        Some("already imported as a network target")
+    } else {
+        None
+    }
+}
+
+/// Summary returned when one or more items could not be imported, naming each
+/// item and its reason so nothing is skipped silently (#411).
+fn format_failures(failures: &[(&str, String, String)]) -> String {
+    let n = failures.len();
+    let items = if n == 1 { "item" } else { "items" };
+    let mut out = format!("{n} {items} could not be imported:");
+    for (kind, name, reason) in failures {
+        let why = if reason.trim().is_empty() { "unknown error" } else { reason.trim() };
+        out.push_str(&format!("\n  {kind} {name}: {why}"));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1081,6 +1899,132 @@ mod tests {
     fn anonymous_volumes() {
         assert!(super::anonymous(&"a1".repeat(32)));
         assert!(!super::anonymous("pgdata"));
+    }
+
+    /// #410: what of a container's writable layer `kiri import` reads. `/etc`
+    /// changed because a file was added to it brings that file and `/etc`'s
+    /// own entry, never the rest of `/etc`; a new directory comes whole in
+    /// one read, unless something is mounted under it; nothing at or under a
+    /// mount, the engine's own files or the kernel's filesystems; every
+    /// directory a path is in comes too.
+    #[test]
+    fn plans_only_what_the_writable_layer_changed() {
+        let diff = "C /etc\nA /etc/hosts2\nC /etc/hosts\nA /app\nA /app/x\nA /app/sub\nA /app/sub/y\nA /srv\nA /srv/cache\nA /srv/keep\nA /data\n\
+                    C /usr\nC /usr/share\nD /usr/share/doc\nC /opt\nD /opt/again\nA /opt/again/new\nA /var/lib/x\nC /proc\nA /dev/shm/x\n\
+                    C /run\nA /run/tmp\nA /.dockerenv\n";
+        let mounts = ["/data".to_owned(), "/srv/cache".to_owned(), "/run/tmp".to_owned()];
+        let plan = super::plan_layer(&super::parse_diff(diff), &mounts);
+        let v = |s: &[&str]| s.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            plan,
+            super::LayerPlan {
+                deleted: v(&["/opt/again", "/usr/share/doc"]),
+                entries: v(&["/etc", "/etc/hosts2", "/opt", "/opt/again/new", "/srv", "/srv/keep", "/usr", "/usr/share", "/var", "/var/lib", "/var/lib/x"]),
+                trees: v(&["/app"]),
+            }
+        );
+        // Nothing changed, or only what each engine makes for itself: one
+        // `docker diff`, and nothing sent.
+        assert!(super::plan_layer(&[], &mounts).is_empty());
+        assert!(super::plan_layer(&super::parse_diff("C /etc\nA /etc/hostname\nC /etc/resolv.conf\nA /data\n"), &mounts).is_empty());
+        // A changed directory alone (its mode, say) is its own entry.
+        assert_eq!(super::plan_layer(&super::parse_diff("C /tmp\n"), &[]).entries, v(&["/tmp"]));
+    }
+
+    #[test]
+    fn reads_docker_diff_lines() {
+        let got = super::parse_diff("C /etc\r\nA /etc/a b\nX /x\nA relative\nA /a/../b\nA /a//b\nA /\nD /gone\n\n");
+        assert_eq!(got, [('C', "/etc".to_owned()), ('A', "/etc/a b".to_owned()), ('D', "/gone".to_owned())]);
+    }
+
+    #[test]
+    fn finds_where_a_container_has_mounts() {
+        let info = serde_json::json!({
+            "Mounts": [{"Type": "volume", "Destination": "/data/"}, {"Type": "bind", "Destination": "/src"}],
+            "HostConfig": {"Mounts": [{"Type": "tmpfs", "Target": "/cache"}, {"Target": "/src"}], "Tmpfs": {"/run/tmp": "size=1m"}},
+        });
+        assert_eq!(super::mount_points(&info), ["/data", "/src", "/cache", "/run/tmp"]);
+    }
+
+    /// `docker cp ctr:/srv/app -` names its entries from `app`: each is
+    /// written under its path in the layer, a hard link's target too, a
+    /// symlink's target as it is; long names go in pax; owners and
+    /// attributes stay, but overlayfs's own; a stream cut short is an error.
+    #[test]
+    fn writes_what_docker_cp_read_under_its_path_in_the_layer() {
+        use std::io::Read;
+        let entry = |kind: u8, name: &str, link: &str, size: u64, pax: &[(&str, &str)]| {
+            let mut header = super::plain_header(kind, "", size, if kind == b'5' { 0o750 } else { 0o640 });
+            super::put_number(&mut header[108..116], 1000);
+            super::put_number(&mut header[116..124], 1001);
+            let pax = pax.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+            super::TarEntry { header, pax, name: name.to_owned(), link: link.to_owned(), size }
+        };
+        let long = format!("app/{}", "n".repeat(120));
+        let mut src = Vec::new();
+        for (e, body) in [
+            (entry(b'5', "app/", "", 0, &[]), &b""[..]),
+            (entry(b'0', "app/f", "", 5, &[("SCHILY.xattr.trusted.overlay.redirect", "/x"), ("SCHILY.xattr.user.k", "v")]), b"hello"),
+            (entry(b'2', "app/l", "f", 0, &[]), b""),
+            (entry(b'1', "app/h", "app/f", 0, &[]), b""),
+            (entry(b'0', &long, "", 0, &[]), b""),
+        ] {
+            super::write_entry(&mut src, &e, &e.name.clone(), &e.link.clone()).unwrap();
+            src.extend_from_slice(body);
+            src.resize(src.len().div_ceil(512) * 512, 0);
+        }
+        src.extend_from_slice(&[0u8; 1024]);
+
+        let mut out = Vec::new();
+        let mut r = &src[..];
+        while let Some(e) = super::read_entry(&mut r).unwrap() {
+            super::write_renamed(&mut out, &e, "/srv/app").unwrap();
+            let padded = e.size.div_ceil(512) * 512;
+            std::io::copy(&mut (&mut r).take(padded), &mut out).unwrap();
+        }
+        out.extend_from_slice(&[0u8; 1024]);
+
+        let mut r = &out[..];
+        let mut got = Vec::new();
+        for block in out.chunks(512).filter(|b| b.iter().any(|c| *c != 0) && (b[257..263] == *b"ustar\0")) {
+            let mut h: [u8; 512] = block.try_into().unwrap();
+            let sum = h[148..156].to_vec();
+            super::put_checksum(&mut h);
+            assert_eq!(sum, h[148..156], "a valid checksum");
+        }
+        while let Some(e) = super::read_entry(&mut r).unwrap() {
+            let mut body = vec![0u8; (e.size.div_ceil(512) * 512) as usize];
+            r.read_exact(&mut body).unwrap();
+            body.truncate(e.size as usize);
+            let owner = (super::get_number(&e.header[108..116]), super::get_number(&e.header[116..124]));
+            got.push((e.name.clone(), e.link.clone(), e.pax.clone(), String::from_utf8(body).unwrap(), owner));
+        }
+        let none: Vec<(String, String)> = Vec::new();
+        let owner = (Some(1000), Some(1001));
+        assert_eq!(got[0], ("srv/app/".to_owned(), String::new(), none.clone(), String::new(), owner));
+        assert_eq!(got[1], ("srv/app/f".to_owned(), String::new(), vec![("SCHILY.xattr.user.k".to_owned(), "v".to_owned())], "hello".to_owned(), owner));
+        assert_eq!(got[2], ("srv/app/l".to_owned(), "f".to_owned(), none.clone(), String::new(), owner));
+        assert_eq!(got[3], ("srv/app/h".to_owned(), "srv/app/f".to_owned(), none.clone(), String::new(), owner));
+        assert_eq!(got[4].0, format!("srv/{long}"));
+        assert_eq!(got.len(), 5);
+
+        // Only what was asked for: an entry by another name is an error.
+        let mut sink = Vec::new();
+        assert!(super::write_renamed(&mut sink, &entry(b'0', "apples", "", 0, &[]), "/srv/app").is_err());
+        assert!(super::write_renamed(&mut sink, &entry(b'0', "app", "", 0, &[]), "/srv/app").is_ok());
+        // Cut short, inside a header or before the archive's end.
+        assert!(super::read_entry(&mut &src[..300]).is_err());
+        assert!(super::read_entry(&mut &src[..0]).is_err());
+    }
+
+    #[test]
+    fn names_whiteouts_beside_what_they_delete() {
+        assert_eq!(super::whiteout_name("/etc/gone"), "etc/.wh.gone");
+        assert_eq!(super::whiteout_name("/gone"), ".wh.gone");
+        let mut out = Vec::new();
+        super::write_marker(&mut out, &format!("d/{}/.wh..wh..opq", "x".repeat(100))).unwrap();
+        let e = super::read_entry(&mut &out[..]).unwrap().unwrap();
+        assert_eq!((e.name, e.size, e.header[156]), (format!("d/{}/.wh..wh..opq", "x".repeat(100)), 0, b'0'));
     }
 
     // #266: a fresh machine with neither engine gets a plain answer, not
@@ -1115,17 +2059,31 @@ mod tests {
     // everything"; the source may be left out before a kind.
     #[test]
     fn parses_what_to_import() {
-        use super::{Ask, parse};
-        assert_eq!(parse(&[]).unwrap(), (None, Ask::Everything, false));
-        assert_eq!(parse(&["orbstack"]).unwrap(), (Some("orbstack"), Ask::Everything, false));
-        assert_eq!(parse(&["--list"]).unwrap(), (None, Ask::List, false));
-        assert_eq!(parse(&["orbstack", "--list"]).unwrap(), (Some("orbstack"), Ask::List, false));
+        use super::{Ask, KindFilter, parse};
+        let all = KindFilter::ALL;
+        assert_eq!(parse(&[]).unwrap(), (None, Ask::Everything(all), false));
+        assert_eq!(parse(&["orbstack"]).unwrap(), (Some("orbstack"), Ask::Everything(all), false));
+        assert_eq!(parse(&["--list"]).unwrap(), (None, Ask::List(all), false));
+        assert_eq!(parse(&["orbstack", "--list"]).unwrap(), (Some("orbstack"), Ask::List(all), false));
         assert_eq!(parse(&["image", "nginx"]).unwrap(), (None, Ask::One("image", "nginx"), false));
         assert_eq!(parse(&["desktop-linux", "volume", "pg"]).unwrap(), (Some("desktop-linux"), Ask::One("volume", "pg"), false));
         // #345: --force copies volumes running containers use, one or all.
         assert_eq!(parse(&["orbstack", "volume", "pg", "--force"]).unwrap(), (Some("orbstack"), Ask::One("volume", "pg"), true));
         assert_eq!(parse(&["--force", "container", "db"]).unwrap(), (None, Ask::One("container", "db"), true));
-        assert_eq!(parse(&["orbstack", "--force"]).unwrap(), (Some("orbstack"), Ask::Everything, true));
+        assert_eq!(parse(&["orbstack", "--force"]).unwrap(), (Some("orbstack"), Ask::Everything(all), true));
+        // #984: --images, --volumes, --containers filter bulk import and --list.
+        assert_eq!(
+            parse(&["desktop-linux", "--images"]).unwrap(),
+            (Some("desktop-linux"), Ask::Everything(KindFilter { images: true, volumes: false, containers: false }), false)
+        );
+        assert_eq!(
+            parse(&["--volumes", "--containers"]).unwrap(),
+            (None, Ask::Everything(KindFilter { images: false, volumes: true, containers: true }), false)
+        );
+        assert_eq!(
+            parse(&["--list", "--containers"]).unwrap(),
+            (None, Ask::List(KindFilter { images: false, volumes: false, containers: true }), false)
+        );
         for bad in [
             &["orbstack", "image"][..],
             &["image"],
@@ -1135,13 +2093,14 @@ mod tests {
             &["--list", "image", "nginx"],
             &["image", "nginx", "--list"],
             &["--list", "--force"],
+            &["--images", "image", "nginx"],
             // An unknown flag must not start a full import.
             &["--dry-run"],
             &["orbstack", "-l"],
         ] {
             assert!(parse(bad).unwrap_err().to_string().starts_with("usage:"), "{bad:?}");
         }
-        assert_eq!(parse(&["podman"]).unwrap(), (Some("podman"), Ask::Everything, false));
+        assert_eq!(parse(&["podman"]).unwrap(), (Some("podman"), Ask::Everything(all), false));
     }
 
     // Volume helpers run only an image the engine pulled from an official
@@ -1384,7 +2343,7 @@ mod tests {
                            "Healthcheck": {"Test": ["CMD", "true"], "Interval": 1_000_000_000_u64}, "Domainname": "lan", "StopTimeout": 5},
                 "HostConfig": {"NetworkMode": mode, "PortBindings": {"80/tcp": [{"HostPort": "8080"}]}, "Dns": ["1.1.1.1"], "ExtraHosts": ["h:1.2.3.4"],
                                "Devices": [{"PathOnHost": "/dev/net/tun", "PathInContainer": "/dev/net/tun", "CgroupPermissions": "rwm"}],
-                               "GroupAdd": ["audio"], "PidMode": "", "CapAdd": ["NET_ADMIN"], "Binds": null, "Mounts": null, "Ulimits": [{"Name": "nofile", "Soft": 1024, "Hard": 2048}]},
+                               "GroupAdd": ["audio"], "PidMode": "", "CgroupnsMode": "host", "CapAdd": ["NET_ADMIN"], "Binds": null, "Mounts": null, "Ulimits": [{"Name": "nofile", "Soft": 1024, "Hard": 2048}]},
                 "Mounts": []
             })
         };
@@ -1398,6 +2357,7 @@ mod tests {
         assert_eq!(joined["HostConfig"]["NetworkMode"], "container:vpn");
         assert_eq!(joined["HostConfig"]["Devices"][0]["PathOnHost"], "/dev/net/tun");
         assert_eq!(joined["HostConfig"]["GroupAdd"], json!(["audio"]));
+        assert_eq!(joined["HostConfig"]["CgroupnsMode"], "host");
         assert_eq!(joined["HostConfig"]["CapAdd"], json!(["NET_ADMIN"]));
         assert_eq!(joined["Healthcheck"]["Test"], json!(["CMD", "true"]));
         assert_eq!(joined["Domainname"], "lan");
@@ -1621,6 +2581,542 @@ mod tests {
             seen.push((e.path().unwrap().to_string_lossy().into_owned(), e.header().uid().unwrap(), data));
         }
         assert_eq!(seen, [("odd size=5 name".to_owned(), 3_000_000, body), ("next".to_owned(), 0, b"abc".to_vec())]);
+    }
+
+    // #411, #835: Docker Desktop's `/host_mnt/<path>` and OrbStack's
+    // `/mnt/mac/<path>` bind-mount sources map to `/<path>` on macOS in both
+    // HostConfig.Binds (keeping mount options) and HostConfig.Mounts, while
+    // non-prefixed binds and edge cases stay intact.
+    #[test]
+    fn translates_docker_desktop_host_mnt_binds() {
+        use serde_json::json;
+        let info = json!({
+            "Config": {"Image": "postgres:16"},
+            "HostConfig": {
+                "Binds": [
+                    "/host_mnt/Users/alice/project/docker/volumes/db/data:/var/lib/postgresql/data",
+                    "/mnt/mac/Users/alice/orb/app:/orb-app:ro,delegated",
+                    "/mnt/mac/Volumes/Ext/db:/orb-vol:rw",
+                    "/mnt/mac//Users/alice/orb-double:/orb-double",
+                    "/Users/alice/project/docker/volumes/db/pooler.sql:/docker-entrypoint-initdb.d/99-pooler.sql:ro",
+                    "/host_mnt/Users/alice/app:/app:delegated",
+                    "/host_mnt/private/tmp/x:/tmp/x:rw,cached",
+                    "/host_mnt/Users/alice/cfg:/cfg:ro",
+                    "/host_mnt/Users/alice/rw:/rw:rw",
+                    "/host_mnt/Users/alice/selinux:/selinux:z",
+                    "/host_mnt/Users/alice/selinux2:/selinux2:Z",
+                    "/host_mnt/Users/alice/dir..name/file:/file",
+                    "/host_mnt//Users/alice/double:/double",
+                    "/host_mnt:/bare",
+                    "/host_mnt/:/bare-slash",
+                    "/host_mnt///:/bare-slashes",
+                    "/host_mnt/.:/bare-dot",
+                    "/host_mnt/..:/dotdot",
+                    "/host_mnt/../etc:/escape",
+                    "/host_mnt/Users/../etc:/mid-dotdot",
+                    "/host_mnt_other/Users/alice:/other",
+                    "/mnt/mac:/orb-bare",
+                    "/mnt/mac/:/orb-slash",
+                    "/mnt/mac///:/orb-slashes",
+                    "/mnt/mac/.:/orb-dot",
+                    "/mnt/mac/..:/orb-dotdot",
+                    "/mnt/mac/../etc:/orb-escape",
+                    "/mnt/mac/Users/../etc:/orb-mid-dotdot",
+                    "/mnt/mac_other/Users/alice:/orb-other",
+                    "pgdata:/pgdata"
+                ],
+                "Mounts": [
+                    {"Type": "bind", "Source": "/host_mnt/Users/alice/data", "Target": "/data", "ReadOnly": true},
+                    {"Type": "bind", "Source": "/mnt/mac/Users/alice/orb-data", "Target": "/orb-data", "ReadOnly": true},
+                    {"Type": "bind", "Source": "/Users/alice/plain", "Target": "/plain"},
+                    {"Type": "bind", "Source": "/host_mnt", "Target": "/m-bare"},
+                    {"Type": "bind", "Source": "/host_mnt/", "Target": "/m-slash"},
+                    {"Type": "bind", "Source": "/host_mnt/.", "Target": "/m-dot"},
+                    {"Type": "bind", "Source": "/host_mnt/..", "Target": "/m-dotdot"},
+                    {"Type": "bind", "Source": "/host_mnt_other/x", "Target": "/m-other"},
+                    {"Type": "bind", "Source": "/mnt/mac", "Target": "/m-orb-bare"},
+                    {"Type": "bind", "Source": "/mnt/mac/", "Target": "/m-orb-slash"},
+                    {"Type": "bind", "Source": "/mnt/mac/.", "Target": "/m-orb-dot"},
+                    {"Type": "bind", "Source": "/mnt/mac/..", "Target": "/m-orb-dotdot"},
+                    {"Type": "bind", "Source": "/mnt/mac_other/x", "Target": "/m-orb-other"},
+                    {"Type": "volume", "Source": "pgvol", "Target": "/vol"}
+                ]
+            },
+            "Mounts": []
+        });
+        let body = super::create_body_for(&info, "bridge", json!({}), false);
+        assert_eq!(
+            body["HostConfig"]["Binds"],
+            json!([
+                "/Users/alice/project/docker/volumes/db/data:/var/lib/postgresql/data",
+                "/Users/alice/orb/app:/orb-app:ro,delegated",
+                "/Volumes/Ext/db:/orb-vol:rw",
+                "/Users/alice/orb-double:/orb-double",
+                "/Users/alice/project/docker/volumes/db/pooler.sql:/docker-entrypoint-initdb.d/99-pooler.sql:ro",
+                "/Users/alice/app:/app:delegated",
+                "/private/tmp/x:/tmp/x:rw,cached",
+                "/Users/alice/cfg:/cfg:ro",
+                "/Users/alice/rw:/rw:rw",
+                "/Users/alice/selinux:/selinux:z",
+                "/Users/alice/selinux2:/selinux2:Z",
+                "/Users/alice/dir..name/file:/file",
+                "/Users/alice/double:/double",
+                "/host_mnt:/bare",
+                "/host_mnt/:/bare-slash",
+                "/host_mnt///:/bare-slashes",
+                "/host_mnt/.:/bare-dot",
+                "/host_mnt/..:/dotdot",
+                "/host_mnt/../etc:/escape",
+                "/host_mnt/Users/../etc:/mid-dotdot",
+                "/host_mnt_other/Users/alice:/other",
+                "/mnt/mac:/orb-bare",
+                "/mnt/mac/:/orb-slash",
+                "/mnt/mac///:/orb-slashes",
+                "/mnt/mac/.:/orb-dot",
+                "/mnt/mac/..:/orb-dotdot",
+                "/mnt/mac/../etc:/orb-escape",
+                "/mnt/mac/Users/../etc:/orb-mid-dotdot",
+                "/mnt/mac_other/Users/alice:/orb-other",
+                "pgdata:/pgdata"
+            ])
+        );
+        assert_eq!(
+            body["HostConfig"]["Mounts"],
+            json!([
+                {"Type": "bind", "Source": "/Users/alice/data", "Target": "/data", "ReadOnly": true},
+                {"Type": "bind", "Source": "/Users/alice/orb-data", "Target": "/orb-data", "ReadOnly": true},
+                {"Type": "bind", "Source": "/Users/alice/plain", "Target": "/plain"},
+                {"Type": "bind", "Source": "/host_mnt", "Target": "/m-bare"},
+                {"Type": "bind", "Source": "/host_mnt/", "Target": "/m-slash"},
+                {"Type": "bind", "Source": "/host_mnt/.", "Target": "/m-dot"},
+                {"Type": "bind", "Source": "/host_mnt/..", "Target": "/m-dotdot"},
+                {"Type": "bind", "Source": "/host_mnt_other/x", "Target": "/m-other"},
+                {"Type": "bind", "Source": "/mnt/mac", "Target": "/m-orb-bare"},
+                {"Type": "bind", "Source": "/mnt/mac/", "Target": "/m-orb-slash"},
+                {"Type": "bind", "Source": "/mnt/mac/.", "Target": "/m-orb-dot"},
+                {"Type": "bind", "Source": "/mnt/mac/..", "Target": "/m-orb-dotdot"},
+                {"Type": "bind", "Source": "/mnt/mac_other/x", "Target": "/m-orb-other"},
+                {"Type": "volume", "Source": "pgvol", "Target": "/vol"}
+            ])
+        );
+        // Windows leaves `/mnt/mac/...` untouched.
+        assert_eq!(super::translate_bind_source_for("/mnt/mac/Users/alice/app", true), "/mnt/mac/Users/alice/app");
+    }
+
+    // #411: Windows Docker Desktop bind sources under `/run/desktop/mnt/host/<drive>/...`
+    // and `/host_mnt/<drive>/...` translate to `<DRIVE>:/...` so Kiri's WSL bind
+    // parser maps them to the active automount root; `/mnt/wsl/...`, look-alikes,
+    // non-drive prefixes and `..` traversals stay unchanged.
+    #[test]
+    fn translates_windows_docker_desktop_binds() {
+        use serde_json::json;
+        let info = json!({
+            "Config": {"Image": "alpine"},
+            "HostConfig": {
+                "Binds": [
+                    "/run/desktop/mnt/host/c/Users/alice/app:/app:ro",
+                    "/run/desktop/mnt/host/d/work/db:/data:delegated",
+                    "/run/desktop/mnt/host/c:/drive-root",
+                    "/host_mnt/c/Users/alice/legacy:/legacy:rw",
+                    "C:\\Users\\alice\\native:/native",
+                    "/mnt/wsl/shared:/shared",
+                    "/run/desktop/mnt/host:/bare",
+                    "/run/desktop/mnt/host/:/bare-slash",
+                    "/run/desktop/mnt/host/..:/dotdot",
+                    "/run/desktop/mnt/host/c/../d/secret:/escape",
+                    "/run/desktop/mnt/host/wsl/foo:/not-drive",
+                    "/run/desktop/mnt/host_other/c/foo:/lookalike",
+                    "/host_mnt/Users/alice:/non-drive-host-mnt",
+                    "/host_mnt_other/c/foo:/host-mnt-lookalike"
+                ],
+                "Mounts": [
+                    {"Type": "bind", "Source": "/run/desktop/mnt/host/c/Users/alice/cfg", "Target": "/cfg", "ReadOnly": true},
+                    {"Type": "bind", "Source": "/host_mnt/e/files", "Target": "/files"},
+                    {"Type": "bind", "Source": "/run/desktop/mnt/host/c/../x", "Target": "/bad"},
+                    {"Type": "bind", "Source": "/mnt/wsl/shared", "Target": "/shared2"}
+                ]
+            },
+            "Mounts": []
+        });
+        let body = super::create_body_for(&info, "bridge", json!({}), true);
+        assert_eq!(
+            body["HostConfig"]["Binds"],
+            json!([
+                "C:/Users/alice/app:/app:ro",
+                "D:/work/db:/data:delegated",
+                "C:/:/drive-root",
+                "C:/Users/alice/legacy:/legacy:rw",
+                "C:\\Users\\alice\\native:/native",
+                "/mnt/wsl/shared:/shared",
+                "/run/desktop/mnt/host:/bare",
+                "/run/desktop/mnt/host/:/bare-slash",
+                "/run/desktop/mnt/host/..:/dotdot",
+                "/run/desktop/mnt/host/c/../d/secret:/escape",
+                "/run/desktop/mnt/host/wsl/foo:/not-drive",
+                "/run/desktop/mnt/host_other/c/foo:/lookalike",
+                "/host_mnt/Users/alice:/non-drive-host-mnt",
+                "/host_mnt_other/c/foo:/host-mnt-lookalike"
+            ])
+        );
+        assert_eq!(
+            body["HostConfig"]["Mounts"],
+            json!([
+                {"Type": "bind", "Source": "C:/Users/alice/cfg", "Target": "/cfg", "ReadOnly": true},
+                {"Type": "bind", "Source": "E:/files", "Target": "/files"},
+                {"Type": "bind", "Source": "/run/desktop/mnt/host/c/../x", "Target": "/bad"},
+                {"Type": "bind", "Source": "/mnt/wsl/shared", "Target": "/shared2"}
+            ])
+        );
+    }
+
+    // #411: every container not imported has an explicit reason (never dropped
+    // silently or left with a blank error).
+    #[test]
+    fn reports_skip_and_failure_reasons() {
+        assert_eq!(super::container_skip_reason(true, false), Some("already in Kiri"));
+        assert_eq!(super::container_skip_reason(false, true), Some("already imported as a network target"));
+        assert_eq!(super::container_skip_reason(false, false), None);
+        assert_eq!(super::create_error(400, "bind source path does not exist"), "bind source path does not exist");
+        assert_eq!(super::create_error(500, "   "), "HTTP 500");
+        assert_eq!(
+            super::format_failures(&[("container", "db".into(), "bind source path does not exist".into())]),
+            "1 item could not be imported:\n  container db: bind source path does not exist"
+        );
+        assert_eq!(
+            super::format_failures(&[
+                ("container", "db".into(), "missing bind".into()),
+                ("container", "web".into(), "".into()),
+            ]),
+            "2 items could not be imported:\n  container db: missing bind\n  container web: unknown error"
+        );
+    }
+
+    #[test]
+    fn updates_pax_size_for_manifest_and_keeps_raw_pax_when_unchanged() {
+        let name = "ghcr.io/o/r@sha256:49dbca2bb9fc8e48bfc2cc5e039c0e867ca32012f6c739d07b8b0ad603b0d9c8";
+        let manifest = br#"[{"Config":"blobs/sha256/cc","RepoTags":null,"Layers":["blobs/sha256/aa"]}]"#;
+        let entry = |prefix: &[u8], path: &[u8], typeflag: u8, body: &[u8]| {
+            let mut h = [0u8; 512];
+            h[..path.len()].copy_from_slice(path);
+            h[345..345 + prefix.len()].copy_from_slice(prefix);
+            super::put_number(&mut h[100..108], 0o644);
+            super::put_number(&mut h[124..136], body.len() as u64);
+            h[156] = typeflag;
+            h[257..263].copy_from_slice(b"ustar\0");
+            h[263..265].copy_from_slice(b"00");
+            super::update_checksum(&mut h);
+            let mut out = Vec::new();
+            super::write_small(&mut out, &h, body).unwrap();
+            out
+        };
+        let assert_valid_checksums = |tar_bytes: &[u8]| {
+            for block in tar_bytes.chunks_exact(512).filter(|b| b.iter().any(|c| *c != 0) && &b[257..263] == b"ustar\0") {
+                let mut check: [u8; 512] = block.try_into().unwrap();
+                let got = check[148..156].to_vec();
+                super::update_checksum(&mut check);
+                assert_eq!(got, check[148..156]);
+            }
+        };
+
+        // 1. PAX header with `size`, `mtime`, `path=./manifest.json`, and raw binary xattr:
+        //    rewrites `size` + header size + checksum while keeping binary xattr bytes intact,
+        //    and leaves the following `index.json` entry aligned.
+        let bin_xattr = b"29 SCHILY.xattr.user.bin=\x00\xff\xfe\n";
+        assert_eq!(bin_xattr.len(), 29);
+        let mut pax = Vec::new();
+        pax.extend_from_slice(&super::pax_record("mtime", "1700000000.5"));
+        pax.extend_from_slice(bin_xattr);
+        pax.extend_from_slice(&super::pax_record("path", "./manifest.json"));
+        pax.extend_from_slice(&super::pax_record("size", &manifest.len().to_string()));
+        let mut input = entry(b"", b"PaxHeader/manifest", b'x', &pax);
+        input.extend_from_slice(&entry(b"", b"truncated_name", b'0', manifest));
+        input.extend_from_slice(&entry(b"", b"index.json", b'0', b"{}"));
+        input.extend_from_slice(&[0u8; 1024]);
+
+        let mut out = Vec::new();
+        super::retar(input.as_slice(), &mut out, Some(name)).unwrap();
+        assert_valid_checksums(&out);
+
+        let pax_len = super::get_number(&out[124..136]).unwrap() as usize;
+        let pax_payload = &out[512..512 + pax_len];
+        assert!(pax_payload.windows(bin_xattr.len()).any(|w| w == bin_xattr), "raw binary xattr preserved");
+        assert!(out[512 + pax_len..1024].iter().all(|b| *b == 0));
+        let recs = super::pax_records(pax_payload);
+        let pax_size: usize = recs.iter().rfind(|(k, _)| k == "size").unwrap().1.parse().unwrap();
+        let ustar_size = super::get_number(&out[1024 + 124..1024 + 136]).unwrap() as usize;
+        assert_eq!(pax_size, ustar_size);
+        assert!(pax_size > manifest.len());
+        let m: serde_json::Value = serde_json::from_slice(&out[1536..1536 + pax_size]).unwrap();
+        assert_eq!(m[0]["RepoTags"], serde_json::json!([name]));
+        let next_hdr = 1536 + pax_size.next_multiple_of(512);
+        assert_eq!(&out[next_hdr..next_hdr + 11], b"index.json\0");
+        assert_eq!(&out[next_hdr + 512..next_hdr + 514], b"{}");
+
+        #[cfg(not(windows))]
+        {
+            let mut seen = Vec::new();
+            for e in tar::Archive::new(out.as_slice()).entries().unwrap() {
+                let mut e = e.unwrap();
+                let p = e.path().unwrap().to_string_lossy().into_owned();
+                let mut body = Vec::new();
+                std::io::Read::read_to_end(&mut e, &mut body).unwrap();
+                seen.push((p, body));
+            }
+            assert_eq!(seen.len(), 2);
+            assert_eq!(seen[0].0.trim_start_matches("./"), "manifest.json");
+            let parsed: serde_json::Value = serde_json::from_slice(&seen[0].1).unwrap();
+            assert_eq!(parsed[0]["RepoTags"], serde_json::json!([name]));
+            assert_eq!(seen[1], ("index.json".to_owned(), b"{}".to_vec()));
+        }
+
+        // 2. PAX header WITHOUT `size` on `manifest.json` (matched via USTAR prefix `.` + `manifest.json`
+        //    when no PAX `path` is set): raw PAX header & payload stay byte-for-byte unchanged.
+        let mut pax_no_size = Vec::new();
+        pax_no_size.extend_from_slice(&super::pax_record("mtime", "1700000000.25"));
+        pax_no_size.extend_from_slice(bin_xattr);
+        let raw_pax_blocks = entry(b"", b"PaxHeader/manifest.json", b'x', &pax_no_size);
+        let mut input2 = raw_pax_blocks.clone();
+        input2.extend_from_slice(&entry(b".", b"manifest.json", b'0', manifest));
+        input2.extend_from_slice(&[0u8; 1024]);
+        let mut out2 = Vec::new();
+        super::retar(input2.as_slice(), &mut out2, Some(name)).unwrap();
+        assert_eq!(&out2[..raw_pax_blocks.len()], raw_pax_blocks.as_slice(), "PAX header untouched when no size record");
+        let ustar_size2 = super::get_number(&out2[1024 + 124..1024 + 136]).unwrap() as usize;
+        let m2: serde_json::Value = serde_json::from_slice(&out2[1536..1536 + ustar_size2]).unwrap();
+        assert_eq!(m2[0]["RepoTags"], serde_json::json!([name]));
+
+        // 3. PAX `size` already matches rewritten `manifest.json` length: raw PAX bytes stay untouched.
+        let already = serde_json::to_vec(&serde_json::json!([{"Config":"blobs/sha256/cc","Layers":["blobs/sha256/aa"],"RepoTags":[name]}])).unwrap();
+        let mut pax_same = Vec::new();
+        pax_same.extend_from_slice(bin_xattr);
+        pax_same.extend_from_slice(&super::pax_record("size", &already.len().to_string()));
+        let same_pax_blocks = entry(b"", b"PaxHeader/manifest.json", b'x', &pax_same);
+        let mut input3 = same_pax_blocks.clone();
+        input3.extend_from_slice(&entry(b"", b"manifest.json", b'0', &already));
+        input3.extend_from_slice(&[0u8; 1024]);
+        let mut out3 = Vec::new();
+        super::retar(input3.as_slice(), &mut out3, Some(name)).unwrap();
+        assert_eq!(&out3[..same_pax_blocks.len()], same_pax_blocks.as_slice(), "PAX header untouched when size unchanged");
+    }
+
+    #[test]
+    fn pax_rfind_precedence_and_consecutive_x_headers() {
+        let name = "ghcr.io/o/r@sha256:49dbca2bb9fc8e48bfc2cc5e039c0e867ca32012f6c739d07b8b0ad603b0d9c8";
+        let manifest = br#"[{"Config":"blobs/sha256/cc","RepoTags":null,"Layers":["blobs/sha256/aa"]}]"#;
+        let entry = |path: &[u8], typeflag: u8, size_override: Option<u64>, body: &[u8]| {
+            let mut h = [0u8; 512];
+            h[..path.len()].copy_from_slice(path);
+            super::put_number(&mut h[100..108], 0o644);
+            super::put_number(&mut h[124..136], size_override.unwrap_or(body.len() as u64));
+            h[156] = typeflag;
+            h[257..263].copy_from_slice(b"ustar\0");
+            h[263..265].copy_from_slice(b"00");
+            super::update_checksum(&mut h);
+            let mut out = Vec::new();
+            super::write_small(&mut out, &h, body).unwrap();
+            out
+        };
+
+        // 1. Duplicate keys in one PAX header: last `size`, `uid`, `gid`, and `path` win (`rfind`).
+        let mut dup_pax = Vec::new();
+        dup_pax.extend_from_slice(&super::pax_record("size", "99999"));
+        dup_pax.extend_from_slice(&super::pax_record("size", "5"));
+        dup_pax.extend_from_slice(&super::pax_record("uid", "111"));
+        dup_pax.extend_from_slice(&super::pax_record("uid", "3000000"));
+        dup_pax.extend_from_slice(&super::pax_record("gid", "222"));
+        dup_pax.extend_from_slice(&super::pax_record("gid", "3000001"));
+        dup_pax.extend_from_slice(&super::pax_record("path", "manifest.json"));
+        dup_pax.extend_from_slice(&super::pax_record("path", "sub/manifest.json"));
+        let mut input = entry(b"manifest.json", b'x', None, &dup_pax);
+        // Even though USTAR says `manifest.json` and the first PAX `path` said `manifest.json`,
+        // the last PAX `path` is `sub/manifest.json`, so `retar` must NOT parse `hello` as JSON.
+        input.extend_from_slice(&entry(b"manifest.json", b'0', Some(0), b"hello"));
+        input.extend_from_slice(&[0u8; 1024]);
+        let mut out = Vec::new();
+        super::retar(input.as_slice(), &mut out, Some(name)).unwrap();
+        let file_hdr = &out[1024..1536];
+        assert_eq!(super::get_number(&file_hdr[124..136]), Some(5));
+        assert_eq!(super::get_number(&file_hdr[108..116]), Some(3_000_000));
+        assert_eq!(super::get_number(&file_hdr[116..124]), Some(3_000_001));
+        assert_eq!(&out[1536..1541], b"hello");
+
+        // 2. Consecutive `'x'` headers before `manifest.json`, plus trailing `'x'` before EOF:
+        //    first `'x'` carries `path` + `size` + `uid=100`, second `'x'` overrides `uid=3000002`
+        //    and has no `size` of its own; both `'x'` headers are emitted and the second gets the
+        //    updated `size` so downstream PAX readers see the rewritten manifest length.
+        let mut pax1 = Vec::new();
+        pax1.extend_from_slice(&super::pax_record("path", "other.txt"));
+        pax1.extend_from_slice(&super::pax_record("path", "manifest.json"));
+        pax1.extend_from_slice(&super::pax_record("uid", "100"));
+        pax1.extend_from_slice(&super::pax_record("gid", "3000005"));
+        pax1.extend_from_slice(&super::pax_record("size", &manifest.len().to_string()));
+        let mut pax2 = Vec::new();
+        pax2.extend_from_slice(&super::pax_record("uid", "3000002"));
+        pax2.extend_from_slice(&super::pax_record("mtime", "1700000001"));
+        let orphan_pax = super::pax_record("comment", "trailing-before-eof");
+
+        let x1 = entry(b"PaxHeader/1", b'x', None, &pax1);
+        let x2 = entry(b"PaxHeader/2", b'x', None, &pax2);
+        let x_eof = entry(b"PaxHeader/eof", b'x', None, &orphan_pax);
+        let mut input2 = Vec::new();
+        input2.extend_from_slice(&x1);
+        input2.extend_from_slice(&x2);
+        input2.extend_from_slice(&entry(b"ignored", b'0', Some(0), manifest));
+        input2.extend_from_slice(&x_eof);
+        input2.extend_from_slice(&[0u8; 1024]);
+
+        let mut out2 = Vec::new();
+        super::retar(input2.as_slice(), &mut out2, Some(name)).unwrap();
+        // First `'x'` flushed intact at offset 0.
+        assert_eq!(&out2[..1024], x1.as_slice());
+        // Second `'x'` at offset 1024 carries the updated `size` overriding `x1`.
+        let pax2_len = super::get_number(&out2[1024 + 124..1024 + 136]).unwrap() as usize;
+        let recs2 = super::pax_records(&out2[1536..1536 + pax2_len]);
+        let updated_size: usize = recs2.iter().rfind(|(k, _)| k == "size").unwrap().1.parse().unwrap();
+        // Manifest USTAR header at offset 2048 has overridden uid from `x2`, gid from `x1`, and updated size.
+        let mh = &out2[2048..2560];
+        assert_eq!(super::get_number(&mh[108..116]), Some(3_000_002));
+        assert_eq!(super::get_number(&mh[116..124]), Some(3_000_005));
+        assert_eq!(super::get_number(&mh[124..136]), Some(updated_size as u64));
+        let m: serde_json::Value = serde_json::from_slice(&out2[2560..2560 + updated_size]).unwrap();
+        assert_eq!(m[0]["RepoTags"], serde_json::json!([name]));
+        // Orphan `'x'` before EOF is flushed intact right before the 1024-byte zero trailer.
+        let orphan_off = 2560 + updated_size.next_multiple_of(512);
+        assert_eq!(&out2[orphan_off..orphan_off + 1024], x_eof.as_slice());
+        assert_eq!(&out2[orphan_off + 1024..], &[0u8; 1024]);
+
+        // Also verify `read_entry` resolves consecutive `'x'` headers + rewritten `size` cleanly.
+        let mut reader = out2.as_slice();
+        let e = super::read_entry(&mut reader).unwrap().unwrap();
+        assert_eq!(e.name, "manifest.json");
+        assert_eq!(e.size, updated_size as u64);
+    }
+
+    #[test]
+    fn rejects_malformed_base256_and_overflow_tar_headers() {
+        assert_eq!(super::get_number(&[]), None);
+        assert_eq!(super::get_number(&[0x80, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]), Some(u64::MAX));
+        assert_eq!(super::get_number(&[0x80, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe, 0x00]), Some(u64::MAX - 511));
+        for bad_num in [
+            [0xff; 12],
+            [0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+            [0x81, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+            [0xc0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            [0x80, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 0],
+            [0x80, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        ] {
+            assert_eq!(super::get_number(&bad_num), None, "{bad_num:?}");
+        }
+
+        // Damaged / overflowing base-256 sizes on both `'0'` and `'x'` headers fail cleanly
+        // without wrapping `padded` to 0.
+        for typeflag in [b'0', b'x'] {
+            for bad in [
+                // u64::MAX and u64::MAX - 510: valid u64, overflows `checked_next_multiple_of(512)`
+                [0x80, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+                [0x80, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe, 0x01],
+                // Negative base-256 (`field[0] != 0x80`)
+                [0xff; 12],
+                [0x81, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                // >64-bit positive base-256
+                [0x80, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 0],
+            ] {
+                let mut raw = vec![0u8; 1536];
+                raw[..4].copy_from_slice(b"bad\0");
+                raw[124..136].copy_from_slice(&bad);
+                raw[156] = typeflag;
+                raw[257..263].copy_from_slice(b"ustar\0");
+                raw[263..265].copy_from_slice(b"00");
+                super::update_checksum(raw[..512].as_mut().try_into().unwrap());
+                let err = super::retar(raw.as_slice(), &mut Vec::new(), None).unwrap_err();
+                assert_eq!(err.kind(), std::io::ErrorKind::InvalidData, "{typeflag:?} {bad:?}: {err}");
+                let mut r = raw.as_slice();
+                assert!(super::read_entry(&mut r).is_err(), "read_entry {typeflag:?} {bad:?}");
+            }
+        }
+
+        // Overflowing size supplied via a PAX `size` record (`u64::MAX`) is also rejected.
+        let pax_overflow = super::pax_record("size", &u64::MAX.to_string());
+        let mut px_h = super::plain_header(b'x', "PaxHeader/overflow", pax_overflow.len() as u64, 0o644);
+        super::update_checksum(&mut px_h);
+        let mut f_h = super::plain_header(b'0', "overflow.bin", 0, 0o644);
+        super::update_checksum(&mut f_h);
+        let mut stream = Vec::new();
+        super::write_small(&mut stream, &px_h, &pax_overflow).unwrap();
+        stream.extend_from_slice(&f_h);
+        stream.extend_from_slice(&[0u8; 1024]);
+        assert_eq!(super::retar(stream.as_slice(), &mut Vec::new(), None).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        let mut sr = stream.as_slice();
+        assert!(super::read_entry(&mut sr).is_err());
+    }
+
+    // End-to-end check that `retar` rewriting a PAX-headed `manifest.json` for a
+    // digest-pinned reference (`repo@sha256:…`) loads cleanly into `kiri_image::Store`
+    // via `kiri_image::archive::load` without forging `RepoDigests` (#377, #506, #872).
+    #[cfg(not(windows))]
+    #[test]
+    fn retar_digest_pinned_pax_manifest_loads_into_store() {
+        use serde_json::json;
+        use sha2::Digest as _;
+        let dir = std::env::temp_dir().join(format!("kiri-import-pax-load-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = kiri_image::Store::open(&dir).unwrap();
+
+        let mut lb = tar::Builder::new(Vec::new());
+        let mut lh = tar::Header::new_ustar();
+        lh.set_size(3);
+        lh.set_mode(0o644);
+        lh.set_cksum();
+        lb.append_data(&mut lh, "hello.txt", &b"hi\n"[..]).unwrap();
+        let layer_bytes = lb.into_inner().unwrap();
+        let layer_hex: String = sha2::Sha256::digest(&layer_bytes).iter().map(|b| format!("{b:02x}")).collect();
+        let layer_digest = format!("sha256:{layer_hex}");
+        let config_bytes = serde_json::to_vec(&json!({
+            "architecture": "arm64",
+            "os": "linux",
+            "config": {"Cmd": ["sh"]},
+            "rootfs": {"type": "layers", "diff_ids": [layer_digest]},
+        }))
+        .unwrap();
+
+        // Pad `manifest.json` to 995 bytes so adding `RepoTags` crosses the 3->4 digit PAX size boundary.
+        let base_manifest = br#"[{"Config":"cfg.json","RepoTags":null,"Layers":["layer.tar"]"#;
+        let mut manifest_bytes = base_manifest.to_vec();
+        manifest_bytes.extend(std::iter::repeat_n(b' ', 995 - base_manifest.len() - 2));
+        manifest_bytes.extend_from_slice(b"}]");
+        assert_eq!(manifest_bytes.len(), 995);
+
+        let mut src_tar = tar::Builder::new(Vec::new());
+        src_tar
+            .append_pax_extensions([
+                ("path", &b"manifest.json"[..]),
+                ("size", manifest_bytes.len().to_string().as_bytes()),
+            ])
+            .unwrap();
+        let mut mh = tar::Header::new_ustar();
+        mh.set_size(manifest_bytes.len() as u64);
+        mh.set_mode(0o644);
+        mh.set_cksum();
+        src_tar.append_data(&mut mh, "manifest.json", manifest_bytes.as_slice()).unwrap();
+        for (name, bytes) in [("cfg.json", config_bytes.as_slice()), ("layer.tar", layer_bytes.as_slice())] {
+            let mut h = tar::Header::new_ustar();
+            h.set_size(bytes.len() as u64);
+            h.set_mode(0o644);
+            h.set_cksum();
+            src_tar.append_data(&mut h, name, bytes).unwrap();
+        }
+        let raw_save = src_tar.into_inner().unwrap();
+
+        let pinned = format!("mirror.gcr.io/library/alpine@sha256:{}", "e".repeat(64));
+        let mut retarred = Vec::new();
+        super::retar(raw_save.as_slice(), &mut retarred, Some(&pinned)).unwrap();
+
+        let loaded = kiri_image::archive::load(&store, retarred.as_slice()).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].name, pinned);
+        assert_eq!(loaded[0].repo_digest(), None, "loaded archive must not forge RepoDigests");
+        assert_eq!(store.find(&pinned).unwrap().unwrap().name, pinned);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
 }

@@ -244,9 +244,104 @@ fn settings_path() -> Option<std::path::PathBuf> {
     super::state_dir().ok().map(|d| d.join("domains.json"))
 }
 
-fn saved_port(kind: Kind) -> Option<u16> {
-    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(settings_path()?).ok()?).ok()?;
+/// Settings file path for offline `kiri domains set` and `kiri domains reset`
+/// when the daemon is not running (#744). On Linux as root, `kiri.service`
+/// sets `HOME=/var/lib/kiri-daemon` while interactive root shells have
+/// `HOME=/root`; use `/var/lib/kiri-daemon` when present and no custom `HOME`
+/// or `KIRI_SOCKET` overrides it.
+fn offline_settings_path() -> io::Result<std::path::PathBuf> {
+    // SAFETY: `geteuid` has no preconditions.
+    #[cfg(target_os = "linux")]
+    if unsafe { libc::geteuid() } == 0
+        && std::env::var_os("KIRI_SOCKET").is_none()
+        && std::env::var_os("HOME").is_none_or(|h| h == "/root")
+        && std::path::Path::new("/var/lib/kiri-daemon").is_dir()
+    {
+        return Ok(std::path::PathBuf::from("/var/lib/kiri-daemon").join(crate::flavor::STATE.get()).join("domains.json"));
+    }
+    Ok(super::state_dir()?.join("domains.json"))
+}
+
+fn saved_port_at(path: &std::path::Path, kind: Kind) -> Option<u16> {
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
     v[kind.key()].as_u64().and_then(|p| u16::try_from(p).ok()).filter(|&p| p != 0)
+}
+
+fn saved_port(kind: Kind) -> Option<u16> {
+    saved_port_at(&settings_path()?, kind)
+}
+
+fn offline_report_at(path: &std::path::Path, env: impl Fn(Kind) -> Option<u16>) -> serde_json::Value {
+    let mut v = serde_json::json!({});
+    for kind in [Kind::Http, Kind::Https] {
+        let env_p = env(kind);
+        let port = env_p.or_else(|| saved_port_at(path, kind)).unwrap_or(kind.default());
+        v[kind.key()] = serde_json::json!({
+            "port": port,
+            "default": kind.default(),
+            "running": false,
+            "serving": false,
+            "env": env_p.map(|_| kind.var()),
+        });
+    }
+    v
+}
+
+fn set_ports_offline_at(
+    path: &std::path::Path,
+    http: Option<u16>,
+    https: Option<u16>,
+    env: impl Fn(Kind) -> Option<u16>,
+) -> Result<serde_json::Value, String> {
+    let cur_http = env(Kind::Http).or_else(|| saved_port_at(path, Kind::Http)).unwrap_or(Kind::Http.default());
+    let cur_https = env(Kind::Https).or_else(|| saved_port_at(path, Kind::Https)).unwrap_or(Kind::Https.default());
+    let http = http.unwrap_or(cur_http);
+    let https = https.unwrap_or(cur_https);
+    if http == 0 || https == 0 {
+        return Err("ports must be 1 to 65535".into());
+    }
+    if http == https {
+        return Err("HTTP and HTTPS need different ports".into());
+    }
+    for (kind, want) in [(Kind::Http, http), (Kind::Https, https)] {
+        if let Some(p) = env(kind)
+            && p != want
+        {
+            return Err(format!("{} sets this port to {p}; remove it to choose the port here", kind.var()));
+        }
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::json!({"http": http, "https": https}).to_string())
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .map_err(|e| e.to_string())?;
+    Ok(offline_report_at(path, env))
+}
+
+fn reset_offline_at(
+    path: &std::path::Path,
+    env: impl Fn(Kind) -> Option<u16>,
+) -> Result<serde_json::Value, String> {
+    if let Err(e) = std::fs::remove_file(path)
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        return Err(e.to_string());
+    }
+    Ok(offline_report_at(path, env))
+}
+
+/// Updates saved router ports on disk when the daemon is not running (#744).
+pub fn set_ports_offline(http: Option<u16>, https: Option<u16>) -> Result<serde_json::Value, String> {
+    let path = offline_settings_path().map_err(|e| e.to_string())?;
+    set_ports_offline_at(&path, http, https, |k| env_port(k.var()))
+}
+
+/// Resets saved router ports on disk when the daemon is not running (#744).
+pub fn reset_offline() -> Result<serde_json::Value, String> {
+    let path = offline_settings_path().map_err(|e| e.to_string())?;
+    reset_offline_at(&path, |k| env_port(k.var()))
 }
 
 /// Whether this engine has router ports of its own: Kiri Dev starts its
@@ -418,10 +513,15 @@ fn route(client: &mut impl ReadWrite, engine: &Engine, scheme: &str) -> io::Resu
         }
     };
     let text = String::from_utf8_lossy(&head[..end]);
-    let host = text
+    let mut hosts = text
         .lines()
-        .find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("host")).map(|(_, v)| v.trim().to_owned()))
-        .unwrap_or_default();
+        .skip(1)
+        .filter_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("host")).map(|(_, v)| v.trim().to_owned()));
+    let host = hosts.next().unwrap_or_default();
+    if hosts.next().is_some() {
+        respond(client, 400, "Bad Request", "")?;
+        return Ok(None);
+    }
     let Some(target) = engine.route(&host) else {
         // The running containers are listed only for this machine's own
         // names. A page reached through DNS rebinding asks with its own
@@ -628,21 +728,42 @@ fn respond(client: &mut impl Write, status: u16, reason: &str, body: &str) -> io
     )
 }
 
+/// Parses a request `Host` header (`[::1]:80`, `127.0.0.1:80`,
+/// `web.kiri.local:8080`, `web.kiri.local.`), rejecting malformed or zero
+/// ports, non-IPv6 bracketed hosts, and multiple trailing dots.
+pub(super) fn parse_host_name(host: &str) -> Option<String> {
+    let host = host.trim();
+    if host.is_empty() {
+        return None;
+    }
+    let valid_port = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|n| n != 0);
+    if let Some(v6) = host.strip_prefix('[') {
+        let addr = match v6.split_once(']') {
+            Some((addr, "")) => addr,
+            Some((addr, rest)) if rest.strip_prefix(':').is_some_and(valid_port) => addr,
+            _ => return None,
+        };
+        addr.parse::<std::net::Ipv6Addr>().ok()?;
+        return Some(addr.to_ascii_lowercase());
+    }
+    let name = match host.rsplit_once(':') {
+        Some((name, port)) if !name.contains(':') && valid_port(port) => name,
+        Some(_) => return None,
+        None => host,
+    };
+    let name = name.strip_suffix('.').unwrap_or(name);
+    if name.is_empty() || name.ends_with('.') {
+        return None;
+    }
+    Some(name.to_ascii_lowercase())
+}
+
 /// Whether a request's Host is a name for this machine itself: `localhost`,
 /// anything under `.localhost` (which always resolves to loopback), a
 /// `.kiri.local` name, or a loopback address. Another site's domain is not,
 /// even when its DNS answers with 127.0.0.1.
 fn local_host(host: &str) -> bool {
-    let host = host.trim();
-    // Without the port: `[::1]:80`, `127.0.0.1:80`, `web.kiri.localhost:8080`.
-    let name = match host.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or(""),
-        None => match host.rsplit_once(':') {
-            Some((name, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => name,
-            _ => host,
-        },
-    };
-    let name = name.trim_end_matches('.').to_ascii_lowercase();
+    let Some(name) = parse_host_name(host) else { return false };
     name == "localhost" || name.ends_with(".localhost") || name.ends_with(".kiri.local") || name.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
@@ -674,10 +795,33 @@ mod tests {
     /// machine's own names only: a rebinding page's Host is its own domain.
     #[test]
     fn only_this_machines_names_get_the_container_list() {
-        for local in ["localhost", "localhost:80", "nope.kiri.localhost", "NOPE.Kiri.Localhost:8080", "web.shop.kiri.local", "api.kiri.local:18780", "127.0.0.1", "127.0.0.1:80", "[::1]", "[::1]:443", "anything.localhost."] {
+        for local in ["localhost", "localhost:80", "localhost:65535", "nope.kiri.localhost", "NOPE.Kiri.Localhost:8080", "web.shop.kiri.local", "api.kiri.local:18780", "127.0.0.1", "127.0.0.1:80", "[::1]", "[::1]:1", "[::1]:443", "[::1]:65535", "anything.localhost."] {
             assert!(super::local_host(local), "{local}");
         }
-        for foreign in ["", "rebind.example.com", "rebind.example.com:80", "kiri.localhost.example.com", "localhost.example.com", "192.168.1.10", "10.0.0.1:80", "[2001:db8::1]:80", "notlocalhost", "kiri.local.evil.io"] {
+        for foreign in [
+            "",
+            "rebind.example.com",
+            "rebind.example.com:80",
+            "kiri.localhost.example.com",
+            "localhost.example.com",
+            "192.168.1.10",
+            "10.0.0.1:80",
+            "[2001:db8::1]:80",
+            "notlocalhost",
+            "kiri.local.evil.io",
+            "[::1]rebind.example.com",
+            "[::1]:notaport",
+            "[::1",
+            "[::1]:0",
+            "[::1]:65536",
+            "[::1]:+80",
+            "[::1]:",
+            "localhost:0",
+            "localhost:65536",
+            "localhost:+80",
+            "localhost:",
+            "localhost:abc",
+        ] {
             assert!(!super::local_host(foreign), "{foreign}");
         }
     }
@@ -713,5 +857,48 @@ mod tests {
         assert_eq!(choose(&[], None), 80);
         // Listening elsewhere only: keep the first candidate.
         assert_eq!(choose(&[3000], Some(&[9229])), 3000);
+    }
+
+    #[test]
+    fn parse_host_name_trims_trailing_dot_and_rejects_bad_ports() {
+        assert_eq!(super::parse_host_name("web.kiri.local."), Some("web.kiri.local".into()));
+        assert_eq!(super::parse_host_name("WEB.KIRI.LOCAL:8080"), Some("web.kiri.local".into()));
+        assert_eq!(super::parse_host_name("[::1]:8080"), Some("::1".into()));
+        for bad in ["", "web.kiri.local:0", "web.kiri.local:65536", "web.kiri.local:abc", "web.kiri.local:", "web.kiri.local:+80", "a:b:80", "[web.kiri.local]:80", "[localhost]", "web.kiri.local.."] {
+            assert_eq!(super::parse_host_name(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn offline_set_and_reset_update_saved_ports_and_validate() {
+        let dir = std::env::temp_dir().join(format!("kiri-domains-offline-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("domains.json");
+        let no_env = |_: Kind| None;
+
+        let r1 = super::set_ports_offline_at(&path, Some(8080), None, no_env).unwrap();
+        assert_eq!(r1["http"]["port"], 8080);
+        assert_eq!(r1["https"]["port"], 443);
+        assert_eq!(r1["http"]["running"], false);
+
+        let r2 = super::set_ports_offline_at(&path, None, Some(8443), no_env).unwrap();
+        assert_eq!(r2["http"]["port"], 8080);
+        assert_eq!(r2["https"]["port"], 8443);
+
+        assert_eq!(
+            super::set_ports_offline_at(&path, Some(8443), None, no_env).unwrap_err(),
+            "HTTP and HTTPS need different ports"
+        );
+        assert!(
+            super::set_ports_offline_at(&path, Some(9000), None, |k| (k == Kind::Http).then_some(18080))
+                .unwrap_err()
+                .contains("KIRI_HTTP_PORT sets this port to 18080")
+        );
+
+        let reset = super::reset_offline_at(&path, no_env).unwrap();
+        assert!(!path.exists());
+        assert_eq!(reset["http"]["port"], 80);
+        assert_eq!(reset["https"]["port"], 443);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

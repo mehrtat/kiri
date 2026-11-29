@@ -21,6 +21,8 @@ pkg=target/deb/kiri_${version}_${arch}
 rm -rf "$pkg"
 install -d "$pkg/DEBIAN" "$pkg/usr/bin" "$pkg/usr/lib/kiri" "$pkg/usr/lib/systemd/system" "$pkg/usr/share/applications"
 install -m 755 target/release/kiri target/release/kiri-init "$pkg/usr/bin/"
+ln -sf kiri "$pkg/usr/bin/kiri-forge"
+ln -sf kiri-forge "$pkg/usr/bin/kfg"
 install -m 755 target/window/release/kiri "$pkg/usr/lib/kiri/kiri-window"
 sed 's|^ExecStart=/usr/local/bin/kiri daemon|ExecStart=/usr/bin/kiri daemon|' contrib/linux/kiri.service >"$pkg/usr/lib/systemd/system/kiri.service"
 install -m 644 contrib/linux/kiri.desktop "$pkg/usr/share/applications/kiri.desktop"
@@ -41,7 +43,7 @@ Section: admin
 Priority: optional
 Installed-Size: $size
 Depends: libc6, libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0, docker.io | docker-ce-cli
-Recommends: docker-buildx | docker-buildx-plugin, docker-compose-v2 | docker-compose-plugin
+Recommends: docker-buildx | docker-buildx-plugin, docker-compose-v2 | docker-compose-plugin, apparmor
 Description: Run, build and share containers
  Kiri is a small container engine with its own window. Plain docker
  commands work against it through the "kiri" docker context, and the

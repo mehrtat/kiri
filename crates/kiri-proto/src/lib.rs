@@ -57,11 +57,164 @@ pub const INPUT_WINDOW: usize = 4 << 20;
 /// has neither field, so decode rejects it as truncated. 11 added
 /// `SetEgressRoutes`, another no-reply message (sent on every VM boot): an
 /// older agent's "unexpected" error would be taken as the reply to the next
-/// request.
-pub const PROTOCOL: u16 = 11;
+/// request. 12 added the build step's run flag (`run_flags::STEP`), copy ops
+/// 8 to 12 (`STEP_LAYER` to `LAYER_XATTRS`) and the step mount words
+/// (`layers=`, `lower`, `mkdir=`, `seed=`, `secret=`, `ssh=`, `within=`): an
+/// older agent would take a `layers=` line for a plain bind of the path it
+/// names and mount that path of its own root into the step. 13 added
+/// `run_flags::HOLD_EXEC` and `StartExec`. 14 removed `media_type` from
+/// `LayerBegin` (both host and guest sniff format from the blob's first bytes)
+/// and added verified `diff_id` to `LayerStatus` and `LayerStored` so the host
+/// verifies unpacked guest layers.
+pub const PROTOCOL: u16 = 14;
 
 /// Most names a `DnsRename` may carry: a name, its aliases and a hostname.
 pub const MAX_DNS_NAMES: usize = 256;
+
+/// The host's check of the agent's `Hello`: the same version or nothing.
+/// Every older version misreads something a newer host sends (see
+/// [`PROTOCOL`]), and a newer agent's host would misread its replies, so
+/// the connection ends here with a message rather than running containers
+/// on a misunderstanding.
+pub fn check_protocol(agent: u16) -> Result<(), ProtocolMismatch> {
+    if agent == PROTOCOL { Ok(()) } else { Err(ProtocolMismatch { agent }) }
+}
+
+/// An agent of another protocol version (see [`check_protocol`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProtocolMismatch {
+    pub agent: u16,
+}
+
+impl core::fmt::Display for ProtocolMismatch {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "the VM agent speaks protocol {}, this Kiri speaks {PROTOCOL}: quit Kiri and open it again", self.agent)
+    }
+}
+
+/// How a layer blob is packed, decided strictly from its own magic bytes and
+/// never from a manifest's declared media type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LayerFormat {
+    Gzip,
+    Zstd,
+    Tar,
+}
+
+impl LayerFormat {
+    /// Sniffs the format from `head` (the blob's first 4 bytes, or fewer if shorter).
+    pub fn sniff(head: &[u8]) -> LayerFormat {
+        match head {
+            [0x1f, 0x8b, ..] => LayerFormat::Gzip,
+            // Standard zstd data frame or skippable frame (`0x184D2A50..=0x184D2A5F`).
+            [0x28, 0xb5, 0x2f, 0xfd, ..] | [0x50..=0x5f, 0x2a, 0x4d, 0x18, ..] => LayerFormat::Zstd,
+            _ => LayerFormat::Tar,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            LayerFormat::Gzip => "gzip",
+            LayerFormat::Zstd => "zstd",
+            LayerFormat::Tar => "tar",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<LayerFormat> {
+        [LayerFormat::Gzip, LayerFormat::Zstd, LayerFormat::Tar].into_iter().find(|f| f.name() == name)
+    }
+}
+
+/// Maximum unpacked size of any single layer (64 GiB).
+pub const LAYER_UNPACK_MAX: u64 = 64 << 30;
+
+/// Maximum total unpacked size across all layers of an image (64 GiB).
+pub const MAX_IMAGE_UNPACK_BYTES: u64 = 64 << 30;
+
+/// Maximum bytes a layer of `format` may unpack to given `compressed` bytes read so far:
+/// - `Gzip`: `2048 * read` clamped to `[1 GiB, 64 GiB]`
+/// - `Zstd`: `32768 * read` clamped to `[1 GiB, 64 GiB]`
+/// - `Tar`: `read` (capped at `64 GiB`)
+pub const fn layer_unpack_cap(format: LayerFormat, compressed: u64) -> u64 {
+    match format {
+        LayerFormat::Gzip => {
+            let scaled = compressed.saturating_mul(2048);
+            if scaled < (1 << 30) {
+                1 << 30
+            } else if scaled > LAYER_UNPACK_MAX {
+                LAYER_UNPACK_MAX
+            } else {
+                scaled
+            }
+        }
+        LayerFormat::Zstd => {
+            let scaled = compressed.saturating_mul(32768);
+            if scaled < (1 << 30) {
+                1 << 30
+            } else if scaled > LAYER_UNPACK_MAX {
+                LAYER_UNPACK_MAX
+            } else {
+                scaled
+            }
+        }
+        LayerFormat::Tar => {
+            if compressed > LAYER_UNPACK_MAX {
+                LAYER_UNPACK_MAX
+            } else {
+                compressed
+            }
+        }
+    }
+}
+
+/// Tracks compressed bytes read vs decompressed tar bytes produced against [`layer_unpack_cap`].
+#[derive(Debug)]
+pub struct UnpackMeter {
+    read: core::cell::Cell<u64>,
+    out: core::cell::Cell<u64>,
+    over: core::cell::Cell<bool>,
+    cap: Cap,
+}
+
+#[derive(Debug)]
+enum Cap {
+    Format(LayerFormat),
+    Other(fn(u64) -> u64),
+}
+
+impl UnpackMeter {
+    pub fn new(format: LayerFormat) -> UnpackMeter {
+        UnpackMeter { read: 0.into(), out: 0.into(), over: false.into(), cap: Cap::Format(format) }
+    }
+
+    pub fn with_cap(cap: fn(u64) -> u64) -> UnpackMeter {
+        UnpackMeter { read: 0.into(), out: 0.into(), over: false.into(), cap: Cap::Other(cap) }
+    }
+
+    pub fn packed(&self, n: usize) {
+        self.read.set(self.read.get().saturating_add(n as u64));
+    }
+
+    #[must_use]
+    pub fn unpacked(&self, n: usize) -> bool {
+        self.out.set(self.out.get().saturating_add(n as u64));
+        if self.out.get() > self.cap() {
+            self.over.set(true);
+        }
+        !self.over.get()
+    }
+
+    pub fn over_cap(&self) -> bool {
+        self.over.get()
+    }
+
+    pub fn cap(&self) -> u64 {
+        match self.cap {
+            Cap::Format(f) => layer_unpack_cap(f, self.read.get()),
+            Cap::Other(cap) => cap(self.read.get()),
+        }
+    }
+}
 
 // `Run` is the one big message and is built and read once per container.
 #[allow(clippy::large_enum_variant)]
@@ -82,11 +235,13 @@ pub enum Msg<'a> {
     Stats(Stats),
     /// Host → guest: is this layer already unpacked? Answered by `LayerStatus`.
     LayerQuery(&'a str),
-    LayerStatus(bool),
+    /// Guest → host: whether the layer is unpacked whole and the `diff_id`
+    /// recorded in its `.done` marker (empty if missing or legacy).
+    LayerStatus { present: bool, diff_id: &'a str },
     /// Host → guest: the next `size` raw bytes on the stream are this layer's
     /// blob. Answered by `LayerStored` or `Error`.
     LayerBegin(LayerBegin<'a>),
-    LayerStored(LayerStored),
+    LayerStored(LayerStored<'a>),
     /// Host → guest: start a container. Answered by `Started` (or `Error`),
     /// then any number of `Output`, then `Exited`.
     Run(RunSpec<'a>),
@@ -249,6 +404,21 @@ pub enum Msg<'a> {
     /// security network extensions, or `0.0.0.0/0` under host egress). Empty
     /// clears the redirect rules. No reply.
     SetEgressRoutes(StrList<'a>),
+    /// Host → guest: query the guest data disk's (`DATA`) filesystem usage via
+    /// `statvfs`. Answered by `DiskUsage` or `Error`; an older agent answers `Error`.
+    DiskUsageQuery,
+    /// Guest → host: data disk bytes currently in use (`(blocks - bavail) * frsize`)
+    /// and total capacity (`blocks * frsize`).
+    DiskUsage { in_use: u64, capacity: u64 },
+    /// Host → guest: run `FITRIM` immediately on the guest data disk (`DATA`).
+    /// Answered by `DiskTrimmed` or `Error`; an older agent answers `Error`.
+    TrimDisk,
+    /// Guest → host: bytes discarded by `FITRIM`, plus updated `statvfs` usage.
+    DiskTrimmed { trimmed: u64, in_use: u64, capacity: u64 },
+    /// Host → guest: release a container started with [`run_flags::HOLD_EXEC`]
+    /// to exec its program once secondary networks are attached. Answered by
+    /// `Ack` or `Error`.
+    StartExec { id: &'a str },
     /// Success, for requests with nothing else to say.
     Ack,
 }
@@ -270,6 +440,13 @@ pub const EGRESS_TCP_PORT: u32 = 1038;
 /// `speed u32 | devid u32` then USB/IP (crates/kiri-init/src/linux/usb.rs).
 pub const USB_PORT: u32 = 1040;
 
+/// vsock port of the host's relay for a build step's ssh agent socket
+/// (`RUN --mount=type=ssh`): one connection per connection the step makes,
+/// `<step token, 32 hex digits>\n`, then the agent protocol both ways.
+pub const BUILD_SSH_PORT: u32 = 1041;
+
+pub mod layertar;
+
 pub mod copy_op {
     pub const IN: u8 = 1;
     pub const OUT: u8 = 2;
@@ -283,6 +460,61 @@ pub mod copy_op {
     /// `docker commit`: the writable layer as an OCI layer tar (whiteouts as
     /// `.wh.` files).
     pub const COMMIT: u8 = 6;
+    /// `kiri import`: a writable layer brought from another engine, as an
+    /// OCI layer tar (whiteouts as `.wh.` files) sent like `IN`'s archive,
+    /// becomes the writable layer of a container that is not running and
+    /// has none yet. Answers `CopyDone` (or `Error`) once it is in place.
+    pub const UPPER: u8 = 7;
+    /// A build step's layer: the stopped step container's writable layer
+    /// on `layers` (top first), as the tar BuildKit writes for the same
+    /// change; `path` lists the step's mount targets, one per line, whose
+    /// empty stubs stay out of the layer. Answers `CopyDone` (or `Error`), then the tar as chunks of
+    /// `len: u32 LE | bytes`, the empty chunk, then in chunks the same way
+    /// the folders the tar leaves out whose mtime the step changed (records
+    /// of `len: u32 LE | path | sec: i64 LE | nsec: u32 LE`), the empty
+    /// chunk, and `CopyDone` once the whole layer was written or `Error` if
+    /// it could not be: a tar cut short is never taken for a layer. An
+    /// `Error` text that starts `refused: ` is content the step must not
+    /// put in a layer.
+    pub const STEP_LAYER: u8 = 8;
+    /// A build step's writable folder, its layer sent already with
+    /// `STEP_LAYER`, kept as the unpacked layer whose digest is `path`: the
+    /// next step on it needs no copy of it from the host. Answers
+    /// `CopyDone` or `Error`.
+    pub const STEP_ADOPT: u8 = 9;
+    /// A layer made in the guest from one it has: `path` is
+    /// `<base digest>\n<new digest>`, `layers` the paths of `base` that
+    /// `new` does not have, and the delta tar (every folder entry, every new
+    /// or changed entry, in tar order) follows as `copy_flags::CHUNKED`
+    /// chunks. The guest hard-links every other file of `base` and unpacks
+    /// the delta over it, then answers `CopyDone` or `Error`.
+    pub const LAYER_DELTA: u8 = 10;
+    /// A layer unpacked while it is pulled: `path` is `<blob digest>\n<media
+    /// type>`, the blob follows as `copy_flags::CHUNKED` chunks. The guest
+    /// checks the blob's digest and unpacks it in the same pass, then
+    /// answers `CopyDone` and one line: the tar's digest (diff_id), or
+    /// `present` when it had the layer already. The host then sends one
+    /// byte, `y` to keep the layer (its diff_id is the config's) or `n` to
+    /// drop it, and the guest answers `CopyDone` or `Error`. A layer is
+    /// never there unless both digests were right.
+    pub const LAYER_UNPACK: u8 = 11;
+    /// Extended attributes the layer tar does not carry (BuildKit's keeps
+    /// only `security.capability`), set on the guest's unpacked copy of
+    /// the layer `path`, as BuildKit's snapshot keeps them: `layers` holds
+    /// `<path in the layer>\t<name>\t<value, hex>` lines. Answers
+    /// `CopyDone` or `Error`.
+    pub const LAYER_XATTRS: u8 = 12;
+    /// Commits staged build layers (`+digest`) with a single `syncfs` barrier
+    /// and deletes ephemeral builder layers (`-digest`) when a build finishes.
+    /// Answers `CopyDone` or `Error`.
+    pub const SYNC_LAYERS: u8 = 13;
+    /// Adopts an unexported `--no-cache` builder step's `upper` folder directly
+    /// into `layers/<digest>` (`id` = step container id, `path` = `<digest>\n<mount_targets>`,
+    /// `layers` = lower layers top-first): validates `.wh.` / overlay xattrs,
+    /// cleans mount stubs, records `folder_times`, and renames `upper` in place
+    /// without reading file bodies or generating a tar stream.
+    /// Answers `CopyDone`, `folder_times` chunks, empty chunk, `CopyDone`.
+    pub const STEP_ADOPT_EPHEMERAL: u8 = 14;
 }
 
 pub mod copy_flags {
@@ -303,6 +535,17 @@ pub mod copy_flags {
     /// `IN`: the container has `--read-only` (`HostConfig.ReadonlyRootfs`), so
     /// writes outside writable mounts are refused.
     pub const READONLY_ROOTFS: u32 = 8;
+    /// `OUT` / `EXPORT`: the guest sends the archive in `<= 64 KiB` chunks
+    /// (`len: u32 LE | bytes`, ending with an empty chunk), waiting for a
+    /// 1-byte credit ack from the host before sending each chunk, so
+    /// `COPY_PORT` is never left unread while the host writes to
+    /// `ENGINE_API_PORT` (#874).
+    pub const PACED: u32 = 16;
+    /// Defer `syncfs` / `fsync` on intermediate build layer installs (`STEP_ADOPT`,
+    /// `LAYER_DELTA`, `LAYER_UNPACK`), writing `<hex>.staging` until `SYNC_LAYERS`
+    /// flushes the filesystem once and promotes markers to `<hex>.done` before
+    /// `images.json` is updated.
+    pub const NO_SYNC: u32 = 32;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -314,7 +557,7 @@ pub struct CopySpec<'a> {
     pub layers: StrList<'a>,
     /// The container's mounts (`source\ttarget\tflags[\t…]`, as in
     /// [`RunSpec::mounts`]). Empty from an older daemon, and empty for
-    /// `EXPORT`, `DIFF` and `COMMIT`.
+    /// `EXPORT`, `DIFF`, `COMMIT` and `UPPER`.
     pub mounts: StrList<'a>,
 }
 
@@ -424,6 +667,10 @@ pub struct Stats {
     /// Pages held by the memory balloon, in KiB. None from an agent or
     /// kernel that does not report it.
     pub mem_balloon_kib: Option<u64>,
+    /// Committed address space (`Committed_AS` from `/proc/meminfo`: writable
+    /// `VM_ACCOUNT` mappings, excluding `MAP_NORESERVE` virtual arenas), in
+    /// KiB. None from an older agent or kernel that does not report it.
+    pub mem_committed_kib: Option<u64>,
 }
 
 /// What the guest knows about its own boot, in nanoseconds of CLOCK_BOOTTIME.
@@ -442,14 +689,14 @@ pub struct Hello {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LayerBegin<'a> {
     pub digest: &'a str,
-    pub media_type: &'a str,
     pub size: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LayerStored {
+pub struct LayerStored<'a> {
     pub unpacked_bytes: u64,
     pub elapsed_ns: u64,
+    pub diff_id: &'a str,
 }
 
 pub mod run_flags {
@@ -483,6 +730,17 @@ pub mod run_flags {
     /// `--pid host`: no PID namespace of its own; the container sees the
     /// VM's processes (on a Linux host, the host's).
     pub const PID_HOST: u32 = 1 << 17;
+    /// A build step, run as BuildKit runs a RUN rather than as `docker run`:
+    /// no `HOSTNAME` variable, /etc/hosts and /etc/resolv.conf read-only,
+    /// /etc/hosts as BuildKit writes it (`localhost <hostname>`, the
+    /// IPv6 line, no address of its own), and a program that cannot start
+    /// ends with exit code 1 (golden run vectors). A step that cannot be
+    /// started at all (an unknown USER) says why on a stderr line starting
+    /// `kiri: cannot start step: ` and ends with 127.
+    pub const STEP: u32 = 1 << 18;
+    /// Hold the container's process right before exec until [`super::Msg::StartExec`]
+    /// releases it, so `spec.extra_networks` are attached before PID 1 runs.
+    pub const HOLD_EXEC: u32 = 1 << 19;
 }
 
 /// A container's network, as `Run` carries it.
@@ -535,6 +793,15 @@ pub mod net_opts {
     /// only the name the guest keeps it by: neither it nor the bridge gets
     /// one, and DNS has no A record for it.
     pub const NO_IPV4: &str = "noipv4";
+    /// `nogw4=1`: the bridge has no IPv4 address (`gateway_mode_ipv4=isolated`
+    /// on an internal network), so the host isn't on the network. The
+    /// container keeps its own address; it has no default route anyway, and
+    /// asks Kiri's resolver at 127.0.0.11, as nothing listens on the gateway.
+    pub const NO_GATEWAY4: &str = "nogw4";
+    /// `noicc=1`: the network has `com.docker.network.bridge.enable_icc=false`:
+    /// the container's bridge port is isolated, so it reaches no other
+    /// container on that network (#213).
+    pub const NO_ICC: &str = "noicc";
     /// `dnsbridge=kiri3`, one per network: a user network the container
     /// joins once it runs (`NetAttach`). Its embedded DNS answers that
     /// network's names from the start, as Docker's does with every network
@@ -574,7 +841,7 @@ pub struct RunSpec<'a> {
     /// HostConfig settings applied at start, one per line, tab-separated:
     /// `rlimit res soft hard`, `sysctl ns path value`, `device host
     /// container perms`, `devrule type major minor perms`, `group name`,
-    /// `masked path…`, `readonly path…`.
+    /// `masked path…`, `readonly path…`, `cgroupns host`.
     /// Empty from an older daemon.
     pub opts: StrList<'a>,
     /// The container's own seccomp profile, compiled by the daemon to a
@@ -871,6 +1138,11 @@ mod kind {
     pub const FS_READ_LINK: u16 = 82;
     pub const SET_UPLINK: u16 = 83;
     pub const SET_EGRESS_ROUTES: u16 = 84;
+    pub const DISK_USAGE_QUERY: u16 = 85;
+    pub const DISK_USAGE: u16 = 86;
+    pub const TRIM_DISK: u16 = 87;
+    pub const DISK_TRIMMED: u16 = 88;
+    pub const START_EXEC: u16 = 89;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1090,20 +1362,24 @@ impl Msg<'_> {
                 for v in [st.uptime_ns, st.mem_total_kib, st.mem_available_kib, st.agent_rss_kib, st.mem_used_kib, st.mem_stall, st.oom_kills] {
                     put_u64(o, v);
                 }
-                // Always emit the 8th word (u64::MAX for None) so any future
-                // trailing fields stay at fixed offsets.
+                // Always emit the 8th and 9th words (u64::MAX for None) so any
+                // future trailing fields stay at fixed offsets.
                 put_u64(o, st.mem_balloon_kib.unwrap_or(u64::MAX));
+                put_u64(o, st.mem_committed_kib.unwrap_or(u64::MAX));
             }),
             Msg::LayerQuery(d) => frame(out, kind::LAYER_QUERY, |o| put_str(o, d)),
-            Msg::LayerStatus(have) => frame(out, kind::LAYER_STATUS, |o| o.push(have as u8)),
+            Msg::LayerStatus { present, diff_id } => frame(out, kind::LAYER_STATUS, |o| {
+                o.push(u8::from(present));
+                put_str(o, diff_id);
+            }),
             Msg::LayerBegin(l) => frame(out, kind::LAYER_BEGIN, |o| {
                 put_str(o, l.digest);
-                put_str(o, l.media_type);
                 put_u64(o, l.size);
             }),
             Msg::LayerStored(l) => frame(out, kind::LAYER_STORED, |o| {
                 put_u64(o, l.unpacked_bytes);
                 put_u64(o, l.elapsed_ns);
+                put_str(o, l.diff_id);
             }),
             Msg::Run(r) => frame(out, kind::RUN, |o| {
                 put_str(o, r.id);
@@ -1270,6 +1546,18 @@ impl Msg<'_> {
                 put_u32(o, routes.count);
                 o.extend_from_slice(routes.raw);
             }),
+            Msg::DiskUsageQuery => frame(out, kind::DISK_USAGE_QUERY, |_| {}),
+            Msg::DiskUsage { in_use, capacity } => frame(out, kind::DISK_USAGE, |o| {
+                put_u64(o, in_use);
+                put_u64(o, capacity);
+            }),
+            Msg::TrimDisk => frame(out, kind::TRIM_DISK, |_| {}),
+            Msg::DiskTrimmed { trimmed, in_use, capacity } => frame(out, kind::DISK_TRIMMED, |o| {
+                put_u64(o, trimmed);
+                put_u64(o, in_use);
+                put_u64(o, capacity);
+            }),
+            Msg::StartExec { id } => frame(out, kind::START_EXEC, |o| put_str(o, id)),
             Msg::Listening(lines) => frame(out, kind::LISTENING, |o| {
                 put_u32(o, lines.count);
                 o.extend_from_slice(lines.raw);
@@ -1436,11 +1724,17 @@ pub fn decode(frame: &[u8]) -> Result<Msg<'_>, DecodeError> {
             } else {
                 None
             },
+            mem_committed_kib: if r.remaining() >= 8 {
+                let v = r.u64()?;
+                (v != u64::MAX).then_some(v)
+            } else {
+                None
+            },
         }),
         kind::LAYER_QUERY => Msg::LayerQuery(r.str()?),
-        kind::LAYER_STATUS => Msg::LayerStatus(r.u8()? != 0),
-        kind::LAYER_BEGIN => Msg::LayerBegin(LayerBegin { digest: r.str()?, media_type: r.str()?, size: r.u64()? }),
-        kind::LAYER_STORED => Msg::LayerStored(LayerStored { unpacked_bytes: r.u64()?, elapsed_ns: r.u64()? }),
+        kind::LAYER_STATUS => Msg::LayerStatus { present: r.u8()? != 0, diff_id: r.str()? },
+        kind::LAYER_BEGIN => Msg::LayerBegin(LayerBegin { digest: r.str()?, size: r.u64()? }),
+        kind::LAYER_STORED => Msg::LayerStored(LayerStored { unpacked_bytes: r.u64()?, elapsed_ns: r.u64()?, diff_id: r.str()? }),
         kind::RUN => Msg::Run({
             let mut run = RunSpec {
                 id: r.str()?,
@@ -1581,6 +1875,11 @@ pub fn decode(frame: &[u8]) -> Result<Msg<'_>, DecodeError> {
         kind::USB_NODES => Msg::UsbNodes(r.list()?),
         kind::FS_EVENTS => Msg::FsEvents(r.list()?),
         kind::SET_EGRESS_ROUTES => Msg::SetEgressRoutes(r.list()?),
+        kind::DISK_USAGE_QUERY => Msg::DiskUsageQuery,
+        kind::DISK_USAGE => Msg::DiskUsage { in_use: r.u64()?, capacity: r.u64()? },
+        kind::TRIM_DISK => Msg::TrimDisk,
+        kind::DISK_TRIMMED => Msg::DiskTrimmed { trimmed: r.u64()?, in_use: r.u64()?, capacity: r.u64()? },
+        kind::START_EXEC => Msg::StartExec { id: r.str()? },
         kind::NET_ATTACH => Msg::NetAttach {
             id: r.str()?,
             ifname: r.str()?,
@@ -1666,22 +1965,32 @@ mod tests {
         round(Msg::Shutdown);
         round(Msg::Error("boom"));
         round(Msg::StatsRequest);
-        let full = Stats { uptime_ns: 5, mem_total_kib: 6, mem_available_kib: 7, agent_rss_kib: 8, mem_used_kib: 9, mem_stall: 9173, oom_kills: 2, mem_balloon_kib: Some(4096) };
+        let full = Stats { uptime_ns: 5, mem_total_kib: 6, mem_available_kib: 7, agent_rss_kib: 8, mem_used_kib: 9, mem_stall: 9173, oom_kills: 2, mem_balloon_kib: Some(4096), mem_committed_kib: Some(2_097_152) };
         round(Msg::Stats(full));
-        round(Msg::Stats(Stats { mem_balloon_kib: Some(0), ..full }));
+        round(Msg::Stats(Stats { mem_balloon_kib: Some(0), mem_committed_kib: Some(0), ..full }));
         round(Msg::Stats(Stats { mem_balloon_kib: None, ..full }));
+        round(Msg::Stats(Stats { mem_committed_kib: None, ..full }));
+        round(Msg::Stats(Stats { mem_balloon_kib: None, mem_committed_kib: None, ..full }));
+        round(Msg::DiskUsageQuery);
+        round(Msg::DiskUsage { in_use: 17_300_000_000, capacity: 68_719_476_736 });
+        round(Msg::TrimDisk);
+        round(Msg::DiskTrimmed { trimmed: 12_100_000_000, in_use: 17_300_000_000, capacity: 68_719_476_736 });
         // Older agents' Stats, without the later words, still decode.
         let mut buf = Vec::new();
         Msg::Stats(full).encode(&mut buf);
-        let no_balloon = Stats { mem_balloon_kib: None, ..full };
-        assert_eq!(decode(&buf[..buf.len() - 8]).unwrap(), Msg::Stats(no_balloon));
+        let no_committed = Stats { mem_committed_kib: None, ..full };
+        assert_eq!(decode(&buf[..buf.len() - 8]).unwrap(), Msg::Stats(no_committed));
+        let no_balloon = Stats { mem_balloon_kib: None, ..no_committed };
+        assert_eq!(decode(&buf[..buf.len() - 16]).unwrap(), Msg::Stats(no_balloon));
         let no_memory_words = Stats { mem_stall: 0, oom_kills: 0, ..no_balloon };
-        assert_eq!(decode(&buf[..buf.len() - 24]).unwrap(), Msg::Stats(no_memory_words));
-        assert_eq!(decode(&buf[..buf.len() - 32]).unwrap(), Msg::Stats(Stats { mem_used_kib: 0, ..no_memory_words }));
+        assert_eq!(decode(&buf[..buf.len() - 32]).unwrap(), Msg::Stats(no_memory_words));
+        assert_eq!(decode(&buf[..buf.len() - 40]).unwrap(), Msg::Stats(Stats { mem_used_kib: 0, ..no_memory_words }));
         round(Msg::LayerQuery("sha256:ab"));
-        round(Msg::LayerStatus(true));
-        round(Msg::LayerBegin(LayerBegin { digest: "sha256:ab", media_type: "x+gzip", size: 9 }));
-        round(Msg::LayerStored(LayerStored { unpacked_bytes: 1, elapsed_ns: 2 }));
+        round(Msg::StartExec { id: "ctr-123" });
+        round(Msg::LayerStatus { present: false, diff_id: "" });
+        round(Msg::LayerStatus { present: true, diff_id: "sha256:cd" });
+        round(Msg::LayerBegin(LayerBegin { digest: "sha256:ab", size: 9 }));
+        round(Msg::LayerStored(LayerStored { unpacked_bytes: 1, elapsed_ns: 2, diff_id: "sha256:cd" }));
         round(Msg::Started { id: "c1", pid: 42, starting: false });
         round(Msg::Started { id: "c1", pid: 42, starting: true });
         // A normal start's frame is the one older agents send; and an older
@@ -1717,21 +2026,28 @@ mod tests {
 
     #[test]
     fn stats_none_balloon_keeps_wire_offset() {
-        let base = Stats { uptime_ns: 5, mem_total_kib: 6, mem_available_kib: 7, agent_rss_kib: 8, mem_used_kib: 9, mem_stall: 10, oom_kills: 1, mem_balloon_kib: Some(4096) };
-        let absent = Stats { mem_balloon_kib: None, ..base };
-        let mut with_balloon = Vec::new();
-        let mut without_balloon = Vec::new();
-        Msg::Stats(base).encode(&mut with_balloon);
-        Msg::Stats(absent).encode(&mut without_balloon);
-        assert_eq!(without_balloon.len(), with_balloon.len());
-        // Appending a future 9th word must not be decoded into mem_balloon_kib.
-        let mut extended = without_balloon.clone();
+        let base = Stats { uptime_ns: 5, mem_total_kib: 6, mem_available_kib: 7, agent_rss_kib: 8, mem_used_kib: 9, mem_stall: 10, oom_kills: 1, mem_balloon_kib: Some(4096), mem_committed_kib: Some(8192) };
+        let no_balloon_with_commit = Stats { mem_balloon_kib: None, ..base };
+        round(Msg::Stats(no_balloon_with_commit));
+        let absent = Stats { mem_balloon_kib: None, mem_committed_kib: None, ..base };
+        let mut with_optional = Vec::new();
+        let mut without_optional = Vec::new();
+        Msg::Stats(base).encode(&mut with_optional);
+        Msg::Stats(absent).encode(&mut without_optional);
+        assert_eq!(without_optional.len(), with_optional.len());
+        // Appending a future 10th word must not be decoded into mem_balloon_kib or mem_committed_kib.
+        let mut extended = without_optional.clone();
         extended.extend_from_slice(&42u64.to_le_bytes());
         let len = (extended.len() - 4) as u32;
         extended[..4].copy_from_slice(&len.to_le_bytes());
         assert_eq!(decode(&extended).unwrap(), Msg::Stats(absent));
-        // An older 7-word agent omitting the 8th word still decodes as None.
-        let mut old = without_balloon[..without_balloon.len() - 8].to_vec();
+        // An older 8-word agent omitting mem_committed_kib decodes it as None while preserving mem_balloon_kib.
+        let mut eight_word = with_optional[..with_optional.len() - 8].to_vec();
+        let len = (eight_word.len() - 4) as u32;
+        eight_word[..4].copy_from_slice(&len.to_le_bytes());
+        assert_eq!(decode(&eight_word).unwrap(), Msg::Stats(Stats { mem_committed_kib: None, ..base }));
+        // An older 7-word agent omitting both optional words still decodes both as None.
+        let mut old = without_optional[..without_optional.len() - 16].to_vec();
         let len = (old.len() - 4) as u32;
         old[..4].copy_from_slice(&len.to_le_bytes());
         assert_eq!(decode(&old).unwrap(), Msg::Stats(absent));
@@ -1761,6 +2077,23 @@ mod tests {
         let mut again = Vec::new();
         Msg::Run(r).encode(&mut again);
         assert_eq!(buf, again);
+    }
+
+    /// An agent from before the build steps (7, as on main before them)
+    /// is refused at its Hello, before any step is sent, with a message;
+    /// one that speaks this version is taken. 8 is above every version
+    /// main has used.
+    #[test]
+    fn an_agent_of_another_protocol_is_refused_at_its_hello() {
+        const { assert!(PROTOCOL >= 8) };
+        for old in [0, 6, 7, PROTOCOL + 1] {
+            let mut buf = Vec::new();
+            Msg::Hello(Hello { protocol: old, init_start_ns: 1, ready_ns: 2, mem_total_kib: 3, mem_available_kib: 4 }).encode(&mut buf);
+            let Msg::Hello(h) = decode(&buf).unwrap() else { panic!() };
+            let e = check_protocol(h.protocol).unwrap_err().to_string();
+            assert!(e.contains(&format!("protocol {old}")) && e.contains(&format!("speaks {PROTOCOL}")), "{e}");
+        }
+        assert_eq!(check_protocol(PROTOCOL), Ok(()));
     }
 
     #[test]
@@ -1906,6 +2239,37 @@ mod tests {
         let mut buf = Vec::new();
         encode_set_egress_routes(&mut buf, &["10.0.5.0/24"]);
         assert!(takes_no_reply(&buf));
+    }
+
+    #[test]
+    fn layer_format_and_unpack_caps() {
+        use LayerFormat::{Gzip, Tar, Zstd};
+        const { assert!(PROTOCOL >= 12) };
+        assert_eq!(LayerFormat::sniff(&[0x1f, 0x8b, 8, 0]), Gzip);
+        assert_eq!(LayerFormat::sniff(&[0x28, 0xb5, 0x2f, 0xfd]), Zstd);
+        assert_eq!(LayerFormat::sniff(&[0x50, 0x2a, 0x4d, 0x18]), Zstd);
+        assert_eq!(LayerFormat::sniff(&[0x5f, 0x2a, 0x4d, 0x18]), Zstd);
+        assert_eq!(LayerFormat::sniff(&[0x60, 0x2a, 0x4d, 0x18]), Tar);
+        assert_eq!(LayerFormat::sniff(b"etc/"), Tar);
+
+        assert_eq!(layer_unpack_cap(Gzip, 0), 1 << 30);
+        assert_eq!(layer_unpack_cap(Gzip, 1 << 20), 2 << 30);
+        assert_eq!(layer_unpack_cap(Zstd, 0), 1 << 30);
+        assert_eq!(layer_unpack_cap(Zstd, 64 << 10), 2 << 30);
+        assert_eq!(layer_unpack_cap(Tar, 0), 0);
+        assert_eq!(layer_unpack_cap(Tar, 5 << 30), 5 << 30);
+        for f in [Gzip, Zstd, Tar] {
+            assert_eq!(layer_unpack_cap(f, u64::MAX), LAYER_UNPACK_MAX);
+        }
+
+        fn double(read: u64) -> u64 {
+            read * 2
+        }
+        let meter = UnpackMeter::with_cap(double);
+        meter.packed(8);
+        assert_eq!(meter.cap(), 16);
+        assert!(meter.unpacked(16) && !meter.over_cap());
+        assert!(!meter.unpacked(1) && meter.over_cap());
     }
 
     #[test]

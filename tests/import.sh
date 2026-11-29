@@ -75,13 +75,14 @@ kiri_rm() {
     for v in $v; do [[ "$v" =~ ^[0-9a-f]{64}$ ]] && "${K[@]}" volume rm -f "$v" >/dev/null 2>&1; done
   done
 }
-OURS_C="imp-digest imp-net-joiner imp-net-target imp-vol-user imp-vol-writer imp-vol-idle imp-vol-cutter imp-vol-kiri-user imp-vol-kiri-paused imp-vol-kiri-again imp-vol-kiri-stopped"
+OURS_C="imp-digest imp-host-mnt imp-upper imp-net-joiner imp-net-target imp-vol-user imp-vol-writer imp-vol-idle imp-vol-cutter imp-vol-kiri-user imp-vol-kiri-paused imp-vol-kiri-again imp-vol-kiri-stopped"
 # An image named like an official one, with a creation date ahead: its
 # sh, tar, rm and find leave a mark and refuse the work. Never to be run.
 LOOKALIKE=localhost/imp-x/library/busybox:9
 UNTAGGED_ID=
 LA_DIR=
-OURS_V="imp-vol-la imp-vol-la-new imp-vol-data imp-vol-xattrs imp-vol-named imp-vol-keep imp-vol-busy imp-vol-huge imp-vol-cut imp-probe"
+HM_DIR=
+OURS_V="imp-upper-vol imp-vol-la imp-vol-la-new imp-vol-data imp-vol-xattrs imp-vol-named imp-vol-keep imp-vol-busy imp-vol-huge imp-vol-cut imp-probe"
 cleanup() {
   kiri_rm $OURS_C
   "${S[@]}" rm -fv $OURS_C >/dev/null 2>&1
@@ -95,6 +96,7 @@ cleanup() {
   for ctx in "$SRC" "$DOCKER_CONTEXT"; do docker --context "$ctx" rmi "$LOOKALIKE" >/dev/null 2>&1; done
   [ -n "$UNTAGGED_ID" ] && "${K[@]}" rmi "$UNTAGGED_ID" >/dev/null 2>&1
   [ -n "$LA_DIR" ] && rm -rf "$LA_DIR"
+  [ -n "$HM_DIR" ] && rm -rf "$HM_DIR"
   rm -f /tmp/imp-cut-seen.$$
   [ -n "$PINNED_OURS" ] && "${S[@]}" rmi "$PINNED" >/dev/null 2>&1
   for i in ${FETCHED_SRC[@]+"${FETCHED_SRC[@]}"}; do "${S[@]}" rmi "$i" >/dev/null 2>&1; done
@@ -405,6 +407,42 @@ t digest-container-imports "container imp-digest: done" "$KIRI" import "$SRC" co
 t digest-kept-on-container "$PINNED" "${K[@]}" inspect -f '{{.Config.Image}}' imp-digest
 t digest-image-by-reference "[\"$PINNED\"]" "${K[@]}" image inspect -f '{{json .RepoTags}}' "$PINNED"
 t digest-runs "Hello from Docker" "${K[@]}" start -a imp-digest
+
+section "#411 Docker Desktop /host_mnt and OrbStack /mnt/mac bind-mount sources"
+HM_DIR=$(mktemp -d /tmp/imp-hm.XXXXXX)
+printf 'from-host-mnt\n' > "$HM_DIR/a.txt"
+printf 'from-direct\n' > "$HM_DIR/b.txt"
+printf 'from-orbstack\n' > "$HM_DIR/c.txt"
+"${S[@]}" create --name imp-host-mnt --network none \
+  -v "/host_mnt${HM_DIR}:/from-host-mnt:ro,delegated" \
+  -v "/mnt/mac${HM_DIR}:/from-orbstack:ro" \
+  -v "${HM_DIR}/b.txt:/from-direct:ro" \
+  --entrypoint sh "$TOOL" -c 'echo "$(cat /from-host-mnt/a.txt) $(cat /from-orbstack/c.txt) $(cat /from-direct)"' >/dev/null
+t import-host-mnt-container "container imp-host-mnt: done" "$KIRI" import "$SRC" container imp-host-mnt
+t import-host-mnt-binds "ok" bash -c '
+  got=$("$1" --context "$2" inspect -f "{{json .HostConfig.Binds}}" imp-host-mnt)
+  python3 -c "import json, sys; b = set(json.loads(sys.argv[1]) or []); d = sys.argv[2]; want = {f\"{d}:/from-host-mnt:ro,delegated\", f\"{d}:/from-orbstack:ro\", f\"{d}/b.txt:/from-direct:ro\"}; print(\"ok\" if b == want else sorted(b))" "$got" "$3"
+' _ docker "$DOCKER_CONTEXT" "$HM_DIR"
+t import-host-mnt-reads "from-host-mnt from-orbstack from-direct" "${K[@]}" start -a imp-host-mnt
+kiri_rm imp-host-mnt
+
+section "#410 a container's writable layer"
+# Made on the source by its first run: a new folder owned by 1000 with a
+# file and a link, a changed and a deleted file of the image, a file added
+# to /etc, and a file in a volume. Each later run only reports, and says
+# "kept" when the first run's files are there.
+UP_SCRIPT='if [ -e /srv/app ]; then printf kept; else mkdir -p /srv/app/sub && echo added > /srv/app/sub/f && ln -s sub/f /srv/app/l && chown -R 1000:1000 /srv/app && echo changed > /etc/motd && rm /etc/issue && echo added2 > /etc/hosts2 && echo in-volume > /data/v && printf made; fi; echo " $(cat /srv/app/sub/f /etc/motd /etc/hosts2) $(stat -c %u:%g /srv/app/sub/f) $(readlink /srv/app/l) $(test -e /etc/issue && echo issue-there || echo issue-gone) $(cat /data/v)"'
+"${S[@]}" run --name imp-upper --network none -v imp-upper-vol:/data --entrypoint sh "$TOOL" -c "$UP_SCRIPT" >/dev/null
+src_before=$("${S[@]}" ps -aq | wc -l)
+t import-upper-imports "container imp-upper: done" "$KIRI" import "$SRC" container imp-upper
+t import-upper-nothing-left "$src_before" bash -c '"$@" ps -aq | wc -l' _ "${S[@]}"
+t import-upper-diff-before-start "D /etc/issue" "${K[@]}" diff imp-upper
+t import-upper-only-what-changed "A /etc/hosts2" bash -c '"$@" diff imp-upper | grep "^A /etc/" | tr "\n" " "' _ "${K[@]}"
+# Under /etc only its three changes, none of its unchanged files.
+t import-upper-not-whole-etc "3" bash -c '"$@" diff imp-upper | grep -c "^[ACD] /etc/"' _ "${K[@]}"
+t import-upper-no-volume-files "absent" bash -c '"$@" diff imp-upper | grep -q "^A /data/" && echo present || echo absent' _ "${K[@]}"
+t import-upper-runs-with-files "kept added changed added2 1000:1000 sub/f issue-gone in-volume" "${K[@]}" start -a imp-upper
+kiri_rm imp-upper
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ] || { printf 'failed: %s\n' "${FAILED[*]}"; exit 1; }
