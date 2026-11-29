@@ -46,6 +46,8 @@ impl Proc {
 
 /// How long a hung-up terminal waits before it's polled again.
 const TTY_HUP_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
+/// How often a Linux host's agent looks again for an uplink it has not found.
+const UPLINK_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
 
 type FileStamp = Option<(u64, u64, i64, i64)>;
 
@@ -180,8 +182,15 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
     let mut chunk = vec![0u8; MAX_OUTPUT_CHUNK];
     let mut fs_buf = Vec::new();
     let mut fs_events = fsnotify::Pending::default();
+    let mut uplink_tried = std::time::Instant::now();
 
     loop {
+        if host_process && !net::host_uplink_found() && uplink_tried.elapsed() >= UPLINK_RETRY {
+            uplink_tried = std::time::Instant::now();
+            if net::host_uplink().is_ok() {
+                eprintln!("kiri-init: uplink found");
+            }
+        }
         // Woken by a starting container's word (its pipe is polled below):
         // settled here, so its output is read from then on, or its failed
         // start torn down.
@@ -240,6 +249,10 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
         }
         let wait = dns.timeout_ms();
         if wait >= 0 {
+            timeout = if timeout < 0 { wait } else { timeout.min(wait) };
+        }
+        if host_process && !net::host_uplink_found() {
+            let wait = UPLINK_RETRY.as_millis() as i32;
             timeout = if timeout < 0 { wait } else { timeout.min(wait) };
         }
         // Changes from the Mac still to raise: a few now, the rest after
