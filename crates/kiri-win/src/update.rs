@@ -3,10 +3,11 @@
 //!
 //! The release feed is a small JSON file (`{"version", "url", "sha256"}` plus
 //! optional `"signature"`, `"notes"`, `"notes_url"`, `"size"`) at
-//! `KIRI_UPDATE_URL` (default: `https://download.runkiri.com/latest-windows-{arch}.json`).
+//! `KIRI_UPDATE_URL` (default: this fork's newest GitHub release,
+//! `https://github.com/mehrtat/kiri/releases/latest/download/latest-windows-{arch}.json`).
 //!
 //! Verification layers before any silent `msiexec /qn` install:
-//! 1. Strict HTTPS URL (`https://download.runkiri.com/...` unless
+//! 1. Strict HTTPS URL (`https://github.com/mehrtat/kiri/releases/...` unless
 //!    `KIRI_UPDATE_URL` overrides in tests) + strict `.msi` filename + private
 //!    per-user staging directory (`%LOCALAPPDATA%\Kiri\updates`, never `%TEMP%`).
 //! 2. SHA-256 digest read from a write-locked file handle (`FILE_SHARE_READ`
@@ -22,7 +23,7 @@
 //!    newer than `CARGO_PKG_VERSION`.
 //! 6. Unsigned builds without `KIRI_UPDATE_PUBLIC_KEY` still report available
 //!    versions via `latest()` / `--check`, but refuse silent `msiexec /qn`
-//!    auto-install and direct the user to `https://runkiri.com/releases/`.
+//!    auto-install and direct the user to the fork's releases page.
 
 use std::io;
 #[cfg(windows)]
@@ -48,11 +49,15 @@ use serde_json::json;
 use crate::engine::{emit, notice, trf};
 
 #[cfg(not(target_arch = "aarch64"))]
-const FEED: &str = "https://download.runkiri.com/latest-windows-x86_64.json";
+const FEED: &str = "https://github.com/mehrtat/kiri/releases/latest/download/latest-windows-x86_64.json";
 #[cfg(target_arch = "aarch64")]
-const FEED: &str = "https://download.runkiri.com/latest-windows-arm64.json";
-const DEFAULT_HOST: &str = "download.runkiri.com";
-const RELEASES_URL: &str = "https://runkiri.com/releases/";
+const FEED: &str = "https://github.com/mehrtat/kiri/releases/latest/download/latest-windows-arm64.json";
+// This fork's releases, not upstream's download.runkiri.com: an upstream
+// installer would replace the fork's Kiri with one that lacks its changes.
+// The feed and the MSI must both be under RELEASE_PATH on DEFAULT_HOST.
+const DEFAULT_HOST: &str = "github.com";
+const RELEASE_PATH: &str = "mehrtat/kiri/releases/";
+const RELEASES_URL: &str = "https://github.com/mehrtat/kiri/releases/latest";
 /// The biggest download accepted (the MSI is about 55 MB).
 #[cfg(windows)]
 const MAX_DOWNLOAD: u64 = 2 << 30;
@@ -133,7 +138,7 @@ fn valid_msi_filename(name: &str) -> bool {
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-/// Validates an update feed URL (`https://download.runkiri.com/...` unless
+/// Validates an update feed URL (`https://github.com/mehrtat/kiri/releases/...` unless
 /// `custom_feed` is true for `KIRI_UPDATE_URL`, or `file:///` in debug builds).
 fn allowed_feed_url(url: &str, custom_feed: bool) -> io::Result<()> {
     if url.is_empty() || !url.bytes().all(|b| b.is_ascii_graphic()) {
@@ -159,6 +164,9 @@ fn allowed_feed_url(url: &str, custom_feed: bool) -> io::Result<()> {
             format!("unexpected update feed host {host:?}"),
         ));
     }
+    if !custom_feed && !rest[authority.len()..].strip_prefix('/').is_some_and(|p| p.starts_with(RELEASE_PATH)) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("the update feed {url} is not this fork's release")));
+    }
     Ok(())
 }
 
@@ -168,7 +176,7 @@ fn allowed_url(url: &str) -> io::Result<()> {
     allowed_feed_url(url, true)
 }
 
-/// Validates the MSI download URL from a feed: strict `https://download.runkiri.com/...`
+/// Validates the MSI download URL from a feed: strict `https://github.com/mehrtat/kiri/releases/...`
 /// (unless `custom_feed` is active via `KIRI_UPDATE_URL`), no credentials or query/fragment
 /// tricks, and a clean `Kiri-*.msi` filename.
 fn allowed_msi_url(url: &str, custom_feed: bool) -> io::Result<String> {
@@ -196,6 +204,9 @@ fn allowed_msi_url(url: &str, custom_feed: bool) -> io::Result<String> {
                 io::ErrorKind::PermissionDenied,
                 format!("refusing update MSI outside {DEFAULT_HOST}: {host}"),
             ));
+        }
+        if !custom_feed && !p.starts_with(RELEASE_PATH) {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("refusing update MSI outside this fork's releases: {url}")));
         }
         p
     } else {
@@ -654,7 +665,7 @@ fn running_exe_signer() -> io::Result<Option<SignerIdentity>> {
 ///   is compiled in AND `release.signature` passed Ed25519 verification (or if `msi_path`
 ///   has a valid Authenticode signature when `KIRI_UPDATE_PUBLIC_KEY` is set); an unsigned
 ///   build without `KIRI_UPDATE_PUBLIC_KEY` refuses silent `msiexec /qn` auto-install and
-///   directs the user to `https://runkiri.com/releases/`.
+///   directs the user to the fork's releases page (`RELEASES_URL`).
 #[cfg(windows)]
 fn verify_msi_trust(msi_path: &Path, msi_file: &std::fs::File, release: &Release) -> io::Result<()> {
     let ed25519_verified = match compiled_public_key() {
@@ -1323,24 +1334,38 @@ mod tests {
 
     #[test]
     fn only_https_feeds_and_strict_msi_urls() {
-        assert!(super::allowed_url("https://download.runkiri.com/latest-windows-x86_64.json").is_ok());
+        assert!(super::allowed_url("https://github.com/mehrtat/kiri/releases/latest/download/latest-windows-x86_64.json").is_ok());
         assert_eq!(super::allowed_url("file:///C:/t/latest.json").is_ok(), cfg!(debug_assertions));
-        assert!(super::allowed_url("http://download.runkiri.com/latest-windows-x86_64.json").is_err());
+        assert!(super::allowed_url("http://github.com/mehrtat/kiri/releases/latest/download/latest-windows-x86_64.json").is_err());
         assert!(super::allowed_url("ftp://x/y").is_err());
         assert!(super::allowed_feed_url("https://evil.example/latest.json", false).is_err());
+        assert!(super::allowed_feed_url(super::FEED, false).is_ok());
+        // Upstream's feed and another repository's releases would install a
+        // Kiri without this fork's changes (or anyone's MSI).
+        for bad in [
+            "https://download.runkiri.com/latest-windows-x86_64.json",
+            "https://github.com/libracoder/kiri/releases/latest/download/latest-windows-x86_64.json",
+            "https://github.com/mehrtat/kiri-evil/releases/latest/download/latest-windows-x86_64.json",
+            "https://github.com/mehrtat/kiri/raw/main/latest-windows-x86_64.json",
+            "https://github.com",
+        ] {
+            assert!(super::allowed_feed_url(bad, false).is_err(), "{bad}");
+        }
 
         assert_eq!(
-            super::allowed_msi_url("https://download.runkiri.com/releases/Kiri-0.9.5-x86_64.msi", false).unwrap(),
+            super::allowed_msi_url("https://github.com/mehrtat/kiri/releases/download/v0.9.5/Kiri-0.9.5-x86_64.msi", false).unwrap(),
             "Kiri-0.9.5-x86_64.msi"
         );
         for bad in [
-            "http://download.runkiri.com/Kiri-0.9.5-x86_64.msi",
-            "https://evil.example/Kiri-0.9.5-x86_64.msi",
-            "https://download.runkiri.com@evil.example/Kiri-0.9.5-x86_64.msi",
-            "https://download.runkiri.com/Kiri-0.9.5-x86_64.msi?x=1",
-            "https://download.runkiri.com/other.exe",
-            "https://download.runkiri.com/Kiri-..msi",
-            "https://download.runkiri.com/setup.msi",
+            "http://github.com/mehrtat/kiri/releases/download/v0.9.5/Kiri-0.9.5-x86_64.msi",
+            "https://evil.example/mehrtat/kiri/releases/download/v0.9.5/Kiri-0.9.5-x86_64.msi",
+            "https://download.runkiri.com/Kiri-0.9.5-x86_64.msi",
+            "https://github.com/libracoder/kiri/releases/download/v0.9.5/Kiri-0.9.5-x86_64.msi",
+            "https://github.com@evil.example/mehrtat/kiri/releases/download/v0.9.5/Kiri-0.9.5-x86_64.msi",
+            "https://github.com/mehrtat/kiri/releases/download/v0.9.5/Kiri-0.9.5-x86_64.msi?x=1",
+            "https://github.com/mehrtat/kiri/releases/download/v0.9.5/other.exe",
+            "https://github.com/mehrtat/kiri/releases/download/v0.9.5/Kiri-..msi",
+            "https://github.com/mehrtat/kiri/releases/download/v0.9.5/setup.msi",
         ] {
             assert!(super::allowed_msi_url(bad, false).is_err(), "{bad}");
         }
