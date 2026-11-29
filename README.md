@@ -62,8 +62,9 @@ Pulls and builds where Docker Hub can't be reached:
   docker.ir) and foreign ones (mirror.gcr.io, Timeweb, DaoCloud). They join
   the mirrors you set with `kiri registry mirror add` (upstream's), and all
   are ranked by speed; Docker Hub itself is tried last. Credentials go only
-  to Docker Hub, never to a mirror. Kiri's BuildKit builder (`kiri-build`)
-  gets the same mirrors for `FROM`.
+  to Docker Hub, never to a mirror. A build's `FROM` uses the same mirrors,
+  with Kiri Forge (Kiri's own builder) and with its BuildKit builder
+  (`kiri-build`).
 - **Registries signed by a private CA.** Kiri trusts the system's certificate
   store and, per registry, `certs.d/<host>/` as Docker does.
 - **Linux packages build where download.docker.com refuses the country**: the
