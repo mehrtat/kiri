@@ -31,15 +31,21 @@ use sha2::{Digest, Sha256};
 
 /// Each Mac reads its own feed, so a release for one never reaches the other
 /// (and check() refuses an app without code for this CPU anyway).
-#[cfg(all(not(target_os = "linux"), not(target_arch = "x86_64")))]
+#[cfg(all(target_os = "macos", not(target_arch = "x86_64")))]
 const FEED: &str = "https://download.runkiri.com/latest-mac-arm64.json";
 /// Intel Macs get the Intel app (`cargo xtask release --arch x86_64`).
-#[cfg(all(not(target_os = "linux"), target_arch = "x86_64"))]
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
 const FEED: &str = "https://download.runkiri.com/latest-mac-x86_64.json";
 /// Linux reads only the version: its kiri is a .deb or .rpm installed from
 /// runkiri.com, so nothing is downloaded from the feed.
 #[cfg(target_os = "linux")]
 const FEED: &str = "https://download.runkiri.com/latest.json";
+/// Windows CLI checks the architecture's Windows release feed (`kiri-win`
+/// performs background MSI updates from the window).
+#[cfg(all(windows, not(target_arch = "aarch64")))]
+const FEED: &str = "https://download.runkiri.com/latest-windows-x86_64.json";
+#[cfg(all(windows, target_arch = "aarch64"))]
+const FEED: &str = "https://download.runkiri.com/latest-windows-arm64.json";
 /// The biggest download accepted (the app is about 60 MB packed).
 #[cfg(target_os = "macos")]
 const MAX_DOWNLOAD: u64 = 2 << 30;
@@ -55,8 +61,27 @@ pub struct Release {
     pub notes_url: String,
 }
 
-/// `1.2.10` > `1.2.9`; a missing part counts as 0.
+/// Whether `v` reads as a version: `[v]N(.N)*`, optionally `-` and
+/// dot-separated alphanumeric identifiers (`0.1.8-dev.42`).
+fn is_version(v: &str) -> bool {
+    let s = v.strip_prefix('v').unwrap_or(v);
+    let (core, pre) = match s.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (s, None),
+    };
+    let numeric = |seg: &str| !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_digit());
+    let ident = |id: &str| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    core.split('.').all(numeric) && pre.is_none_or(|p| p.split('.').all(ident))
+}
+
+/// `1.2.10` > `1.2.9`; a missing part counts as 0, and a test build
+/// (`0.1.8-dev.42`, scripts/ci/test-version.sh) sorts above its release.
+/// A string that isn't a version is never newer, and nothing is newer
+/// than one.
 pub fn newer(candidate: &str, current: &str) -> bool {
+    if !is_version(candidate) || !is_version(current) {
+        return false;
+    }
     let parts = |v: &str| -> Vec<u64> { v.trim_start_matches('v').split(['.', '-']).map(|p| p.parse().unwrap_or(0)).collect() };
     let (a, b) = (parts(candidate), parts(current));
     for i in 0..a.len().max(b.len()) {
@@ -68,17 +93,30 @@ pub fn newer(candidate: &str, current: &str) -> bool {
     false
 }
 
+/// The same guard the registry client (`kiri-image/src/connect.rs`) uses: a
+/// read that sits silent this long fails, so a stalled server cannot hang
+/// `kiri update`'s feed check or download forever.
+const STALL: std::time::Duration = std::time::Duration::from_secs(60);
+
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_connect(Some(std::time::Duration::from_secs(10)))
+        .timeout_per_read(Some(STALL))
         .user_agent(concat!("kiri/", env!("CARGO_PKG_VERSION")))
+        // The system's roots merged with webpki's, like the registry client
+        // (#303); the feed often sits behind a corporate proxy's CA.
+        .tls_config(kiri_image::tls_config(&kiri_image::roots::trusted()))
         .build()
         .into()
 }
 
+fn feed_url(env_override: Option<&str>) -> &str {
+    env_override.map(str::trim).filter(|u| !u.is_empty()).unwrap_or(FEED)
+}
+
 pub fn latest() -> io::Result<Release> {
-    let url = std::env::var("KIRI_UPDATE_URL").unwrap_or_else(|_| FEED.to_owned());
-    latest_from(&url)
+    let env_val = std::env::var("KIRI_UPDATE_URL").ok();
+    latest_from(feed_url(env_val.as_deref()))
 }
 
 fn latest_from(url: &str) -> io::Result<Release> {
@@ -86,6 +124,7 @@ fn latest_from(url: &str) -> io::Result<Release> {
         let body = agent().get(url).call().map_err(io::Error::other)?.body_mut().with_config().limit(64 << 10).read_to_vec().map_err(io::Error::other)?;
         serde_json::from_slice(&body).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{url}: {e}")))
     })();
+    #[cfg(unix)]
     match &release {
         Ok(r) => crate::diag::info!("update check", latest = r.version, current = env!("CARGO_PKG_VERSION")),
         Err(e) => crate::diag::warn!("update check failed", error = e),
@@ -237,24 +276,51 @@ pub fn restart_engine(expect: &str) -> io::Result<String> {
 }
 
 /// Starts the engine if it is not running: through the LaunchAgent when it
-/// starts this copy of Kiri, so launchd owns the one engine there is, else
-/// as a child of its own session. Returns once it answers.
+/// starts this copy of Kiri, so launchd owns the one engine there is, falling
+/// back to spawning the daemon directly when `launchctl kickstart` exits 0
+/// without bringing the engine up (#602). Returns once it answers.
 #[cfg(target_os = "macos")]
 pub fn start_engine() -> io::Result<()> {
-    if crate::client::alive() {
+    start_engine_with(
+        crate::client::alive,
+        crate::setup::start_agent,
+        spawn_daemon,
+        std::thread::sleep,
+        || log_path().display().to_string(),
+    )
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn start_engine_with(
+    mut alive: impl FnMut() -> bool,
+    start_agent: impl FnOnce() -> io::Result<bool>,
+    spawn_daemon: impl FnOnce() -> io::Result<()>,
+    mut sleep: impl FnMut(std::time::Duration),
+    log_display: impl FnOnce() -> String,
+) -> io::Result<()> {
+    if alive() {
         return Ok(());
     }
+    #[cfg(unix)]
     crate::diag::info!("starting the engine");
-    if !crate::setup::start_agent().unwrap_or(false) {
-        spawn_daemon()?;
+    if start_agent().unwrap_or(false) {
+        for _ in 0..50 {
+            if alive() {
+                return Ok(());
+            }
+            sleep(std::time::Duration::from_millis(50));
+        }
+        #[cfg(unix)]
+        crate::diag::warn!("LaunchAgent kickstart did not bring up engine; starting daemon directly");
     }
+    spawn_daemon()?;
     for _ in 0..200 {
-        if crate::client::alive() {
+        if alive() {
             return Ok(());
         }
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        sleep(std::time::Duration::from_millis(50));
     }
-    Err(io::Error::other(format!("kiri daemon did not start; see {}", log_path().display())))
+    Err(io::Error::other(format!("kiri daemon did not start; see {}", log_display())))
 }
 
 #[cfg(target_os = "macos")]
@@ -416,38 +482,195 @@ fn has_cpu(head: &[u8], want: u32) -> bool {
     }
 }
 
-pub fn run(args: &[String]) -> io::Result<()> {
-    if crate::flavor::dev() {
-        return Err(io::Error::other(format!("{} doesn't update itself: rebuild it with `cargo xtask app-dev`", crate::flavor::APP)));
-    }
-    let release = latest()?;
-    run_release(args, &release, env!("CARGO_PKG_VERSION"), &mut io::stdout())
+#[cfg(target_os = "macos")]
+const USAGE: &str = "usage: kiri update [--check] [--forge [-y|--yes]]";
+#[cfg(any(target_os = "linux", windows))]
+const USAGE: &str = "usage: kiri update --check | --forge [-y|--yes]";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ForgeStatus {
+    update_available: bool,
+    current: Option<String>,
+    latest: Option<String>,
 }
 
-fn run_release(args: &[String], release: &Release, current: &str, out: &mut dyn Write) -> io::Result<()> {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct CliFlags {
+    help: bool,
+    check: bool,
+    forge: bool,
+    yes: bool,
+}
+
+fn parse_cli_flags(args: &[String]) -> CliFlags {
+    let mut f = CliFlags::default();
+    for a in args {
+        match a.as_str() {
+            "-h" | "--help" => f.help = true,
+            "--check" => f.check = true,
+            "--forge" => f.forge = true,
+            "-y" | "--yes" => f.yes = true,
+            _ => {}
+        }
+    }
+    f
+}
+
+trait ForgeUpdater {
+    fn check(&self) -> io::Result<Option<ForgeStatus>>;
+    fn run(&self, check_only: bool, yes: bool) -> io::Result<()>;
+}
+
+struct LiveForgeUpdater;
+
+impl ForgeUpdater for LiveForgeUpdater {
+    fn check(&self) -> io::Result<Option<ForgeStatus>> {
+        #[cfg(unix)]
+        {
+            let (current, latest, update_available, _) = crate::builderswitch::check_info()?;
+            Ok(Some(ForgeStatus {
+                update_available,
+                current,
+                latest: (!latest.is_empty()).then_some(latest),
+            }))
+        }
+        #[cfg(windows)]
+        {
+            let Some(v) = crate::wsl::get_json_via_pipe("/kiri/builder/check") else {
+                return Ok(None);
+            };
+            Ok(Some(ForgeStatus {
+                update_available: v["update_available"].as_bool().unwrap_or(false),
+                current: v["current"].as_str().map(str::to_owned),
+                latest: v["latest"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
+            }))
+        }
+    }
+
+    fn run(&self, check_only: bool, yes: bool) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            if check_only {
+                crate::builderswitch::run_check()
+            } else {
+                crate::builderswitch::run_update(yes)
+            }
+        }
+        #[cfg(windows)]
+        {
+            let args: Vec<String> = if check_only {
+                vec!["check".to_owned()]
+            } else if yes {
+                vec!["update".to_owned(), "-y".to_owned()]
+            } else {
+                vec!["update".to_owned()]
+            };
+            crate::builderswitch::run_windows(&args)
+        }
+    }
+}
+
+pub fn run(args: &[String]) -> io::Result<()> {
+    run_with_hooks(
+        args,
+        crate::flavor::dev(),
+        env!("CARGO_PKG_VERSION"),
+        &mut io::stdout(),
+        latest,
+        Some(&LiveForgeUpdater),
+    )
+}
+
+#[cfg(test)]
+fn run_with_lookup(args: &[String], dev: bool, current: &str, out: &mut dyn Write, lookup: impl FnOnce() -> io::Result<Release>) -> io::Result<()> {
+    run_with_hooks(args, dev, current, out, lookup, None)
+}
+
+fn format_forge_available(status: &ForgeStatus) -> Option<String> {
+    let latest = status.latest.as_deref()?;
+    Some(match status.current.as_deref() {
+        Some(cur) => format!("Forge (kiri-forge) {latest} is available (installed: {cur}). Run `kiri update --forge` to install it."),
+        None => format!("Forge (kiri-forge) {latest} is available (not installed). Run `kiri update --forge` to install it."),
+    })
+}
+
+fn run_with_hooks(
+    args: &[String],
+    dev: bool,
+    current: &str,
+    out: &mut dyn Write,
+    lookup: impl FnOnce() -> io::Result<Release>,
+    forge: Option<&dyn ForgeUpdater>,
+) -> io::Result<()> {
+    let flags = parse_cli_flags(args);
+    if flags.help {
+        return writeln!(out, "{USAGE}");
+    }
+    if flags.forge {
+        if let Some(f) = forge {
+            return f.run(flags.check, flags.yes);
+        }
+        return Ok(());
+    }
+    if dev {
+        return Err(io::Error::other(format!("{} doesn't update itself: rebuild it with `cargo xtask app-dev`", crate::flavor::APP)));
+    }
+    let release = lookup()?;
+    run_release(flags, &release, current, out, forge)
+}
+
+fn report_forge_status(out: &mut dyn Write, status: &ForgeStatus) -> io::Result<()> {
+    if !status.update_available
+        && let Some(cur) = status.current.as_deref()
+    {
+        writeln!(out, "Forge (kiri-forge) {cur} is up to date")?;
+    } else if let Some(msg) = format_forge_available(status) {
+        writeln!(out, "{msg}")?;
+    }
+    Ok(())
+}
+
+fn run_release(
+    flags: CliFlags,
+    release: &Release,
+    current: &str,
+    out: &mut dyn Write,
+    forge: Option<&dyn ForgeUpdater>,
+) -> io::Result<()> {
     if !newer(&release.version, current) {
         writeln!(out, "Kiri {current} is up to date")?;
+        if let Some(f) = forge
+            && let Ok(Some(status)) = f.check()
+        {
+            if !flags.check && status.update_available {
+                return f.run(false, flags.yes);
+            }
+            report_forge_status(out, &status)?;
+        }
         return Ok(());
     }
     writeln!(out, "Kiri {} is available (this is {current}){}", release.version, if release.notes.is_empty() { String::new() } else { format!(": {}", release.notes) })?;
     #[cfg(target_os = "linux")]
-    {
-        let _ = args;
-        writeln!(out, "download the new .deb or .rpm from https://runkiri.com/releases/ and install it as before")?;
-        Ok(())
-    }
+    writeln!(out, "download the new .deb or .rpm from https://runkiri.com/releases/ and install it as before")?;
+    #[cfg(windows)]
+    writeln!(out, "update from Kiri's window, or download the new installer from https://runkiri.com/releases/")?;
     #[cfg(target_os = "macos")]
     {
-        if args.iter().any(|a| a == "--check") {
-            return Ok(());
+        if !flags.check {
+            download(release, &mut |_, _| {}, &AtomicBool::new(false))?;
+            let version = install_staged()?;
+            // The daemon runs from the app: restart it on the new binary.
+            restart_engine(&version)?;
+            writeln!(out, "updated to Kiri {version}, and the engine runs it")?;
         }
-        download(release, &mut |_, _| {}, &AtomicBool::new(false))?;
-        let version = install_staged()?;
-        // The daemon runs from the app: restart it on the new binary.
-        restart_engine(&version)?;
-        writeln!(out, "updated to Kiri {version}, and the engine runs it")?;
-        Ok(())
     }
+    if let Some(f) = forge
+        && let Ok(Some(status)) = f.check()
+        && status.update_available
+    {
+        report_forge_status(out, &status)?;
+    }
+    Ok(())
 }
 
 /// `CFBundleShortVersionString` from an Info.plist: the key, then the next
@@ -466,11 +689,10 @@ mod tests {
     use std::io::{self, Read, Write};
     use std::net::TcpListener;
 
-    use super::{Release, bundle_version, has_cpu, latest_from, newer, run_release, runs_here};
+    use super::{Release, USAGE, bundle_version, has_cpu, latest_from, newer, run_with_lookup, runs_here};
 
     fn run_with(args: &[String], url: &str, current: &str, out: &mut dyn Write) -> io::Result<()> {
-        let release = latest_from(url)?;
-        run_release(args, &release, current, out)
+        run_with_lookup(args, false, current, out, || latest_from(url))
     }
 
     fn serve_feed(status: &'static str, body: &'static str) -> String {
@@ -489,12 +711,72 @@ mod tests {
     }
 
     #[test]
+    fn help_skips_release_lookup() {
+        #[cfg(target_os = "macos")]
+        assert_eq!(USAGE, "usage: kiri update [--check] [--forge [-y|--yes]]");
+        #[cfg(any(target_os = "linux", windows))]
+        assert_eq!(USAGE, "usage: kiri update --check | --forge [-y|--yes]");
+
+        for dev in [false, true] {
+            for (args, help) in [
+                (&["--help"][..], true),
+                (&["-h"], true),
+                (&["--check", "--help"], true),
+                (&["--forge", "--help"], true),
+                (&[], false),
+                (&["--check"], false),
+            ] {
+                let args = args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
+                let mut out = Vec::new();
+                let mut looked_up = false;
+                let result = run_with_lookup(&args, dev, "0.2.0", &mut out, || {
+                    looked_up = true;
+                    Err(io::Error::other("feed unavailable"))
+                });
+                if help {
+                    assert!(!looked_up, "help must not look up release for {args:?} (dev={dev})");
+                    result.unwrap();
+                    assert_eq!(String::from_utf8(out).unwrap(), format!("{USAGE}\n"));
+                } else if dev {
+                    assert!(!looked_up, "dev guard must not look up release for {args:?}");
+                    assert!(result.unwrap_err().to_string().contains("doesn't update itself"));
+                } else {
+                    assert!(looked_up, "expected release lookup for {args:?}");
+                    assert_eq!(result.unwrap_err().to_string(), "feed unavailable");
+                }
+            }
+        }
+    }
+
+    /// The update agent verifies against the merged roots, every one of
+    /// them and in order, not the bundled set only (#303).
+    #[test]
+    fn the_update_agent_trusts_the_merged_roots() {
+        let agent = super::agent();
+        let ureq::tls::RootCerts::Specific(certs) = agent.config().tls_config().root_certs() else {
+            panic!("the update agent must trust a list of roots of its own");
+        };
+        let roots = kiri_image::roots::trusted();
+        assert_eq!(certs.len(), roots.len());
+        assert!(certs.iter().zip(roots.iter()).all(|(a, b)| a.der() == b.as_ref()));
+    }
+
+    #[test]
     fn compares_versions() {
         assert!(newer("0.2.0", "0.1.9"));
         assert!(newer("1.2.10", "1.2.9"));
         assert!(newer("v1.0.1", "1.0"));
+        assert!(!newer("1.0.0", "1.0"));
         assert!(!newer("0.1.0", "0.1.0"));
         assert!(!newer("0.1.0", "0.2.0"));
+        // A test build (scripts/ci/test-version.sh) sorts above its release.
+        assert!(newer("0.1.8-dev.42", "0.1.8"));
+        assert!(!newer("0.1.8", "0.1.8-dev.42"));
+        assert!(newer("0.1.8-dev.43", "0.1.8-dev.42"));
+        for bad in ["", "vv1.0.0", "1.+2.0", "1.2.", "1.2.0-", "1.2.0-rc..1", "99.0.0/../../evil", "99.0.0\\evil"] {
+            assert!(!newer(bad, "0.2.0"), "accepted invalid candidate {bad:?}");
+            assert!(!newer("99.0.0", bad), "accepted invalid current {bad:?}");
+        }
     }
 
     #[test]
@@ -556,11 +838,27 @@ mod tests {
         assert!(text.starts_with(&format!("Kiri 99.0.0 is available (this is {})\n", env!("CARGO_PKG_VERSION"))), "got {text:?}");
         if cfg!(target_os = "linux") {
             assert!(text.contains("download the new .deb or .rpm from https://runkiri.com/releases/ and install it as before\n"), "got {text:?}");
+            let url = serve_feed("200 OK", r#"{"version":"99.0.0","url":"https://runkiri.com/download","sha256":""}"#);
+            let mut bare_out = Vec::new();
+            run_with(&[], &url, env!("CARGO_PKG_VERSION"), &mut bare_out).unwrap();
+            assert_eq!(String::from_utf8(bare_out).unwrap(), text);
+        }
+        if cfg!(windows) {
+            assert!(text.contains("update from Kiri's window, or download the new installer from https://runkiri.com/releases/\n"), "got {text:?}");
+            let url = serve_feed("200 OK", r#"{"version":"99.0.0","url":"https://runkiri.com/download","sha256":""}"#);
+            let mut bare_out = Vec::new();
+            run_with(&[], &url, env!("CARGO_PKG_VERSION"), &mut bare_out).unwrap();
+            assert_eq!(String::from_utf8(bare_out).unwrap(), text);
         }
     }
 
     #[test]
     fn rejects_malformed_json_and_http_500() {
+        assert_eq!(super::feed_url(None), super::FEED);
+        assert_eq!(super::feed_url(Some("")), super::FEED);
+        assert_eq!(super::feed_url(Some("   ")), super::FEED);
+        assert_eq!(super::feed_url(Some("https://example.com/feed.json")), "https://example.com/feed.json");
+
         let bad_json = serve_feed("200 OK", "{not json");
         let err = latest_from(&bad_json).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
@@ -575,6 +873,118 @@ mod tests {
         assert!(crate::docker::is_container_update(&a(&["--memory", "128m", "c1"])));
         assert!(crate::docker::is_container_update(&a(&["--cpus", "2", "my-ctr"])));
         assert!(!crate::docker::is_container_update(&a(&["--check"])));
+        assert!(!crate::docker::is_container_update(&a(&["--forge"])));
+        assert!(!crate::docker::is_container_update(&a(&["--forge", "-y"])));
+        assert!(!crate::docker::is_container_update(&a(&["--help"])));
+        assert!(!crate::docker::is_container_update(&a(&["-h"])));
         assert!(!crate::docker::is_container_update(&a(&[])));
+    }
+
+    #[test]
+    fn independent_forge_update_and_check_hooks() {
+        use std::cell::RefCell;
+
+        struct StubForge {
+            status: Option<super::ForgeStatus>,
+            calls: RefCell<Vec<(bool, bool)>>,
+        }
+        impl super::ForgeUpdater for StubForge {
+            fn check(&self) -> io::Result<Option<super::ForgeStatus>> {
+                Ok(self.status.clone())
+            }
+            fn run(&self, check_only: bool, yes: bool) -> io::Result<()> {
+                self.calls.borrow_mut().push((check_only, yes));
+                Ok(())
+            }
+        }
+
+        let rel_same = || Ok(Release { version: "0.3.0".into(), url: String::new(), sha256: String::new(), notes: String::new(), notes_url: String::new() });
+        let stub = StubForge {
+            status: Some(super::ForgeStatus { update_available: true, current: Some("0.1.0".into()), latest: Some("0.2.0".into()) }),
+            calls: RefCell::new(Vec::new()),
+        };
+
+        // `--forge` skips Kiri's dev guard and calls Forge directly.
+        let mut out = Vec::new();
+        super::run_with_hooks(&["--forge".into(), "-y".into()], true, "0.3.0", &mut out, || unreachable!(), Some(&stub)).unwrap();
+        super::run_with_hooks(&["--forge".into(), "--check".into()], false, "0.3.0", &mut out, || unreachable!(), Some(&stub)).unwrap();
+        assert_eq!(*stub.calls.borrow(), vec![(false, true), (true, false)]);
+        stub.calls.borrow_mut().clear();
+
+        // `kiri update --check` when Kiri is up to date also reports Forge availability.
+        let mut out = Vec::new();
+        super::run_with_hooks(&["--check".into()], false, "0.3.0", &mut out, rel_same, Some(&stub)).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("Kiri 0.3.0 is up to date"), "{text}");
+        assert!(text.contains("Forge (kiri-forge) 0.2.0 is available (installed: 0.1.0)"), "{text}");
+        assert!(stub.calls.borrow().is_empty());
+
+        // `kiri update` when Kiri is up to date and Forge has an update upgrades Forge directly.
+        let mut out = Vec::new();
+        super::run_with_hooks(&["-y".into()], false, "0.3.0", &mut out, rel_same, Some(&stub)).unwrap();
+        assert_eq!(*stub.calls.borrow(), vec![(false, true)]);
+    }
+
+    /// Regression test for #602: when `launchctl kickstart` exits 0 without
+    /// actually starting the daemon, `start_engine` waits 2.5s (`50 * 50ms`),
+    /// then spawns the daemon directly and polls for up to 10s (`200 * 50ms`).
+    #[test]
+    fn start_engine_falls_back_to_direct_spawn_when_kickstart_leaves_daemon_down() {
+        use std::cell::Cell;
+        use std::time::Duration;
+
+        let polls = Cell::new(0usize);
+        let spawned = Cell::new(false);
+        let sleeps = Cell::new(0usize);
+        super::start_engine_with(
+            || {
+                let n = polls.get() + 1;
+                polls.set(n);
+                n >= 4
+            },
+            || Ok(true),
+            || {
+                spawned.set(true);
+                Ok(())
+            },
+            |_| sleeps.set(sleeps.get() + 1),
+            || "/tmp/daemon.log".into(),
+        )
+        .unwrap();
+        assert!(!spawned.get(), "healthy LaunchAgent must not spawn a second daemon");
+        assert_eq!(sleeps.get(), 2);
+
+        let polls = Cell::new(0usize);
+        let spawned = Cell::new(false);
+        let total_ms = Cell::new(0u64);
+        super::start_engine_with(
+            || {
+                let n = polls.get() + 1;
+                polls.set(n);
+                spawned.get() && n >= 55
+            },
+            || Ok(true),
+            || {
+                assert_eq!(total_ms.get(), 2500, "fallback runs after 50 * 50ms");
+                spawned.set(true);
+                Ok(())
+            },
+            |d: Duration| total_ms.set(total_ms.get() + d.as_millis() as u64),
+            || "/tmp/daemon.log".into(),
+        )
+        .unwrap();
+        assert!(spawned.get());
+
+        let total_ms = Cell::new(0u64);
+        let err = super::start_engine_with(
+            || false,
+            || Ok(true),
+            || Ok(()),
+            |d: Duration| total_ms.set(total_ms.get() + d.as_millis() as u64),
+            || "/custom/daemon.log".into(),
+        )
+        .unwrap_err();
+        assert_eq!(total_ms.get(), 12_500);
+        assert!(err.to_string().contains("/custom/daemon.log"), "{err}");
     }
 }

@@ -97,7 +97,12 @@ pub fn parse_ip6(s: &str) -> Option<[u8; 16]> {
 }
 
 fn mask6(prefix: u8) -> u128 {
-    if prefix == 0 { 0 } else { u128::MAX << (128 - prefix as u32) }
+    match prefix {
+        // Not parsed this way (and never serialized), but `networks.json`
+        // holds plain bytes and a bad one must not panic the shifts.
+        0 | 129.. => 0,
+        p => u128::MAX << (128 - p as u32),
+    }
 }
 
 pub fn in_subnet6(ip: [u8; 16], subnet: [u8; 16], prefix: u8) -> bool {
@@ -139,8 +144,13 @@ impl V6 {
         let base = u128::from_be_bytes(self.subnet);
         let (first, last) = match self.ip_range {
             Some((r, p)) => {
-                let start = u128::from_be_bytes(r) - base;
-                (start.max(1), (start + !mask6(p)).min(self.last()))
+                // `wrapping_sub` and `saturating_add` because `networks.json`
+                // holds plain bytes: an ip-range outside the subnet, or a span
+                // past the top of the address space, must not panic or wrap
+                // into a wrong range (the request path checks both; an old or
+                // hand-edited file may not).
+                let start = u128::from_be_bytes(r).wrapping_sub(base);
+                (start.max(1), start.saturating_add(!mask6(p)).min(self.last()))
             }
             None => (1, self.last()),
         };
@@ -150,7 +160,7 @@ impl V6 {
             if h > last {
                 return None;
             }
-            let ip = (base + h).to_be_bytes();
+            let ip = base.checked_add(h)?.to_be_bytes();
             if !self.used.contains(&h) && !self.reserved(ip) && !avoid.contains(&ip) {
                 self.used.insert(h);
                 return Some(ip);
@@ -166,6 +176,26 @@ impl V6 {
 }
 
 impl Network {
+    /// The host address published ports bind when they name none; checked
+    /// again on use, so a bad value kept by an older Kiri fails rather than
+    /// binding every address.
+    pub fn host_binding_ip(&self) -> Result<Option<std::net::IpAddr>, String> {
+        host_binding_in(&self.options)
+    }
+
+    /// `--opt com.docker.network.bridge.enable_icc=false`: containers on
+    /// this network cannot reach each other (#213).
+    pub fn icc_disabled(&self) -> bool {
+        self.options.get(ENABLE_ICC_OPT).and_then(|v| v.as_str()).and_then(go_bool) == Some(false)
+    }
+
+    /// Whether the bridge has no IPv4 address (`gateway_mode_ipv4=isolated`,
+    /// or `inhibit_ipv4` on an internal network): the host is not on the
+    /// network, and its containers ask Kiri's resolver at 127.0.0.11 (#1001).
+    pub fn no_gateway4(&self) -> bool {
+        self.internal && (opt_str(&self.options, GATEWAY_MODE4_OPT) == Some("isolated") || opt_str(&self.options, INHIBIT_IPV4_OPT).and_then(go_bool) == Some(true))
+    }
+
     pub fn builtin(&self) -> bool {
         matches!(self.name.as_str(), "bridge" | "host" | "none")
     }
@@ -193,18 +223,30 @@ impl Network {
     /// The next free address, skipping the network, broadcast, gateway and
     /// auxiliary addresses and `avoid`; only from `--ip-range` when one is set.
     fn allocate_avoiding(&mut self, avoid: &[[u8; 4]]) -> Option<[u8; 4]> {
-        let base = u32::from_be_bytes(self.subnet);
-        let size = 1u32 << (32 - self.prefix as u32);
+        let base = u32::from_be_bytes(self.subnet) as u64;
+        // In `u64`, with the size clamped, because `networks.json` holds plain
+        // bytes: a prefix past /32 (or the /0 the request path refuses) must
+        // not panic the shift, and a subnet too small for host parts must run
+        // out of addresses, not underflow. The request path already checks
+        // both (`parse_ipam`, /8..=/30).
+        let size = 1u64 << (32 - self.prefix.min(32) as u32);
+        let max_host = size.saturating_sub(2).min((u32::MAX as u64).saturating_sub(base));
         let (first, last) = match self.ip_range {
             Some((r, p)) => {
-                let start = u32::from_be_bytes(r) - base;
-                (start.max(1), (start + (1u32 << (32 - p as u32)) - 1).min(size - 2))
+                let start = (u32::from_be_bytes(r).wrapping_sub(base as u32)) as u64;
+                (start.max(1), (start + (1u64 << (32 - p.min(32) as u32)) - 1).min(max_host))
             }
-            None => (1, size - 2),
+            None => (1, max_host),
         };
-        let host = (first..=last).find(|h| !self.used.contains(h) && !self.reserved((base + h).to_be_bytes()) && !avoid.contains(&(base + h).to_be_bytes()))?;
+        let host = (first..=last).find(|h| {
+            // An address past the end of the space (`base + h` over u32) is no
+            // address to hand out.
+            let Ok(ip) = u32::try_from(base + h).map(|a| a.to_be_bytes()) else { return false };
+            !self.used.contains(&(*h as u32)) && !self.reserved(ip) && !avoid.contains(&ip)
+        })?;
+        let host = u32::try_from(host).ok()?;
         self.used.insert(host);
-        Some((base + host).to_be_bytes())
+        u32::try_from(base + host as u64).ok().map(|a| a.to_be_bytes())
     }
 
     /// Whether a container may ask for `ip` here (`--ip`, Compose
@@ -220,8 +262,8 @@ impl Network {
         if !self.user_subnet {
             return Err("user specified IP address is supported only when connecting to networks with user configured subnets".into());
         }
-        let size = 1u32 << (32 - self.prefix as u32);
-        let host = u32::from_be_bytes(ip).wrapping_sub(u32::from_be_bytes(self.subnet));
+        let size = 1u64 << (32 - self.prefix.min(32) as u32);
+        let host = u32::from_be_bytes(ip).wrapping_sub(u32::from_be_bytes(self.subnet)) as u64;
         if !self.contains(ip) || host == 0 || host == size - 1 {
             return Err(format!("no configured subnet or ip-range contain the IP address {}", ip_str(ip)));
         }
@@ -261,7 +303,7 @@ impl Network {
     /// Takes `ip` for a container that asked for it.
     fn reserve(&mut self, ip: [u8; 4]) -> Result<(), String> {
         self.check_static(ip)?;
-        let host = u32::from_be_bytes(ip) - u32::from_be_bytes(self.subnet);
+        let host = u32::from_be_bytes(ip).wrapping_sub(u32::from_be_bytes(self.subnet));
         if self.reserved(ip) || !self.used.insert(host) {
             return Err(format!("Address already in use: {}", ip_str(ip)));
         }
@@ -349,10 +391,92 @@ fn builtin(name: &str, driver: &str, bridge: &str, subnet: [u8; 4], gateway: [u8
 /// than reported and not applied.
 pub const BRIDGE_NAME_OPT: &str = "com.docker.network.bridge.name";
 
+/// `--opt com.docker.network.bridge.host_binding_ipv4=…`: the host IPv4
+/// address a published port of this network binds when it names none itself.
+pub const HOST_BINDING_OPT: &str = "com.docker.network.bridge.host_binding_ipv4";
+
+/// `--opt com.docker.network.bridge.enable_icc=false`: no traffic between
+/// the network's containers, enforced by isolating each one's bridge port.
+pub const ENABLE_ICC_OPT: &str = "com.docker.network.bridge.enable_icc";
+
+/// `--opt com.docker.network.bridge.gateway_mode_ipv4=isolated` (Docker
+/// 28): the bridge gets no IPv4 address, so the host has none on an
+/// internal network for its containers to reach (#1001).
+pub const GATEWAY_MODE4_OPT: &str = "com.docker.network.bridge.gateway_mode_ipv4";
+/// `gateway_mode_ipv4`'s IPv6 counterpart.
+pub const GATEWAY_MODE6_OPT: &str = "com.docker.network.bridge.gateway_mode_ipv6";
+/// `--opt com.docker.network.bridge.inhibit_ipv4=true`: on an internal
+/// network the same as `gateway_mode_ipv4=isolated`, as in Docker.
+pub const INHIBIT_IPV4_OPT: &str = "com.docker.network.bridge.inhibit_ipv4";
+
+/// An option's value as Docker reads it: a string (`--opt` gives only those).
+fn opt_str<'a>(options: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    options.get(key).map(|v| v.as_str().unwrap_or("?"))
+}
+
+/// Go's `strconv.ParseBool`, which Docker reads boolean bridge options with.
+fn go_bool(v: &str) -> Option<bool> {
+    match v {
+        "1" | "t" | "T" | "true" | "TRUE" | "True" => Some(true),
+        "0" | "f" | "F" | "false" | "FALSE" | "False" => Some(false),
+        _ => None,
+    }
+}
+
+/// The default host IPv4 address `options` give published ports: `None` when
+/// the option is absent or empty (`""`, Docker's unset), or an error when it
+/// is not a valid IPv4 address string.
+pub fn host_binding_in(options: &serde_json::Value) -> Result<Option<std::net::IpAddr>, String> {
+    let Some(v) = options.as_object().and_then(|m| m.get(HOST_BINDING_OPT)) else { return Ok(None) };
+    let bad = || format!("invalid value for network option {HOST_BINDING_OPT}: {v} is not an IPv4 address");
+    let s = v.as_str().ok_or_else(bad)?;
+    if s.is_empty() {
+        return Ok(None);
+    }
+    let ip = s.parse::<std::net::Ipv4Addr>().map_err(|_| bad())?;
+    Ok(Some(std::net::IpAddr::V4(ip)))
+}
+
+/// The gateway options, checked as Docker's bridge driver checks them:
+/// a known mode, a boolean `inhibit_ipv4`, and `isolated` only on an
+/// internal network. Kiri gives every other mode the default (`nat`), as
+/// before. An isolated IPv6 gateway isn't done yet, so a network with IPv6
+/// is refused it rather than given one anyway.
+fn checked_gateway_options(options: &serde_json::Value, internal: bool, ipv6: bool) -> Result<(), String> {
+    let mut isolated = [false; 2];
+    for (i, key) in [GATEWAY_MODE4_OPT, GATEWAY_MODE6_OPT].into_iter().enumerate() {
+        match opt_str(options, key) {
+            None | Some("" | "nat" | "nat-unprotected" | "routed") => {}
+            Some("isolated") => isolated[i] = true,
+            Some(v) => return Err(format!("failed to parse {key} value: {v} (unknown gateway mode {v})")),
+        }
+    }
+    if let Some(v) = opt_str(options, INHIBIT_IPV4_OPT)
+        && go_bool(v).is_none()
+    {
+        return Err(format!("failed to parse {INHIBIT_IPV4_OPT} value: {v} (strconv.ParseBool: parsing {v:?}: invalid syntax)"));
+    }
+    if isolated.contains(&true) && !internal {
+        return Err("gateway mode 'isolated' can only be used for an internal network".into());
+    }
+    if isolated[1] && ipv6 {
+        return Err(format!("Kiri does not support {GATEWAY_MODE6_OPT}=isolated yet: the bridge would still have its IPv6 address. Leave it out, or use an IPv4-only internal network with {GATEWAY_MODE4_OPT}=isolated"));
+    }
+    Ok(())
+}
+
 /// The options a network keeps, or why one of them cannot be applied. An
-/// empty bridge name is Docker's "unset" and is dropped.
+/// empty bridge name is Docker's "unset" and is dropped. An `enable_icc`
+/// that is not a boolean is refused, as Docker does, rather than left to
+/// mean the containers may reach each other.
 fn checked_options(options: serde_json::Value) -> Result<serde_json::Value, String> {
+    host_binding_in(&options)?;
     let serde_json::Value::Object(mut map) = options else { return Ok(serde_json::json!({})) };
+    if let Some(v) = map.get(ENABLE_ICC_OPT)
+        && v.as_str().and_then(go_bool).is_none()
+    {
+        return Err(format!("invalid value {v} for the network option {ENABLE_ICC_OPT}: expected true or false"));
+    }
     match map.get(BRIDGE_NAME_OPT).map(|v| v.as_str().unwrap_or("?")) {
         None => {}
         Some("") => {
@@ -418,7 +542,9 @@ pub struct Ipam {
 }
 
 pub fn in_subnet(ip: [u8; 4], subnet: [u8; 4], prefix: u8) -> bool {
-    let mask = if prefix == 0 { 0 } else { u32::MAX << (32 - prefix as u32) };
+    // `min(32)` because `networks.json` holds plain bytes; a prefix past /32
+    // must not panic the shift (the request path already refuses one).
+    let mask = if prefix == 0 { 0 } else { u32::MAX << (32 - prefix.min(32) as u32) };
     u32::from_be_bytes(ip) & mask == u32::from_be_bytes(subnet)
 }
 
@@ -508,6 +634,19 @@ fn parse_ipam6(c: &serde_json::Value, subnet: &str) -> Result<Ipam6, String> {
     Ok(Ipam6 { subnet: net, prefix, gateway, ip_range, aux })
 }
 
+/// Rejects subnet network (`host == 0`) and broadcast (`host == (u32::MAX >> prefix)`)
+/// addresses for IPAM gateway and auxiliary addresses on subnets with `prefix < 31`
+/// (guarding `prefix < 31` so `/31` and `/32` never overflow the shift).
+fn check_ipam_host_addr(ip: [u8; 4], net: [u8; 4], prefix: u8, what: &str, s: &str, subnet: &str) -> Result<(), String> {
+    if prefix < 31 {
+        let host = u32::from_be_bytes(ip).wrapping_sub(u32::from_be_bytes(net));
+        if host == 0 || host == (u32::MAX >> u32::from(prefix)) {
+            return Err(format!("invalid {what} {s}: it is the network or broadcast address of subnet {subnet}"));
+        }
+    }
+    Ok(())
+}
+
 /// The `IPAM` object of a network create request: the default driver, at
 /// most one IPv4 and one IPv6 pool.
 pub fn parse_ipam(v: &serde_json::Value) -> Result<Option<Ipam>, String> {
@@ -563,6 +702,7 @@ pub fn parse_ipam_both(v: &serde_json::Value) -> Result<(Option<Ipam>, Option<Ip
             if !inside(ip) {
                 return Err(format!("invalid {what} {s}: parent subnet {subnet} does not contain ip address {s}"));
             }
+            check_ipam_host_addr(ip, net, prefix, what, s, &subnet)?;
             Ok(ip)
         };
         let gateway = match field("Gateway") {
@@ -697,6 +837,11 @@ impl Networks {
         if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)) {
             return Err(format!("invalid network name {name:?}"));
         }
+        // `find` takes `default` for `bridge`, so a network by that name could
+        // never be reached or removed; Docker refuses it as predefined.
+        if name == "default" {
+            return Err("operation is not permitted on predefined default network".into());
+        }
         if self.find(name).is_some_and(|n| n.name == name) {
             return Err(format!("network with name {name} already exists"));
         }
@@ -704,6 +849,7 @@ impl Networks {
             return Err("invalid network config: IPv4 or IPv6 must be enabled".into());
         }
         let options = checked_options(s.options.clone())?;
+        checked_gateway_options(&options, s.internal, s.ipv6)?;
         if s.no_ipv4 && s.ipam.is_some() {
             return Err("invalid network config: an IPv4 subnet was given, but IPv4 is disabled (--ipv4=false)".into());
         }
@@ -866,21 +1012,29 @@ fn free_subnet_with(taken: &[([u8; 4], u8)], default_bridge: bool, host: &[HostN
 /// A subnet the host itself is on, outside Kiri's bridges: an on-link route
 /// or an interface's address, and the interface it is on. Or one Docker
 /// will take back when it starts (`docker_saved`): not on the host now.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Eq)]
 struct HostNet {
     net: u32,
     mask: u32,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    addr: [u8; 4],
     dev: String,
     saved: bool,
 }
 
+impl PartialEq for HostNet {
+    fn eq(&self, other: &Self) -> bool {
+        (self.net, self.mask, &self.dev, self.saved) == (other.net, other.mask, &other.dev, other.saved)
+    }
+}
+
 fn mask4(prefix: u8) -> u32 {
-    if prefix == 0 { 0 } else { u32::MAX << (32 - prefix as u32) }
+    if prefix == 0 { 0 } else { u32::MAX << (32 - prefix.min(32) as u32) }
 }
 
 impl HostNet {
     fn new(dev: &str, addr: [u8; 4], mask: u32) -> HostNet {
-        HostNet { net: u32::from_be_bytes(addr) & mask, mask, dev: dev.to_owned(), saved: false }
+        HostNet { net: u32::from_be_bytes(addr) & mask, mask, addr, dev: dev.to_owned(), saved: false }
     }
 
     /// Shares any address with `subnet`: a new subnet keeps clear of it.
@@ -1038,6 +1192,16 @@ fn host_networks() -> Vec<HostNet> {
     Vec::new()
 }
 
+#[cfg(target_os = "linux")]
+pub(super) fn host_interface_ipv4() -> Vec<(String, std::net::Ipv4Addr)> {
+    host_addrs().into_iter().map(|h| (h.dev, std::net::Ipv4Addr::from(h.addr))).collect()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) fn host_interface_ipv4() -> Vec<(String, std::net::Ipv4Addr)> {
+    Vec::new()
+}
+
 /// The subnets this machine's interfaces have addresses on, outside Kiri's
 /// bridges and loopback. An address stays on an interface whose route is
 /// gone (a `noprefixroute` one) or not yet there, so this catches what the
@@ -1169,6 +1333,106 @@ mod tests {
         assert!(bad(serde_json::json!({"Subnet": "10.5.0.0/24", "IPRange": "10.5.0.0/16"})).contains("ip-range"));
         assert!(bad(serde_json::json!({"Subnet": "10.5.0.0/24", "AuxiliaryAddresses": {"a": "10.9.0.1"}})).contains("auxiliary address a"));
         assert!(parse_ipam(&serde_json::json!({"Driver": "other"})).is_err());
+        // A subnet too small for the arithmetic (a /0 could panic the size
+        // shift; a /31 or /32 has no room for a gateway and a container) and
+        // an ip-range outside the subnet are refused, as Docker does.
+        assert_eq!(bad(serde_json::json!({"Subnet": "0.0.0.0/0"})), "invalid subnet 0.0.0.0/0: Kiri supports prefixes from /8 to /30");
+        assert_eq!(bad(serde_json::json!({"Subnet": "10.5.0.0/31"})), "invalid subnet 10.5.0.0/31: Kiri supports prefixes from /8 to /30");
+        assert_eq!(bad(serde_json::json!({"Subnet": "10.5.0.0/32"})), "invalid subnet 10.5.0.0/32: Kiri supports prefixes from /8 to /30");
+        assert!(bad(serde_json::json!({"Subnet": "10.5.0.0/24", "IPRange": "10.6.0.0/24"})).contains("parent subnet 10.5.0.0/24 does not contain ip-range"));
+    }
+
+    /// A /30, the smallest user subnet the request path takes, still creates
+    /// and hands out its one container address; its `--ip-range` picks it.
+    #[test]
+    fn the_smallest_allowed_subnet_still_creates_and_allocates() {
+        let (mut n, dir) = nets();
+        let ipam = parse_ipam(&serde_json::json!({"Config": [{"Subnet": "10.6.0.0/30", "IPRange": "10.6.0.2/32"}]})).unwrap().unwrap();
+        let net = n.create("tiny", Settings { ipam: Some(ipam), ..Default::default() }).unwrap();
+        assert_eq!((net.subnet, net.prefix), ([10, 6, 0, 0], 30));
+        assert!(net.check_static([10, 6, 0, 2]).is_ok());
+        assert!(net.check_static([10, 6, 0, 0]).is_err());
+        assert!(net.check_static([10, 6, 0, 3]).is_err());
+        assert_eq!(n.allocate_avoiding("tiny", &[]), Some([10, 6, 0, 2]));
+        assert_eq!(n.allocate_avoiding("tiny", &[]), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Malformed or hand-edited `networks.json` records (prefixes at 0 or past
+    /// /32 and /128, out-of-subnet `ip_range`s, or unaligned subnets near
+    /// `u32::MAX` / `u128::MAX`) never panic shifts or wrap into bad addresses.
+    #[test]
+    fn malformed_saved_network_fields_do_not_panic_or_hand_out_bad_ips() {
+        assert_eq!(mask6(0), 0);
+        assert_eq!(mask6(64), u128::MAX << 64);
+        assert_eq!(mask6(128), u128::MAX);
+        assert_eq!(mask6(129), 0);
+        assert_eq!(mask6(255), 0);
+        assert!(!in_subnet6([0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], [0xfd, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 200));
+
+        assert!(in_subnet([10, 5, 0, 1], [10, 5, 0, 1], 33));
+        assert!(!in_subnet([10, 5, 0, 2], [10, 5, 0, 1], 200));
+        assert_eq!(mask4(200), u32::MAX);
+
+        // IPv4: prefixes /31, /32, /33, /255 never underflow `size - 2` or panic shifts.
+        for bad_prefix in [31u8, 32, 33, 255] {
+            let mut n = net(Some(Ipam { subnet: [10, 5, 0, 0], prefix: 24, gateway: None, ip_range: None, aux: BTreeMap::new() }));
+            n.prefix = bad_prefix;
+            assert_eq!(n.allocate_avoiding(&[]), None, "prefix /{bad_prefix}");
+            assert!(n.check_static([10, 5, 0, 0]).is_err(), "prefix /{bad_prefix}");
+            assert!(n.check_static([10, 5, 0, 1]).is_err(), "prefix /{bad_prefix}");
+        }
+
+        // IPv4: /0 and unaligned subnet near `u32::MAX` never panic, wrap, or spin.
+        let mut slash0 = net(Some(Ipam { subnet: [0, 0, 0, 0], prefix: 24, gateway: Some([0, 0, 0, 1]), ip_range: None, aux: BTreeMap::new() }));
+        slash0.subnet = [0, 0, 0, 0];
+        slash0.prefix = 0;
+        assert_eq!(slash0.allocate_avoiding(&[]), Some([0, 0, 0, 2]));
+        assert!(slash0.check_static([0, 0, 0, 0]).is_err());
+        assert!(slash0.check_static([255, 255, 255, 255]).is_err());
+        assert!(slash0.check_static([0, 0, 0, 2]).is_ok());
+
+        let mut high4 = net(Some(Ipam { subnet: [10, 5, 0, 0], prefix: 24, gateway: None, ip_range: None, aux: BTreeMap::new() }));
+        high4.subnet = [255, 255, 255, 253];
+        high4.gateway = [255, 255, 255, 254];
+        high4.prefix = 0;
+        assert_eq!(high4.allocate_avoiding(&[]), Some([255, 255, 255, 255]));
+        assert_eq!(high4.allocate_avoiding(&[]), None, "stops at u32::MAX without wrapping or spinning");
+
+        // IPv4: `ip_range` below or above `subnet`, or with prefix > 32.
+        for range in [([10, 4, 0, 0], 24), ([10, 6, 0, 0], 24)] {
+            let mut n = net(Some(Ipam { subnet: [10, 5, 0, 0], prefix: 24, gateway: None, ip_range: Some(range), aux: BTreeMap::new() }));
+            assert_eq!(n.allocate_avoiding(&[]), None, "{range:?}");
+        }
+        let mut bad_rp = net(Some(Ipam { subnet: [10, 5, 0, 0], prefix: 24, gateway: None, ip_range: Some(([10, 5, 0, 9], 200)), aux: BTreeMap::new() }));
+        assert_eq!(bad_rp.allocate_avoiding(&[]), Some([10, 5, 0, 9]));
+        assert_eq!(bad_rp.allocate_avoiding(&[]), None);
+
+        // IPv6: `ip_range` outside `subnet` (below and above, including /0 and /200)
+        // and unaligned `subnet` near `u128::MAX` (`base.checked_add(h)` guard).
+        let mk_v6 = |subnet: [u8; 16], prefix: u8, gateway: [u8; 16], ip_range: Option<([u8; 16], u8)>| V6 {
+            subnet,
+            prefix,
+            gateway,
+            user_subnet: true,
+            ip_range,
+            aux: BTreeMap::new(),
+            used: BTreeSet::new(),
+        };
+        let s5 = parse_ip6("fd00:5::").unwrap();
+        let g5 = parse_ip6("fd00:5::1").unwrap();
+        let s4 = parse_ip6("fd00:4::").unwrap();
+        let s6 = parse_ip6("fd00:6::").unwrap();
+        assert_eq!(mk_v6(s5, 128, g5, None).allocate_avoiding(&[]), None);
+        assert_eq!(mk_v6(s5, 64, g5, Some((s4, 64))).allocate_avoiding(&[]), None);
+        assert_eq!(mk_v6(s5, 0, g5, Some((s4, 64))).allocate_avoiding(&[]), None);
+        assert_eq!(mk_v6(s5, 200, g5, Some((s4, 200))).allocate_avoiding(&[]), None);
+        assert_eq!(mk_v6(s5, 64, g5, Some((s6, 64))).allocate_avoiding(&[]), None);
+
+        let mut near_max = mk_v6((u128::MAX - 2).to_be_bytes(), 64, (u128::MAX - 1).to_be_bytes(), None);
+        assert_eq!(near_max.allocate_avoiding(&[]), Some(u128::MAX.to_be_bytes()));
+        assert_eq!(near_max.allocate_avoiding(&[]), None, "checked_add stops past u128::MAX");
+        assert_eq!(mk_v6([0xff; 16], 64, [0; 16], None).allocate_avoiding(&[]), None);
     }
 
     #[test]
@@ -1557,5 +1821,112 @@ mod tests {
         let mut b = net(None);
         b.name = "bridge".into();
         assert!(b.check_static([10, 5, 0, 10]).unwrap_err().contains("user defined networks only"));
+    }
+
+    #[test]
+    fn gateway_and_aux_are_never_the_network_or_broadcast_address_and_slash31_slash32_never_panic() {
+        let bad = |cfg: serde_json::Value| parse_ipam(&serde_json::json!({"Config": [cfg]})).unwrap_err();
+        assert!(bad(serde_json::json!({"Subnet": "10.5.0.0/24", "Gateway": "10.5.0.255"})).contains("broadcast"));
+        assert!(bad(serde_json::json!({"Subnet": "10.5.0.0/24", "Gateway": "10.5.0.0"})).contains("broadcast"));
+        assert!(bad(serde_json::json!({"Subnet": "10.5.0.0/24", "AuxiliaryAddresses": {"r": "10.5.0.0"}})).contains("auxiliary address r"));
+        assert!(bad(serde_json::json!({"Subnet": "10.5.0.0/24", "AuxiliaryAddresses": {"r": "10.5.0.255"}})).contains("auxiliary address r"));
+        assert!(bad(serde_json::json!({"Subnet": "10.4.0.0/30", "Gateway": "10.4.0.3"})).contains("broadcast"));
+
+        let ok = |g: &str, s: &str| parse_ipam(&serde_json::json!({"Config": [{"Subnet": s, "Gateway": g}]})).unwrap().unwrap().gateway;
+        assert_eq!(ok("10.5.0.1", "10.5.0.0/24"), Some([10, 5, 0, 1]));
+        assert_eq!(ok("10.5.0.254", "10.5.0.0/24"), Some([10, 5, 0, 254]));
+        assert_eq!(ok("10.4.0.2", "10.4.0.0/30"), Some([10, 4, 0, 2]));
+
+        assert!(bad(serde_json::json!({"Subnet": "10.5.0.0/31", "Gateway": "10.5.0.0"})).contains("prefixes from /8 to /30"));
+        assert!(bad(serde_json::json!({"Subnet": "10.5.0.1/32", "Gateway": "10.5.0.1"})).contains("prefixes from /8 to /30"));
+        for prefix in [31u8, 32, 33, 255] {
+            assert_eq!(check_ipam_host_addr([10, 5, 0, 0], [10, 5, 0, 0], prefix, "gateway", "10.5.0.0", "10.5.0.0/32"), Ok(()));
+            assert_eq!(check_ipam_host_addr([10, 5, 0, 1], [10, 5, 0, 0], prefix, "gateway", "10.5.0.1", "10.5.0.0/31"), Ok(()));
+        }
+        assert!(check_ipam_host_addr([0, 0, 0, 0], [0, 0, 0, 0], 0, "gateway", "0.0.0.0", "0.0.0.0/0").is_err());
+        assert!(check_ipam_host_addr([255, 255, 255, 255], [0, 0, 0, 0], 0, "gateway", "255.255.255.255", "0.0.0.0/0").is_err());
+    }
+
+    #[test]
+    fn a_network_cannot_be_named_default() {
+        let (mut n, dir) = nets();
+        let e = n.create("default", Settings::default()).unwrap_err();
+        assert!(e.contains("predefined default network"), "{e}");
+        assert!(!n.all().iter().any(|x| x.name == "default"));
+        n.create("default2", Settings::default()).unwrap();
+        assert_eq!(n.find("default2").map(|x| x.name.as_str()), Some("default2"));
+        n.remove("default2").unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn host_binding_option_treats_empty_as_unset_and_validates_ipv4() {
+        let (mut n, dir) = nets();
+        let opts = |v: serde_json::Value| Settings { options: serde_json::json!({HOST_BINDING_OPT: v}), ..Default::default() };
+        let made = n.create("lo", opts("127.0.0.1".into())).unwrap();
+        assert_eq!(made.options, serde_json::json!({HOST_BINDING_OPT: "127.0.0.1"}));
+        assert_eq!(made.host_binding_ip(), Ok(Some("127.0.0.1".parse().unwrap())));
+
+        let empty = n.create("unset", opts("".into())).unwrap();
+        assert_eq!(empty.host_binding_ip(), Ok(None), "empty host_binding_ipv4 is unset (default 0.0.0.0)");
+
+        let any = n.create("any4", opts("0.0.0.0".into())).unwrap();
+        assert_eq!(any.host_binding_ip(), Ok(Some("0.0.0.0".parse().unwrap())));
+
+        for bad in [serde_json::json!("nope"), serde_json::json!("::1"), serde_json::json!("[::1]"), serde_json::json!("::ffff:10.0.0.1"), serde_json::json!(" 127.0.0.1"), serde_json::json!(1), serde_json::Value::Null] {
+            let e = n.create("bad", opts(bad.clone())).unwrap_err();
+            assert!(e.contains(HOST_BINDING_OPT), "{bad}: {e}");
+            assert!(n.find("bad").is_none());
+        }
+        assert_eq!(n.create("plain", Settings::default()).unwrap().host_binding_ip(), Ok(None));
+        let mut old = made.clone();
+        old.options[HOST_BINDING_OPT] = "garbage".into();
+        assert!(old.host_binding_ip().is_err(), "a stored bad value fails closed");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn enable_icc_false_is_read_and_a_bad_value_refused() {
+        let (mut n, dir) = nets();
+        let opts = |v: &str| Settings { options: serde_json::json!({ENABLE_ICC_OPT: v}), ..Default::default() };
+        assert!(n.create("iccoff", opts("false")).unwrap().icc_disabled());
+        assert!(n.create("iccoff0", opts("0")).unwrap().icc_disabled());
+        assert!(n.create("iccofft", opts("False")).unwrap().icc_disabled());
+        assert!(!n.create("iccon", opts("true")).unwrap().icc_disabled());
+        assert!(!n.create("plain", Settings::default()).unwrap().icc_disabled());
+        let e = n.create("iccbad", opts("no")).unwrap_err();
+        assert!(e.contains("invalid value \"no\" for the network option com.docker.network.bridge.enable_icc"), "{e}");
+        assert!(n.find("iccbad").is_none(), "nothing made");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_isolated_gateway_is_for_internal_networks_only() {
+        let (mut n, dir) = nets();
+        let with = |internal: bool, opts: serde_json::Value| Settings { internal, options: opts, ..Default::default() };
+        let iso = n.create("iso", with(true, serde_json::json!({GATEWAY_MODE4_OPT: "isolated"}))).unwrap();
+        assert!(iso.no_gateway4());
+        assert!(n.create("inhibit", with(true, serde_json::json!({INHIBIT_IPV4_OPT: "true"}))).unwrap().no_gateway4());
+        assert!(!n.create("inhibit-off", with(true, serde_json::json!({INHIBIT_IPV4_OPT: "false"}))).unwrap().no_gateway4());
+        assert!(!n.create("plain-internal", with(true, serde_json::json!({}))).unwrap().no_gateway4());
+        assert!(!n.create("inhibit-outside", with(false, serde_json::json!({INHIBIT_IPV4_OPT: "true"}))).unwrap().no_gateway4());
+        for mode in ["nat", "nat-unprotected", "routed"] {
+            let made = n.create(&format!("m-{mode}"), with(false, serde_json::json!({GATEWAY_MODE4_OPT: mode}))).unwrap();
+            assert!(!made.no_gateway4() && made.options[GATEWAY_MODE4_OPT] == mode, "{mode}");
+        }
+        let refused = [
+            (with(false, serde_json::json!({GATEWAY_MODE4_OPT: "isolated"})), "gateway mode 'isolated' can only be used for an internal network".to_owned()),
+            (with(false, serde_json::json!({GATEWAY_MODE6_OPT: "isolated"})), "gateway mode 'isolated' can only be used for an internal network".to_owned()),
+            (with(true, serde_json::json!({GATEWAY_MODE4_OPT: "closed"})), format!("failed to parse {GATEWAY_MODE4_OPT} value: closed (unknown gateway mode closed)")),
+            (with(true, serde_json::json!({INHIBIT_IPV4_OPT: "yes"})), format!("failed to parse {INHIBIT_IPV4_OPT} value: yes (strconv.ParseBool: parsing \"yes\": invalid syntax)")),
+        ];
+        for (i, (settings, want)) in refused.into_iter().enumerate() {
+            assert_eq!(n.create(&format!("bad{i}"), settings).unwrap_err(), want);
+            assert!(n.find(&format!("bad{i}")).is_none(), "nothing made");
+        }
+        let e = n.create("iso6", Settings { internal: true, options: serde_json::json!({GATEWAY_MODE6_OPT: "isolated"}), ..v6(None) }).unwrap_err();
+        assert!(e.starts_with("Kiri does not support com.docker.network.bridge.gateway_mode_ipv6=isolated yet"), "{e}");
+        assert!(n.create("iso6-v4only", with(true, serde_json::json!({GATEWAY_MODE4_OPT: "isolated", GATEWAY_MODE6_OPT: "isolated"}))).unwrap().no_gateway4());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

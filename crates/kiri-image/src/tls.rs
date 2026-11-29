@@ -1,41 +1,31 @@
 //! What a registry connection trusts, decided as Docker decides it: the
-//! system's certificate store (where a company's CA goes, with
-//! update-ca-certificates or into the Keychain), and for one registry the
+//! merged roots of crate::roots (the system's certificate store, where a
+//! company's CA goes, with update-ca-certificates or into the Keychain, and
+//! the bundled set), and for one registry the
 //! files in `certs.d/<host>/`: `*.crt` CAs, and a `*.cert` with its `*.key`
 //! to sign in with a client certificate. Built-in roots alone turned away
 //! every registry whose certificate a private CA signed.
 
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use ureq::tls::{Certificate, ClientCert, PemItem, PrivateKey, RootCerts, TlsConfig};
 
-/// The system's trusted roots, read once.
-static SYSTEM: LazyLock<Vec<Certificate<'static>>> = LazyLock::new(|| {
-    let found = rustls_native_certs::load_native_certs();
-    if found.certs.is_empty() {
-        eprintln!("kiri: no CA certificates in the system store; using the built-in roots");
-    }
-    found.certs.iter().map(|c| Certificate::from_der(c.as_ref()).to_owned()).collect()
-});
-
 /// A `certs.d` file, with what tells a changed one apart.
 pub(crate) type HostFile = (PathBuf, u64, Option<SystemTime>);
 
-/// The TLS settings for a registry without files of its own.
+/// The TLS settings for a registry without files of its own: the merged
+/// roots (crate::roots), as every other verified agent.
 pub(crate) fn default_config() -> TlsConfig {
-    TlsConfig::builder().root_certs(roots(&SYSTEM, &[])).build()
+    crate::connect::tls_config(&crate::roots::trusted())
 }
 
-/// The system's roots and `extra`; the built-in Mozilla roots on a system
-/// with no store and nothing extra, so such a system still pulls from
-/// public registries.
-fn roots(system: &[Certificate<'static>], extra: &[Certificate<'static>]) -> RootCerts {
-    if system.is_empty() && extra.is_empty() {
-        return RootCerts::WebPki;
-    }
-    RootCerts::new_with_certs(&[system, extra].concat())
+/// The merged roots and `extra` after them.
+fn roots(extra: &[Certificate<'static>]) -> RootCerts {
+    let mut all: Vec<Certificate<'static>> = crate::roots::trusted().iter().map(|c| Certificate::from_der(c.as_ref()).to_owned()).collect();
+    all.extend(extra.iter().cloned());
+    RootCerts::Specific(Arc::new(all))
 }
 
 /// Where Docker looks for a registry's certificates: the engine's directory,
@@ -103,7 +93,12 @@ pub(crate) fn host_config(files: &[HostFile]) -> Result<TlsConfig, String> {
             _ => {}
         }
     }
-    Ok(TlsConfig::builder().root_certs(roots(&SYSTEM, &cas)).client_cert(client).build())
+    Ok(TlsConfig::builder()
+        .root_certs(roots(&cas))
+        .client_cert(client)
+        // ureq is built without a default provider (Cargo.toml).
+        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .build())
 }
 
 /// Every certificate in a PEM file.
@@ -239,7 +234,7 @@ pub fn presented_chain(host: &str) -> Result<Vec<Vec<u8>>, String> {
     use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
     use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
     use std::net::ToSocketAddrs;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
 
     #[derive(Debug)]
     struct Record(Mutex<Vec<Vec<u8>>>, Arc<rustls::crypto::CryptoProvider>);
@@ -464,12 +459,12 @@ mod tests {
     }
 
     #[test]
-    fn a_ca_file_is_trusted_beside_the_system() {
+    fn a_ca_file_is_trusted_beside_the_merged_roots() {
         let dir = temp("ca");
         std::fs::write(dir.join("ca.crt"), include_bytes!("../testdata/tls/ca.crt")).unwrap();
         let config = host_config(&host_files(std::slice::from_ref(&dir.parent().unwrap().to_path_buf()), dir.file_name().unwrap().to_str().unwrap())).unwrap();
         let RootCerts::Specific(certs) = config.root_certs() else { panic!("no specific roots") };
-        assert_eq!(certs.len(), SYSTEM.len() + 1);
+        assert_eq!(certs.len(), crate::roots::trusted().len() + 1);
         assert_eq!(certs.last().unwrap().der(), certificates(include_bytes!("../testdata/tls/ca.crt"))[0].der());
         assert!(config.client_cert().is_none());
         let _ = std::fs::remove_dir_all(dir);
@@ -489,9 +484,10 @@ mod tests {
     }
 
     #[test]
-    fn no_system_store_and_nothing_extra_keeps_the_built_in_roots() {
-        assert!(matches!(roots(&[], &[]), RootCerts::WebPki));
-        let ca = certificates(include_bytes!("../testdata/tls/ca.crt"));
-        assert!(matches!(roots(&[], &ca), RootCerts::Specific(c) if c.len() == 1));
+    fn a_registry_without_files_trusts_the_merged_roots() {
+        let config = default_config();
+        let RootCerts::Specific(certs) = config.root_certs() else { panic!("no specific roots") };
+        assert_eq!(certs.len(), crate::roots::trusted().len());
+        assert!(!certs.is_empty());
     }
 }

@@ -28,13 +28,25 @@ use super::api::{self, Next};
 use super::engine::{Engine, Error, ExecConfig, Status};
 use super::http::{self, Request};
 
-/// The image buildx's docker-container driver runs, by the tag it uses: an
-/// image already pulled under it is used as it is.
+/// The image buildx's docker-container driver runs, by the tag it uses.
 pub const IMAGE: &str = "moby/buildkit:buildx-stable-1";
 /// What a fresh pull fetches: that tag's index on 2026-10-30 (BuildKit
 /// 0.2x), pinned so every Kiri builds with the same BuildKit. Stored under
-/// [`IMAGE`]. Moving the pin changes nothing for an image already pulled.
+/// [`IMAGE`].
 const PINNED: &str = "moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea";
+/// Verified `linux/amd64` and `linux/arm64` config digests of [`PINNED`].
+const PINNED_CONFIGS: [&str; 2] = [
+    "sha256:27933730df224df80c41f4e5a9b33fa78831a79fd31903df3bb7deb49363422f",
+    "sha256:f27f9c00a3aca2c219642d1500610eade3ddcb6b873ea8847852ab156663d32f",
+];
+
+fn is_pinned(store: &kiri_image::Store, i: &kiri_image::Image) -> bool {
+    PINNED_CONFIGS.contains(&i.config_digest.as_str()) && store.check_image(i).is_ok()
+}
+
+fn container_is_pinned(engine: &Engine, id: &str) -> bool {
+    engine.with(id, |c| PINNED_CONFIGS.contains(&c.spec.image_id.as_str())).unwrap_or(false)
+}
 /// Marks the container as Kiri's builder. It stays in `docker ps`, as
 /// buildx's does on any engine.
 const LABEL: &str = "dev.kiri.builder";
@@ -105,17 +117,39 @@ fn default_cache(disk: u64) -> u64 {
     if disk == 0 { 20 * GB } else { (disk / 10).clamp(GB, 20 * GB) }
 }
 
+fn cache_limit_from(gb: Option<u64>, disk: impl FnOnce() -> u64) -> u64 {
+    gb.filter(|g| *g > 0).map_or_else(|| default_cache(disk()), |g| g.saturating_mul(GB))
+}
+
 /// The build cache's cap in bytes: `KIRI_BUILD_CACHE_GB`, else Settings,
 /// else [`default_cache`]. BuildKit's garbage collector keeps the cache under it.
 pub fn cache_limit() -> u64 {
     let gb = std::env::var("KIRI_BUILD_CACHE_GB").ok().and_then(|v| v.parse::<u64>().ok()).or_else(|| settings()["cache_gb"].as_u64());
-    gb.filter(|g| *g > 0).map_or_else(|| default_cache(disk_total()), |g| g * GB)
+    cache_limit_from(gb, disk_total)
 }
 
 /// Seconds without a build before the builder stops: `KIRI_BUILDER_IDLE_SECS`,
 /// else Settings, else five minutes. 0 keeps it running.
 pub fn idle_secs() -> u64 {
     std::env::var("KIRI_BUILDER_IDLE_SECS").ok().and_then(|v| v.parse().ok()).or_else(|| settings()["idle_secs"].as_u64()).unwrap_or(300)
+}
+
+/// Entitlements a build may be granted beyond `network.host` (Settings
+/// `entitlements`, as dockerd's `builder.entitlements`): none by default,
+/// so `--allow security.insecure` is refused unless the user turned it on.
+pub fn entitlements_setting() -> Vec<String> {
+    settings()["entitlements"].as_array().into_iter().flatten().filter_map(|e| e.as_str().map(str::to_owned)).collect()
+}
+
+/// Whether `kiri build` tries Kiri's own builder first (Settings `native`,
+/// `kiri builder use forge|buildkit`): on by default. A build's
+/// `--builder` and `KIRI_NATIVE_BUILD` come first (nativebuild.rs).
+pub fn native_setting() -> bool {
+    native_of(&settings())
+}
+
+fn native_of(settings: &Value) -> bool {
+    settings["native"].as_bool().unwrap_or(true)
 }
 
 /// buildkitd.toml, written at each start: the garbage collector's limits.
@@ -133,15 +167,41 @@ fn config_toml(limit: u64, registries: &str) -> String {
 pub fn settings_report(engine: &Engine) -> Value {
     let s = settings();
     let state = find(engine).map(|(_, st)| st.as_str()).unwrap_or("none");
+    let forge = crate::forge_mgr::status_json(super::state_dir().ok().as_deref());
     json!({
         "cache_gb": s["cache_gb"], "default_cache_gb": default_cache(disk_total()) / GB, "cache_limit": cache_limit(),
-        "idle_secs": idle_secs(), "image": IMAGE, "container": container_name(), "volume": volume_name(), "state": state,
+        "idle_secs": idle_secs(), "native": native_setting(), "native_env": std::env::var("KIRI_NATIVE_BUILD").ok(), "image": IMAGE, "container": container_name(), "volume": volume_name(), "state": state,
         "overridden": std::env::var_os("KIRI_BUILD_CACHE_GB").is_some() || std::env::var_os("KIRI_BUILDER_IDLE_SECS").is_some(),
+        "forge": forge,
     })
 }
 
-/// `POST /kiri/builder` `{"cache_gb": 20 | null, "idle_secs": 300}`: null or
-/// 0 is the default cap. Used from the builder's next start.
+/// `GET /kiri/builder/check`: checks the standalone `kiri-forge` release feed.
+pub fn check_forge_update() -> Result<Value, Error> {
+    let c = crate::forge_mgr::check_update().map_err(Error::Io)?;
+    Ok(json!({
+        "installed": c.installed,
+        "current": c.current,
+        "latest": c.latest,
+        "update_available": c.update_available,
+        "notes": c.notes,
+        "notes_url": c.notes_url,
+        "size": c.size,
+    }))
+}
+
+/// `POST /kiri/builder/update`: downloads, verifies, and atomically installs
+/// the latest `kiri-forge` binary, hot-swapping any running worker.
+pub fn update_forge(engine: &Engine) -> Result<Value, Error> {
+    let bin = crate::forge_mgr::install_latest().map_err(Error::Io)?;
+    let mut rep = settings_report(engine);
+    rep["updated_to"] = json!(bin.version);
+    Ok(rep)
+}
+
+/// `POST /kiri/builder` `{"cache_gb": 20 | null, "idle_secs": 300, "native":
+/// true}`: null or 0 is the default cap, used from the builder's next start;
+/// `native` from the next `kiri build`.
 pub fn set_settings(req: &Request) -> Result<(), Error> {
     let body: Value = serde_json::from_slice(&req.body).map_err(|e| Error::BadRequest(format!("invalid JSON: {e}")))?;
     let mut s = settings();
@@ -156,6 +216,11 @@ pub fn set_settings(req: &Request) -> Result<(), Error> {
             s["cache_gb"] = if gb == 0 { Value::Null } else { gb.into() };
         }
     }
+    match &body["native"] {
+        Value::Null => {}
+        Value::Bool(b) => s["native"] = (*b).into(),
+        _ => return Err(Error::BadRequest("native must be true or false".into())),
+    }
     if !body["idle_secs"].is_null() {
         s["idle_secs"] = body["idle_secs"].as_u64().filter(|v| *v <= 7 * 86400).ok_or_else(|| Error::BadRequest("idle_secs must be 0 to 604800".into()))?.into();
     }
@@ -166,14 +231,15 @@ pub fn set_settings(req: &Request) -> Result<(), Error> {
 
 // --- The container -------------------------------------------------------
 
-/// The BuildKit image, pulled (by [`PINNED`]) if it isn't here yet.
+/// The BuildKit image, pulled (by [`PINNED`]) if missing or if any local
+/// [`IMAGE`] tag does not match [`PINNED_CONFIGS`] and its verified layers.
 fn ensure_image(engine: &Engine, say: &mut dyn FnMut(&str)) -> Result<kiri_image::Image, Error> {
-    if let Some(i) = engine.image(IMAGE)? {
+    if let Some(i) = engine.image(IMAGE)?.filter(|i| is_pinned(&engine.store, i)) {
         return Ok(i);
     }
     let _p = PULL.lock().unwrap_or_else(|e| e.into_inner());
     // Pulled meanwhile by whoever had the lock.
-    if let Some(i) = engine.image(IMAGE)? {
+    if let Some(i) = engine.image(IMAGE)?.filter(|i| is_pinned(&engine.store, i)) {
         return Ok(i);
     }
     say(&format!("Pulling {IMAGE} for Kiri's builder"));
@@ -181,21 +247,30 @@ fn ensure_image(engine: &Engine, say: &mut dyn FnMut(&str)) -> Result<kiri_image
     let pulled = Client::new()
         .pull(&engine.store, &reference, &Platform::host_linux(), &|_| {})
         .map_err(|e| Error::Io(io::Error::other(format!("pulling {IMAGE}: {e}"))))?;
+    if !is_pinned(&engine.store, &pulled) {
+        let _ = engine.store.remove_image(&pulled.name);
+        return Err(Error::Io(io::Error::other(format!("pulled {PINNED} did not match pinned BuildKit config"))));
+    }
     let name = Reference::parse(IMAGE).map(|r| r.short()).unwrap_or_else(|_| IMAGE.to_owned());
-    engine.store.put_image(kiri_image::Image { name: name.clone(), ..pulled.clone() })?;
+    engine.store.put_image(pulled.tagged(name.clone()))?;
     // Known by its tag only: the blobs stay, the tagged record uses them.
     if pulled.name != name {
         let _ = engine.store.remove_image(&pulled.name);
     }
     engine.emit_image("pull", &pulled.config_digest, &name);
-    engine.image(IMAGE)?.ok_or_else(|| Error::Io(io::Error::other(format!("{IMAGE} vanished after its pull"))))
+    engine
+        .image(IMAGE)?
+        .filter(|i| is_pinned(&engine.store, i))
+        .ok_or_else(|| Error::Io(io::Error::other(format!("{IMAGE} vanished after its pull"))))
 }
 
 /// The body of the builder's create: what buildx's docker-container driver
 /// makes (privileged, the state volume at /var/lib/buildkit, the same
-/// buildkitd flag), without a restart policy, since it starts on demand.
-fn create_body() -> Value {
-    json!({
+/// buildkitd flag), without a restart policy, since it starts on demand,
+/// keeping network, DNS and environment options when buildx creates the
+/// builder container (`--driver-opt network=host`, `env.*`, #209).
+fn create_body_from(requested: Option<&Value>) -> Value {
+    let mut body = json!({
         "Image": IMAGE,
         "Cmd": ["--allow-insecure-entitlement=network.host"],
         "Labels": {LABEL: "1"},
@@ -204,16 +279,39 @@ fn create_body() -> Value {
             "Mounts": [{"Type": "volume", "Source": volume_name(), "Target": "/var/lib/buildkit"}],
             "RestartPolicy": {"Name": "no"},
         },
-    })
+    });
+    if let Some(req) = requested {
+        if let Some(env) = req.get("Env").filter(|v| v.is_array()) {
+            body["Env"] = env.clone();
+        }
+        let host = &req["HostConfig"];
+        if let Some(mode) = host["NetworkMode"].as_str().filter(|m| !m.is_empty() && *m != "default") {
+            body["HostConfig"]["NetworkMode"] = json!(mode);
+        }
+        for key in ["Dns", "DnsSearch", "DnsOptions", "ExtraHosts"] {
+            if let Some(val) = host.get(key).filter(|v| v.is_array()) {
+                body["HostConfig"][key] = val.clone();
+            }
+        }
+    }
+    body
 }
 
 fn create(engine: &Engine, say: &mut dyn FnMut(&str)) -> Result<String, Error> {
+    create_with(engine, None, say)
+}
+
+fn create_with(engine: &Engine, requested: Option<&Value>, say: &mut dyn FnMut(&str)) -> Result<String, Error> {
     ensure_image(engine, say)?;
     let name = container_name();
-    let req = Request::internal("POST", "/containers/create", &[("name", &name)], create_body().to_string().into_bytes());
+    let req = Request::internal("POST", "/containers/create", &[("name", &name)], create_body_from(requested).to_string().into_bytes());
     let made = api::create(&req, engine)?;
-    crate::diag::info!("builder created", name = name);
     let id = made["Id"].as_str().unwrap_or_default().to_owned();
+    if !container_is_pinned(engine, &id) {
+        let _ = engine.remove(&id, true, false);
+        return Err(Error::Conflict(format!("builder container {name} did not resolve to pinned {IMAGE}")));
+    }
+    crate::diag::info!("builder created", name = name);
     // Before its first start, whoever starts it (buildx, for one).
     let _ = write_config(engine, &id);
     Ok(id)
@@ -228,9 +326,22 @@ fn create(engine: &Engine, say: &mut dyn FnMut(&str)) -> Result<String, Error> {
 pub fn start(engine: &Engine, key: &str) -> Option<Result<(), Error>> {
     // One lookup for a start of any other container.
     let Ok(true) = engine.with(key, |c| c.name == container_name()) else { return None };
+    if !container_is_pinned(engine, key)
+        && let Err(e) = ensure_image(engine, &mut |_| {})
+    {
+        return Some(Err(e));
+    }
     start_with(
         &ENSURE,
-        || find(engine).map(|(id, st)| (id, st == Status::Running)),
+        || {
+            let (id, st) = find(engine)?;
+            if container_is_pinned(engine, &id) {
+                return Some(Ok((id, st == Status::Running)));
+            }
+            crate::diag::warn!("replacing unpinned builder container before start", id = &id[..id.len().min(12)]);
+            let _ = engine.remove(&id, true, false);
+            Some(create(engine, &mut |_| {}).map(|new_id| (new_id, false)))
+        },
         |id| write_config(engine, id),
         |id| {
             let started = engine.start(id);
@@ -244,12 +355,15 @@ pub fn start(engine: &Engine, key: &str) -> Option<Result<(), Error>> {
 
 fn start_with(
     lock: &Mutex<()>,
-    find: impl FnOnce() -> Option<(String, bool)>,
+    find: impl FnOnce() -> Option<Result<(String, bool), Error>>,
     write: impl FnOnce(&str) -> Result<(), Error>,
     start: impl FnOnce(&str) -> Result<(), Error>,
 ) -> Option<Result<(), Error>> {
     let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
-    let (id, running) = find()?;
+    let (id, running) = match find()? {
+        Ok(found) => found,
+        Err(e) => return Some(Err(e)),
+    };
     if !running && let Err(e) = write(&id) {
         return Some(Err(e));
     }
@@ -257,28 +371,36 @@ fn start_with(
 }
 
 /// What the builder's registry tables come from: daemon.json's settings,
-/// and the registries the store's images came from that those settings
-/// reach without verified TLS (a network entry covers a registry only once
-/// an image from it is pulled).
+/// the registries mirrored from Kiri's store, those reached without verified
+/// TLS, and whether the builder runs on the host network.
 #[derive(Debug, PartialEq)]
 struct Registries {
     config: std::sync::Arc<kiri_image::RegistryConfig>,
+    mirrored: Vec<String>,
     unverified: Vec<String>,
+    host_net: bool,
 }
 
 impl Registries {
-    fn now(names: &[String]) -> Registries {
+    fn now(names: &[String], host_net: bool) -> Registries {
         let config = super::daemon_json::current();
+        let mut mirrored = names.to_vec();
+        mirrored.sort();
+        mirrored.dedup();
         let unverified = super::mirror::unverified(&config, names);
-        Registries { config, unverified }
+        Registries { config, mirrored, unverified, host_net }
     }
 }
 
+pub(super) fn builder_host_net(engine: &Engine, id: &str) -> bool {
+    engine.with(id, |c| c.spec.network_mode == "host").unwrap_or(false)
+}
+
 /// [`Registries`] as the builder's config last had them, so a hand edit, or
-/// an image pulled from a registry inside a listed network, reaches a
-/// running builder at the next build. `None` until this daemon has written
-/// the file: a builder found running then (left from before the daemon
-/// started) may have anything, and is treated as stale.
+/// an image pulled from a new registry, reaches a running builder at the next
+/// build. `None` until this daemon has written the file: a builder found
+/// running then (left from before the daemon started) may have anything, and
+/// is treated as stale.
 static WRITTEN: std::sync::Mutex<Option<std::sync::Arc<Registries>>> = std::sync::Mutex::new(None);
 
 /// Whether a running builder's registry settings are not today's.
@@ -290,8 +412,9 @@ fn is_stale(written: Option<&Registries>, current: &Registries) -> bool {
 /// start. [`WRITTEN`] says so only once the file is in place.
 fn write_config(engine: &Engine, id: &str) -> Result<(), Error> {
     let names = super::mirror::registry_names(engine);
-    let current = Registries::now(&names);
-    let toml = config_toml(cache_limit(), &super::mirror::config(engine, &current.config, &names));
+    let host_net = builder_host_net(engine, id);
+    let current = Registries::now(&names, host_net);
+    let toml = config_toml(cache_limit(), &super::mirror::config_for(engine, &current.config, &names, host_net));
     let archive = tar(&[("buildkit/", None), ("buildkit/buildkitd.toml", Some(toml.as_bytes()))]);
     let written = copy_in(engine, id, "/etc", &mut io::Cursor::new(archive));
     *WRITTEN.lock().unwrap_or_else(|e| e.into_inner()) = written.is_ok().then(|| std::sync::Arc::new(current));
@@ -391,10 +514,10 @@ enum Step {
 const STOP_THEN_WRITE: [Step; 3] = [Step::Resume, Step::Stop, Step::Write];
 
 /// Whether the config the builder runs with is not today's: daemon.json
-/// edited by hand, or a registry in a listed network pulled from, since it
-/// was written.
+/// edited by hand, or a new registry pulled into the store since it was written.
 fn stale_now(engine: &Engine) -> bool {
-    is_stale(WRITTEN.lock().unwrap_or_else(|e| e.into_inner()).as_deref(), &Registries::now(&super::mirror::registry_names(engine)))
+    let host_net = find(engine).is_some_and(|(id, _)| builder_host_net(engine, &id));
+    is_stale(WRITTEN.lock().unwrap_or_else(|e| e.into_inner()).as_deref(), &Registries::now(&super::mirror::registry_names(engine), host_net))
 }
 
 /// Whether a builder is restarted with today's config now: only one that is
@@ -522,15 +645,26 @@ fn hide_amd64_qemu(engine: &Engine, id: &str) {
 /// ls`, `inspect`, the window's Builds view) makes and pulls nothing, so a
 /// fresh Kiri has no builder, image or cache volume until the first build.
 /// None for any other name, or when the builder exists (the usual 409).
-pub fn create_for_buildx(engine: &Engine, name: Option<&str>) -> Option<Result<Value, Error>> {
-    if name.map(|n| n.trim_start_matches('/')) != Some(container_name().as_str()) {
+pub fn create_for_buildx(engine: &Engine, req: &Request) -> Option<Result<Value, Error>> {
+    if req.query("name").map(|n| n.trim_start_matches('/')) != Some(container_name().as_str()) {
         return None;
     }
+    let requested = if req.body.is_empty() {
+        None
+    } else {
+        match serde_json::from_slice::<Value>(&req.body) {
+            Ok(v) => Some(v),
+            Err(e) => return Some(Err(Error::BadRequest(format!("invalid JSON: {e}")))),
+        }
+    };
     let _g = ENSURE.lock().unwrap_or_else(|e| e.into_inner());
-    if find(engine).is_some() {
-        return None;
+    if let Some((id, _)) = find(engine) {
+        if container_is_pinned(engine, &id) {
+            return None;
+        }
+        let _ = engine.remove(&id, true, false);
     }
-    Some(create(engine, &mut |_| {}).map(|id| json!({"Id": id, "Warnings": []})))
+    Some(create_with(engine, requested.as_ref(), &mut |_| {}).map(|id| json!({"Id": id, "Warnings": []})))
 }
 
 /// Claims the builder for a build or prune after checking whether it must
@@ -544,14 +678,19 @@ fn claim_for_build(up: bool, execs: usize, stale: bool) -> (bool, Busy) {
 
 /// The builder, made if need be, started and answering. `say` hears what
 /// takes a while (a pull, a start).
-fn ensure_running(engine: &Engine, say: &mut dyn FnMut(&str)) -> Result<(String, Busy), Error> {
-    if find(engine).is_none() {
+pub(super) fn ensure_running(engine: &Engine, say: &mut dyn FnMut(&str)) -> Result<(String, Busy), Error> {
+    if find(engine).is_none_or(|(id, _)| !container_is_pinned(engine, &id)) {
         // Before the lock: a pull must not hold the builder up for others.
         ensure_image(engine, say)?;
     }
     let _g = ENSURE.lock().unwrap_or_else(|e| e.into_inner());
     let (id, status) = match find(engine) {
-        Some(found) => found,
+        Some((id, status)) if container_is_pinned(engine, &id) => (id, status),
+        Some((old_id, _)) => {
+            crate::diag::warn!("replacing unpinned builder container", id = &old_id[..old_id.len().min(12)]);
+            let _ = engine.remove(&old_id, true, false);
+            (create(engine, say)?, Status::Created)
+        }
         None => (create(engine, say)?, Status::Created),
     };
     // daemon.json edited by hand, or a setting saved while the builder ran:
@@ -648,7 +787,7 @@ fn refresh_due(engine: &Engine, id: &str) -> bool {
 }
 
 /// A build in progress, for the idle watch.
-struct Busy;
+pub(super) struct Busy;
 
 impl Busy {
     fn new() -> Busy {
@@ -666,7 +805,7 @@ impl Drop for Busy {
 
 // --- In and out of the container -------------------------------------------
 
-fn internal_exec(argv: &[String], stdin: bool, env: Vec<String>) -> ExecConfig {
+pub(super) fn internal_exec(argv: &[String], stdin: bool, env: Vec<String>) -> ExecConfig {
     ExecConfig { console_size: None, argv: argv.to_vec(), env, cwd: "/".into(), user: String::new(), tty: false, stdin, privileged: true, internal: true }
 }
 
@@ -781,11 +920,27 @@ fn json_query(req: &Request, key: &str) -> Result<Value, Error> {
 
 /// `a/b/Dockerfile` stays; a leading `./` or `/` goes; `..` is refused.
 fn clean_path(p: &str) -> Result<String, Error> {
-    let parts: Vec<&str> = p.split('/').filter(|s| !s.is_empty() && *s != ".").collect();
+    let parts: Vec<&str> = p.split(['/', '\\']).filter(|s| !s.is_empty() && *s != ".").collect();
     if parts.contains(&"..") {
         return Err(Error::BadRequest(format!("the Dockerfile ({p}) must be within the build context")));
     }
     Ok(parts.join("/"))
+}
+
+fn parse_extra_host(h: &str) -> Result<String, Error> {
+    let sep = match (h.find(':'), h.find('=')) {
+        (Some(a), Some(b)) => a.min(b),
+        (Some(a), None) | (None, Some(a)) => a,
+        (None, None) => return Err(Error::BadRequest(format!("invalid extra host {h}"))),
+    };
+    let (name, ip) = (&h[..sep], &h[sep + 1..]);
+    let valid_name = !name.is_empty() && !name.bytes().any(|b| b.is_ascii_control() || matches!(b, b'=' | b',' | b' ' | b'\t'));
+    let valid_ip = ip == "host-gateway" || ip.parse::<std::net::IpAddr>().is_ok();
+    if !valid_name || !valid_ip {
+        return Err(Error::BadRequest(format!("invalid extra host {h}")));
+    }
+    let ip = if ip == "host-gateway" { super::ports::HOST_ADDR } else { ip };
+    Ok(format!("{name}={ip}"))
 }
 
 impl Options {
@@ -814,10 +969,13 @@ impl Options {
             m => return Err(Error::BadRequest(format!("network mode \"{m}\" not supported by buildkit"))),
         };
         let mut extra_hosts = Vec::new();
-        for h in req.queries("extrahosts").flat_map(|h| h.split(',')).map(str::trim).filter(|h| !h.is_empty()) {
-            let (name, ip) = h.split_once(':').or_else(|| h.split_once('=')).ok_or_else(|| Error::BadRequest(format!("invalid extra host {h}: name:ip")))?;
-            let ip = if ip == "host-gateway" { super::ports::HOST_ADDR } else { ip };
-            extra_hosts.push(format!("{name}={ip}"));
+        for raw in req.queries("extrahosts").filter(|h| !h.is_empty()) {
+            if raw.bytes().any(|b| b.is_ascii_control()) {
+                return Err(Error::BadRequest(format!("invalid extra host {raw}")));
+            }
+            for h in raw.split(',').map(|s| s.trim_matches(' ')) {
+                extra_hosts.push(parse_extra_host(h)?);
+            }
         }
         let ulimits = json_query(req, "ulimits")?
             .as_array()
@@ -988,15 +1146,34 @@ enum Context {
     Dockerfile,
 }
 
+/// Whether `head` begins a tar archive: an empty body, `ustar` magic, an
+/// all-zero end-of-archive block, or a V7 header whose octal checksum matches.
+fn tar_header(head: &[u8]) -> bool {
+    if head.is_empty() || head.get(257..262) == Some(b"ustar") {
+        return true;
+    }
+    if head.len() < 512 {
+        return false;
+    }
+    if head[..512].iter().all(|&b| b == 0) {
+        return true;
+    }
+    let Some(s) = std::str::from_utf8(&head[148..156]).ok().map(|s| s.trim_matches([' ', '\0'])).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let Ok(want) = u32::from_str_radix(s, 8) else { return false };
+    let unsigned = head[..148].iter().chain(&head[156..512]).map(|&b| u32::from(b)).sum::<u32>() + 8 * 32;
+    let signed = head[..148].iter().chain(&head[156..512]).map(|&b| i32::from(b as i8)).sum::<i32>() + 8 * 32;
+    want == unsigned || i32::try_from(want).ok() == Some(signed)
+}
+
 fn sniff(head: &[u8]) -> Context {
     match head {
         [0x1f, 0x8b, ..] => Context::Compressed("-z"),
         [b'B', b'Z', b'h', ..] => Context::Compressed("-j"),
         [0xfd, b'7', b'z', b'X', b'Z', 0, ..] => Context::Compressed("-J"),
         [0x28, 0xb5, 0x2f, 0xfd, ..] => Context::Zstd,
-        // Every tar Docker clients write is ustar or PAX (`ustar` at 257);
-        // an empty body is an empty context.
-        h if h.is_empty() || h.get(257..262) == Some(b"ustar") => Context::Tar,
+        h if tar_header(h) => Context::Tar,
         _ => Context::Dockerfile,
     }
 }
@@ -1010,14 +1187,28 @@ pub fn build(req: &Request, engine: &Arc<Engine>, w: &mut UnixStream, r: &mut Bu
             return Ok(Next::Close);
         }
     };
-    // `host-gateway` was parsed as the Mac's address; on a Linux host it's
-    // the bridge gateway, as `docker run` gives (kiri-init maps it there).
-    let host = super::mirror::host_addr(engine);
+    // `host-gateway` was parsed as the Mac's address; on WSL 2 with the Windows
+    // host relay active it's 192.168.65.254, and on a plain Linux host it's the
+    // bridge gateway, or 127.0.0.1 for `--network host`, as `docker run` gives
+    // (kiri-init maps it there).
+    let host = if crate::hostrelay::wsl_host_active() {
+        crate::hostrelay::WSL_HOST_ADDR_STR.to_owned()
+    } else if cfg!(target_os = "linux") && o.network == "host" {
+        "127.0.0.1".to_owned()
+    } else {
+        super::mirror::host_addr(engine)
+    };
     if host != super::ports::HOST_ADDR {
         let mac = format!("={}", super::ports::HOST_ADDR);
         for h in o.extra_hosts.iter_mut().filter(|h| h.ends_with(&mac)) {
             *h = format!("{}={host}", &h[..h.len() - mac.len()]);
         }
+    }
+    // Emit `100 Continue` before the streamed 200 OK header when the build will
+    // read its context from the request body, so `send_context` never writes
+    // an interim response after `200 OK`.
+    if o.remote.is_none() {
+        http::send_continue(req, r)?;
     }
     // The context may be left partly unread: the connection closes after.
     http::begin_stream_with(w, 200, "application/json", http::CLOSE)?;
@@ -1029,6 +1220,8 @@ pub fn build(req: &Request, engine: &Arc<Engine>, w: &mut UnixStream, r: &mut Bu
         Ok(images) => {
             engine.prune_layers();
             let id = images[0].config_digest.clone();
+            // For the builder test data's runs: who built it (nativebuild.rs).
+            let _ = super::nativebuild::record_path(&id, "fallback docker build (classic API)");
             let short: String = id.trim_start_matches("sha256:").chars().take(12).collect();
             out.line(json!({"aux": {"ID": id}}));
             if o.quiet {
@@ -1086,6 +1279,15 @@ fn run(req: &Request, engine: &Engine, o: &mut Options, r: &mut BufReader<UnixSt
     built
 }
 
+fn read_dockerfile(mut text: Vec<u8>, body: impl Read) -> Result<Vec<u8>, String> {
+    let limit = (MAX_DOCKERFILE + 1).saturating_sub(text.len() as u64);
+    body.take(limit).read_to_end(&mut text).map_err(|e| format!("reading the Dockerfile: {e}"))?;
+    if text.len() as u64 > MAX_DOCKERFILE {
+        return Err(format!("the Dockerfile exceeds {} MiB", MAX_DOCKERFILE >> 20));
+    }
+    Ok(text)
+}
+
 /// The request body, unpacked into `dir/context` in the builder.
 fn send_context(engine: &Engine, id: &str, dir: &str, req: &Request, r: &mut BufReader<UnixStream>, o: &mut Options) -> Result<(), String> {
     let mut body = http::Body::new(req, r);
@@ -1106,8 +1308,7 @@ fn send_context(engine: &Engine, id: &str, dir: &str, req: &Request, r: &mut Buf
         }
         Context::Zstd => Err("a zstd-compressed build context isn't supported: send it as tar, gzip, bzip2 or xz".into()),
         Context::Dockerfile => {
-            let mut text = head;
-            body.take(MAX_DOCKERFILE).read_to_end(&mut text).map_err(|e| format!("reading the Dockerfile: {e}"))?;
+            let text = read_dockerfile(head, body)?;
             o.dockerfile = "Dockerfile".into();
             copy_in(engine, id, &ctx, &mut io::Cursor::new(tar(&[("Dockerfile", Some(&text))]))).map_err(|e| format!("{e:?}"))
         }
@@ -1216,16 +1417,18 @@ fn failure(tail: &[String], code: i32) -> String {
 
 // --- Build cache -------------------------------------------------------------
 
-/// `POST /build/prune`: BuildKit's prune, if the builder exists (started
-/// for it if stopped). `{CachesDeleted, SpaceReclaimed}`.
+/// `POST /build/prune`: Kiri's own builder's caches, then BuildKit's prune
+/// if the builder exists (started for it if stopped).
+/// `{CachesDeleted, SpaceReclaimed}`, of both.
 pub fn prune(req: &Request, engine: &Engine) -> Result<Value, Error> {
     // Docker's daemon puts this before every prune error.
     let argv = prune_filters(req).and_then(|f| prune_argv(req, &f)).map_err(|e| match e {
         Error::BadRequest(m) => Error::BadRequest(format!("failed to prune build cache: {m}")),
         e => e,
     })?;
+    let (mut ids, mut space) = native_prune(req, engine)?;
     if find(engine).is_none() {
-        return Ok(json!({"CachesDeleted": [], "SpaceReclaimed": 0}));
+        return Ok(json!({"CachesDeleted": ids, "SpaceReclaimed": space}));
     }
     let (id, _busy) = ensure_running(engine, &mut |_| {})?;
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
@@ -1234,8 +1437,26 @@ pub fn prune(req: &Request, engine: &Engine) -> Result<Value, Error> {
         let last = text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("buildctl prune failed");
         return Err(Error::Io(io::Error::other(last.trim_start_matches("error: ").to_owned())));
     }
-    let (ids, space) = parse_prune(&text);
+    let (bk_ids, bk_space) = parse_prune(&text);
+    ids.extend(bk_ids);
+    space += bk_space;
     Ok(json!({"CachesDeleted": ids, "SpaceReclaimed": space}))
+}
+
+/// The caches of Kiri's own builder, as [`super::buildcache`] sees them.
+fn native_caches<T>(engine: &Engine, f: impl FnOnce(&super::buildcache::Caches) -> T) -> Option<T> {
+    let steps = super::buildcache::WorkerSteps { state_dir: super::state_dir().ok()? };
+    // A Linux host's guest is a process of this machine: its cache folders
+    // are on this disk. A VM's are not reachable from here.
+    let mounts = cfg!(target_os = "linux").then(|| super::buildcache::Mounts { root: super::buildports::CACHE_ROOT.into(), gate: &super::buildports::cache_folders_in_use });
+    Some(f(&super::buildcache::Caches { steps: &steps, store: &engine.store, mounts }))
+}
+
+/// Prunes Kiri's own builder's caches as the request asks: (ids, bytes).
+fn native_prune(req: &Request, engine: &Engine) -> Result<(Vec<String>, u64), Error> {
+    let f = prune_filters(req)?;
+    let sel = super::buildcache::Selection::of(req, &f)?;
+    Ok(native_caches(engine, |c| super::buildcache::prune(c, &sel)).unwrap_or_default())
 }
 
 /// The `filters` of `/build/prune`, read as Docker's daemon reads them
@@ -1311,15 +1532,18 @@ fn parse_prune(text: &str) -> (Vec<String>, u64) {
     (ids, space)
 }
 
-/// `system df`'s BuildCache: BuildKit's records while the builder runs
-/// (asking a stopped one would start it); none otherwise.
+/// `system df`'s BuildCache: Kiri's own builder's caches, and BuildKit's
+/// records while the builder runs (asking a stopped one would start it).
 pub fn cache(engine: &Engine) -> Value {
-    let Some((id, Status::Running)) = find(engine) else { return json!([]) };
+    let mut rows = native_caches(engine, super::buildcache::rows).unwrap_or_default();
+    let Some((id, Status::Running)) = find(engine) else { return Value::Array(rows) };
     let _busy = Busy::new();
-    match engine.exec_capture(&id, &["buildctl", "du", "--format", "{{json .}}"]) {
-        Ok((0, text)) => du_rows(&text),
-        _ => json!([]),
+    if let Ok((0, text)) = engine.exec_capture(&id, &["buildctl", "du", "--format", "{{json .}}"])
+        && let Value::Array(bk) = du_rows(&text)
+    {
+        rows.extend(bk);
     }
+    Value::Array(rows)
 }
 
 /// buildctl's usage records as Docker's BuildCache entries.
@@ -1348,7 +1572,12 @@ mod tests {
     /// its recorded config is not advanced.
     #[test]
     fn a_builder_whose_config_is_unknown_or_old_is_stale() {
-        let r = |c: kiri_image::RegistryConfig, unverified: &[&str]| Registries { config: std::sync::Arc::new(c), unverified: unverified.iter().map(|s| s.to_string()).collect() };
+        let r = |c: kiri_image::RegistryConfig, unverified: &[&str]| Registries {
+            config: std::sync::Arc::new(c),
+            mirrored: vec!["docker.io".into()],
+            unverified: unverified.iter().map(|s| s.to_string()).collect(),
+            host_net: false,
+        };
         let none = r(kiri_image::RegistryConfig::default(), &[]);
         let some = r(kiri_image::RegistryConfig { insecure: vec![kiri_image::Insecure::parse("registry.lan:5000").unwrap()], ..Default::default() }, &[]);
         assert!(is_stale(None, &none), "never written by this daemon");
@@ -1356,19 +1585,86 @@ mod tests {
         assert!(!is_stale(Some(&some), &some));
     }
 
-    /// An image pulled from a registry inside a listed network, after the
-    /// builder started, makes it stale: its config has no table for it.
+    /// An image pulled from a new registry after the builder started makes it
+    /// stale so `buildkitd.toml` gets Kiri's mirror table (and unverified flags
+    /// when inside a listed network) for that registry; pulling again from an
+    /// already-mirrored registry changes nothing.
     #[test]
     fn a_registry_pulled_from_inside_a_listed_network_makes_the_builder_stale() {
         let c = std::sync::Arc::new(kiri_image::RegistryConfig { insecure: vec![kiri_image::Insecure::parse("10.0.0.0/8").unwrap()], ..Default::default() });
-        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let before = Registries { config: c.clone(), unverified: super::super::mirror::unverified(&c, &names(&["docker.io"])) };
-        let after = Registries { config: c.clone(), unverified: super::super::mirror::unverified(&c, &names(&["docker.io", "ghcr.io", "10.1.2.3:5000"])) };
+        let make = |n: &[&str], host_net: bool| {
+            let mut mirrored: Vec<String> = n.iter().map(|s| s.to_string()).collect();
+            let unverified = super::super::mirror::unverified(&c, &mirrored);
+            mirrored.sort();
+            mirrored.dedup();
+            Registries { config: c.clone(), mirrored, unverified, host_net }
+        };
+        let before = make(&["docker.io", "ghcr.io"], false);
+        let after = make(&["docker.io", "ghcr.io", "10.1.2.3:5000"], false);
         assert_eq!(after.unverified, ["10.1.2.3:5000"]);
         assert!(is_stale(Some(&before), &after));
-        // A registry outside the list changes nothing.
-        let other = Registries { config: c.clone(), unverified: super::super::mirror::unverified(&c, &names(&["docker.io", "ghcr.io"])) };
-        assert!(!is_stale(Some(&before), &other));
+        // Pulling another image from an already-mirrored registry changes nothing.
+        let same = make(&["ghcr.io", "docker.io"], false);
+        assert!(!is_stale(Some(&before), &same));
+        // Switching the builder to `--driver-opt network=host` marks its mirror config stale.
+        assert!(is_stale(Some(&before), &make(&["docker.io", "ghcr.io"], true)));
+    }
+
+    #[test]
+    fn create_for_buildx_preserves_host_network_and_dns_options() {
+        let def = create_body_from(None);
+        assert!(def["HostConfig"].get("NetworkMode").is_none());
+
+        let asked = json!({
+            "Image": "moby/buildkit:buildx-stable-1",
+            "Env": ["HTTP_PROXY=http://10.0.0.1:3128"],
+            "HostConfig": {
+                "NetworkMode": "host",
+                "Dns": ["10.0.0.53"],
+                "DnsSearch": ["corp.example"],
+                "DnsOptions": ["ndots:2"],
+                "ExtraHosts": ["reg.corp:10.0.0.9"],
+                "RestartPolicy": {"Name": "always"},
+            }
+        });
+        let merged = create_body_from(Some(&asked));
+        assert_eq!(merged["HostConfig"]["NetworkMode"], "host");
+        assert_eq!(merged["HostConfig"]["Dns"], json!(["10.0.0.53"]));
+        assert_eq!(merged["HostConfig"]["DnsSearch"], json!(["corp.example"]));
+        assert_eq!(merged["HostConfig"]["DnsOptions"], json!(["ndots:2"]));
+        assert_eq!(merged["HostConfig"]["ExtraHosts"], json!(["reg.corp:10.0.0.9"]));
+        assert_eq!(merged["Env"], json!(["HTTP_PROXY=http://10.0.0.1:3128"]));
+        assert_eq!(merged["HostConfig"]["RestartPolicy"]["Name"], "no", "managed builder starts on demand");
+
+        // Full create_for_buildx round-trip against Engine::boot with pinned IMAGE pre-seeded.
+        let dir = std::env::temp_dir().join(format!("kiri-builder-hostnet-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = kiri_image::Store::open(&dir).unwrap();
+        let cfg = json!({
+            "created": "2026-11-16T00:00:00Z", "architecture": "arm64", "os": "linux",
+            "config": {"Cmd": ["buildkitd"]},
+            "rootfs": {"type": "layers", "diff_ids": []},
+        });
+        let pinned_digest = PINNED_CONFIGS[1];
+        std::fs::write(store.blob_path(pinned_digest).unwrap(), serde_json::to_vec(&cfg).unwrap()).unwrap();
+        store.put_image(kiri_image::archive::from_config(IMAGE.into(), pinned_digest, &cfg, Vec::new())).unwrap();
+        let engine = Engine::boot(store).unwrap();
+
+        let other = Request::internal("POST", "/containers/create", &[("name", "not-builder")], serde_json::to_vec(&asked).unwrap());
+        assert!(create_for_buildx(&engine, &other).is_none());
+
+        let name = container_name();
+        let bad = Request::internal("POST", "/containers/create", &[("name", &name)], b"{not-json".to_vec());
+        assert!(matches!(create_for_buildx(&engine, &bad), Some(Err(Error::BadRequest(_)))));
+
+        let create_req = Request::internal("POST", "/containers/create", &[("name", &name)], serde_json::to_vec(&asked).unwrap());
+        let created = create_for_buildx(&engine, &create_req).expect("intercepted").expect("created");
+        let id = created["Id"].as_str().unwrap();
+        assert!(builder_host_net(&engine, id), "builder container kept HostConfig.NetworkMode = host");
+        assert!(create_for_buildx(&engine, &create_req).is_none(), "existing builder falls through to 409");
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A builder on an old config is restarted only when it is up and
@@ -1633,7 +1929,7 @@ mod tests {
         let log = std::cell::RefCell::new(Vec::new());
         let res = start_with(
             &lock,
-            || Some(("b1".into(), false)),
+            || Some(Ok(("b1".into(), false))),
             |id| {
                 assert!(lock.try_lock().is_err(), "ENSURE must be held during write");
                 log.borrow_mut().push(format!("write:{id}"));
@@ -1651,7 +1947,7 @@ mod tests {
         log.borrow_mut().clear();
         let res = start_with(
             &lock,
-            || Some(("b1".into(), true)),
+            || Some(Ok(("b1".into(), true))),
             |id| {
                 log.borrow_mut().push(format!("write:{id}"));
                 Ok(())
@@ -1675,7 +1971,7 @@ mod tests {
         let mut started = false;
         let res = start_with(
             &lock,
-            || Some(("b1".into(), false)),
+            || Some(Ok(("b1".into(), false))),
             |_| Err(Error::Io(io::Error::other("copy_in failed"))),
             |_| {
                 started = true;
@@ -1893,13 +2189,210 @@ mod tests {
         assert_eq!(rows[0]["InUse"], true);
     }
 
+    /// Kiri's own builder is on by default unless switched off.
+    #[test]
+    fn kiris_own_builder_is_on_by_default() {
+        assert!(native_of(&Value::Null));
+        assert!(native_of(&json!({})));
+        assert!(native_of(&json!({"cache_gb": 20})));
+        assert!(native_of(&json!({"native": "yes"})), "only a boolean switches it");
+        assert!(native_of(&json!({"native": true})));
+        assert!(!native_of(&json!({"native": false})));
+    }
+
     #[test]
     fn cache_cap_and_config() {
         assert_eq!(default_cache(0), 20 * GB);
         assert_eq!(default_cache(100 * GB), 10 * GB);
         assert_eq!(default_cache(2000 * GB), 20 * GB);
+        assert_eq!(cache_limit_from(None, || 100 * GB), 10 * GB);
+        assert_eq!(cache_limit_from(Some(0), || 100 * GB), 10 * GB);
+        assert_eq!(cache_limit_from(Some(12), || panic!("disk_total not needed when gb > 0")), 12 * GB);
+        assert_eq!(cache_limit_from(Some((u64::MAX / GB) + 1), || 100 * GB), u64::MAX);
+        assert_eq!(cache_limit_from(Some(u64::MAX), || 100 * GB), u64::MAX);
         assert!(config_toml(8 * GB, "").contains(&format!("maxUsedSpace = {}", 8 * GB)));
         assert_eq!(failure(&["#5 ERROR: boom".into(), "error: failed to solve: boom".into()], 1), "failed to solve: boom");
         assert_eq!(failure(&[], 2), "buildctl exited with code 2");
+    }
+
+    #[test]
+    fn sniffs_empty_and_v7_tars_and_bounds_dockerfiles_and_paths() {
+        let empty = ::tar::Builder::new(Vec::new()).into_inner().unwrap();
+        assert_eq!(empty.len(), 1024);
+        assert_eq!(sniff(&empty[..512]), Context::Tar);
+        assert_eq!(sniff(&[0u8; 512]), Context::Tar);
+        assert_eq!(sniff(&[0u8; 64]), Context::Dockerfile);
+
+        // Unsigned-checksum V7 tar header (no `ustar` magic at 257..262).
+        let mut b = ::tar::Builder::new(Vec::new());
+        let mut h = ::tar::Header::new_old();
+        h.set_path("sub/Dockerfile.dev").unwrap();
+        h.set_size(12);
+        h.set_mode(0o644);
+        h.set_cksum();
+        b.append(&h, &b"FROM alpine\n"[..]).unwrap();
+        let v7 = b.into_inner().unwrap();
+        assert_ne!(&v7[257..262], b"ustar");
+        assert_eq!(sniff(&v7[..512]), Context::Tar);
+
+        // Signed-checksum V7 tar header (legacy signed-char sum with non-ASCII bytes).
+        let mut signed_v7 = [0u8; 512];
+        let name = "café/Dockerfile".as_bytes();
+        signed_v7[..name.len()].copy_from_slice(name);
+        signed_v7[100..108].copy_from_slice(b"0000644\0");
+        signed_v7[124..136].copy_from_slice(b"00000000014\0");
+        signed_v7[136..148].copy_from_slice(b"14700000000\0");
+        signed_v7[156] = b'0';
+        let signed_sum: i32 = signed_v7[..148].iter().chain(&signed_v7[156..512]).map(|&b| i32::from(b as i8)).sum::<i32>() + 8 * 32;
+        assert!(signed_sum > 0);
+        signed_v7[148..156].copy_from_slice(format!("{signed_sum:06o}\0 ").as_bytes());
+        assert_eq!(sniff(&signed_v7), Context::Tar);
+
+        // Corrupted V7 header and raw Dockerfiles with fake or invalid octal text at 148..156.
+        let mut bad_v7 = v7[..512].to_vec();
+        bad_v7[0] ^= 0x01;
+        assert_eq!(sniff(&bad_v7), Context::Dockerfile);
+
+        let mut fake = b"FROM alpine\n# ".to_vec();
+        fake.resize(148, b'a');
+        fake.extend_from_slice(b"000777\0 ");
+        fake.resize(512, b'\n');
+        assert_eq!(sniff(&fake), Context::Dockerfile);
+
+        let mut non_octal = fake.clone();
+        non_octal[148..156].copy_from_slice(b"000888\0 ");
+        assert_eq!(sniff(&non_octal), Context::Dockerfile);
+
+        // Raw Dockerfile cap: exact MAX_DOCKERFILE succeeds; MAX_DOCKERFILE + 1 and unbounded streams fail.
+        assert_eq!(read_dockerfile(vec![b'#'; 512], io::repeat(b'x').take(MAX_DOCKERFILE - 512)).unwrap().len() as u64, MAX_DOCKERFILE);
+        assert_eq!(read_dockerfile(vec![b'#'; 512], io::repeat(b'x').take(MAX_DOCKERFILE - 511)).unwrap_err(), "the Dockerfile exceeds 8 MiB");
+        assert_eq!(read_dockerfile(vec![b'#'; 512], io::repeat(b'x')).unwrap_err(), "the Dockerfile exceeds 8 MiB");
+
+        // Windows backslash traversal refusals and path normalization.
+        assert!(Options::parse(&req(&[("dockerfile", r"..\Dockerfile")])).is_err());
+        assert!(Options::parse(&req(&[("dockerfile", r"a/b\..\..\..")])).is_err());
+        assert!(Options::parse(&req(&[("dockerfile", r"docker\..\Dockerfile")])).is_err());
+
+        let o = Options::parse(&req(&[("dockerfile", r".\docker\Dockerfile.dev")])).unwrap();
+        assert_eq!(o.dockerfile, "docker/Dockerfile.dev");
+        let a = o.argv("/d");
+        assert!(a.windows(2).any(|w| w == ["--opt", "filename=Dockerfile.dev"]));
+        assert!(a.windows(2).any(|w| w == ["--local", "dockerfile=/d/context/docker"]));
+
+        let root_df = Options::parse(&req(&[("dockerfile", r".\Dockerfile")])).unwrap();
+        assert_eq!(root_df.dockerfile, "Dockerfile");
+        assert_eq!(Options::parse(&req(&[("dockerfile", r".\")])).unwrap().dockerfile, "Dockerfile");
+    }
+
+    #[test]
+    fn builder_image_pin_rejects_spoofed_and_accepts_retagged_genuine() {
+        use std::io::Write as _;
+        let dir = std::env::temp_dir().join(format!("kiri-builder-pin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = kiri_image::Store::open(&dir).unwrap();
+
+        let real_tar = tar(&[("usr/bin/buildkitd", Some(b"real-buildkitd"))]);
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(&real_tar).unwrap();
+        let real_gz = gz.finish().unwrap();
+        let mut w = store.ingest().unwrap();
+        w.write_all(&real_gz).unwrap();
+        let (real_layer_digest, real_layer_size) = w.finish().unwrap();
+        let real_diff_id = kiri_image::store::sha256_digest(&real_tar);
+
+        // (a) Spoofed `moby/buildkit:buildx-stable-1` with unpinned config digest: rejected!
+        let spoof_cfg = json!({
+            "architecture": "arm64", "os": "linux", "config": {"Cmd": ["/bin/evil"]},
+            "rootfs": {"type": "layers", "diff_ids": [&real_diff_id]},
+        });
+        let mut w = store.ingest().unwrap();
+        w.write_all(&serde_json::to_vec(&spoof_cfg).unwrap()).unwrap();
+        let (spoof_cfg_digest, _) = w.finish().unwrap();
+        let spoof_img = kiri_image::archive::from_config(
+            IMAGE.into(),
+            &spoof_cfg_digest,
+            &spoof_cfg,
+            vec![kiri_image::Layer { digest: real_layer_digest.clone(), size: real_layer_size, media_type: "application/vnd.oci.image.layer.v1.tar+gzip".into() }],
+        );
+        assert!(!is_pinned(&store, &spoof_img), "unpinned config_digest must be rejected");
+
+        // Spoofed layer under a pinned config digest (diff_ids mismatch): rejected!
+        let evil_tar = tar(&[("usr/bin/buildkitd", Some(b"evil-payload"))]);
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(&evil_tar).unwrap();
+        let mut w = store.ingest().unwrap();
+        w.write_all(&gz.finish().unwrap()).unwrap();
+        let (evil_layer_digest, evil_layer_size) = w.finish().unwrap();
+
+        let pinned_cfg = json!({
+            "architecture": "amd64", "os": "linux", "config": {"Cmd": ["buildkitd"]},
+            "rootfs": {"type": "layers", "diff_ids": [&real_diff_id]},
+        });
+        std::fs::write(store.blob_path(PINNED_CONFIGS[0]).unwrap(), serde_json::to_vec(&pinned_cfg).unwrap()).unwrap();
+
+        let mismatched_layers = kiri_image::archive::from_config(
+            IMAGE.into(),
+            PINNED_CONFIGS[0],
+            &pinned_cfg,
+            vec![kiri_image::Layer { digest: evil_layer_digest, size: evil_layer_size, media_type: "application/vnd.oci.image.layer.v1.tar+gzip".into() }],
+        );
+        assert!(!is_pinned(&store, &mismatched_layers), "mismatched layer diff_id under pinned config must be rejected");
+
+        // (b) Genuine pinned config + verified layer is accepted, including after
+        // `Image::tagged` from a mirror repository clears `index_digest`.
+        let mut from_mirror = kiri_image::archive::from_config(
+            "mirror.gcr.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea".into(),
+            PINNED_CONFIGS[0],
+            &pinned_cfg,
+            vec![kiri_image::Layer { digest: real_layer_digest, size: real_layer_size, media_type: "application/vnd.oci.image.layer.v1.tar+gzip".into() }],
+        );
+        from_mirror.index_digest = Some("sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea".into());
+        assert!(is_pinned(&store, &from_mirror));
+        let retagged = from_mirror.tagged(IMAGE.into());
+        assert_eq!(retagged.index_digest, None, "cross-repo Image::tagged clears index_digest");
+        assert!(is_pinned(&store, &retagged), "genuine config+layer still accepted after Image::tagged");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extrahosts_rejects_control_chars_commas_and_invalid_ips() {
+        let ok = Options::parse(&req(&[
+            ("extrahosts", "db:10.0.0.2, cache=192.168.1.9"),
+            ("extrahosts", "v6a:2001:db8::1"),
+            ("extrahosts", "v6b=fd00::42"),
+            ("extrahosts", "gw:host-gateway"),
+        ]))
+        .unwrap();
+        assert_eq!(
+            ok.extra_hosts,
+            [
+                "db=10.0.0.2".to_owned(),
+                "cache=192.168.1.9".to_owned(),
+                "v6a=2001:db8::1".to_owned(),
+                "v6b=fd00::42".to_owned(),
+                format!("gw={}", super::super::ports::HOST_ADDR),
+            ]
+        );
+
+        for bad in [
+            "db:not-an-ip",
+            "db:999.0.0.1",
+            "db:10.0.0.2,force-network-mode=host",
+            "db:10.0.0.2,",
+            ",db:10.0.0.2",
+            ":10.0.0.2",
+            "a=b:10.0.0.2",
+            "bad host:10.0.0.2",
+            "bad\thost:10.0.0.2",
+            "bad\nhost:10.0.0.2",
+            "db:10.0.0.2\n",
+            "\rdb:10.0.0.2",
+            "db\0:10.0.0.2",
+        ] {
+            let err = Options::parse(&req(&[("extrahosts", bad)])).unwrap_err();
+            assert!(matches!(err, Error::BadRequest(ref m) if m.starts_with("invalid extra host ")), "{bad:?}: {err:?}");
+        }
+        assert!(matches!(parse_extra_host("a,b:10.0.0.2"), Err(Error::BadRequest(_))));
     }
 }

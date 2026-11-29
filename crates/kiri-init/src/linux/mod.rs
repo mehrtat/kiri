@@ -1,4 +1,5 @@
 mod agent;
+mod apparmor;
 mod cgroup;
 mod container;
 mod devices;
@@ -11,12 +12,19 @@ mod fsview;
 mod hostopts;
 mod inroot;
 mod layers;
+mod localtime;
 mod net;
 mod netlink;
 mod pid1;
 mod relay;
+mod rmtree;
 mod roots;
+mod rosetta;
 mod seccomp;
+mod stepdiff;
+mod stepmounts;
+mod stepssh;
+mod swap;
 mod sys;
 mod tarnum;
 mod transport;
@@ -27,7 +35,7 @@ mod volmount;
 
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
 
 use kiri_proto::{HOST_PORT, Hello, Msg, PROTOCOL};
@@ -38,6 +46,7 @@ use sys::{boottime_ns, check, mount};
 const DATA: &str = "/var/lib/kiri";
 
 pub fn main() {
+    install_panic_hook();
     let init_start_ns = boottime_ns();
     let result = run(init_start_ns);
     if let Err(e) = &result {
@@ -48,6 +57,71 @@ pub fn main() {
         std::process::exit(i32::from(result.is_err()));
     }
     power_off();
+}
+
+/// Stack buffer size for panic reporting: avoids heap allocation in the panic
+/// hook so panics during OOM or inside `eprintln!` still log cleanly.
+const PANIC_BUF_LEN: usize = 512;
+
+/// With `panic = "abort"`, a panic in PID 1 or the host agent would otherwise
+/// abort without leaving a message on the console/stderr. Format into a fixed
+/// stack buffer and write directly to `STDERR_FILENO` via `libc::write` (no
+/// heap allocation and no `std::io::stderr()` RefCell/lock, so a panic during
+/// OOM or inside `eprintln!` argument formatting cannot double-panic).
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let payload = info
+            .payload()
+            .downcast_ref::<&'static str>()
+            .copied()
+            .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str));
+        let location = info.location().map(|l| (l.file(), l.line()));
+        let mut buf = [0u8; PANIC_BUF_LEN];
+        let msg = format_panic_message(&mut buf, location, payload);
+        write_stderr_all(msg);
+    }));
+}
+
+fn format_panic_message<'a>(
+    buf: &'a mut [u8],
+    location: Option<(&str, u32)>,
+    payload: Option<&str>,
+) -> &'a [u8] {
+    if buf.is_empty() {
+        return &[];
+    }
+    let what = payload.unwrap_or("a panic payload that is not a string");
+    let mut cur = io::Cursor::new(&mut *buf);
+    let res = match location {
+        Some((file, line)) => write!(cur, "kiri-init: panic at {file}:{line}: {what}\n"),
+        None => write!(cur, "kiri-init: panic at <unknown location>: {what}\n"),
+    };
+    let len = cur.position() as usize;
+    if res.is_err() {
+        let mut end = len.min(buf.len() - 1);
+        // Back up past any UTF-8 continuation bytes so truncation ends on a
+        // character boundary before overwriting the final byte with '\n'.
+        while end > 0 && (buf[end] & 0b1100_0000) == 0b1000_0000 {
+            end -= 1;
+        }
+        buf[end] = b'\n';
+        return &buf[..=end];
+    }
+    &buf[..len]
+}
+
+fn write_stderr_all(mut bytes: &[u8]) {
+    while !bytes.is_empty() {
+        // SAFETY: writing a valid stack slice directly to STDERR_FILENO.
+        let n = unsafe { libc::write(libc::STDERR_FILENO, bytes.as_ptr().cast(), bytes.len()) };
+        if n > 0 {
+            bytes = &bytes[n as usize..];
+        } else if n < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+            continue;
+        } else {
+            break;
+        }
+    }
 }
 
 fn run(init_start_ns: u64) -> io::Result<()> {
@@ -155,8 +229,29 @@ fn host_dirs() -> io::Result<container::Paths> {
     // SAFETY: umask only changes this process's file-creation mask.
     unsafe { libc::umask(0o022) };
     let root = PathBuf::from(DATA);
-    if let Some(data) = std::env::var_os("KIRI_AGENT_DATA").map(PathBuf::from).filter(|p| p.is_absolute() && p != &root) {
-        mount_agent_data(&data, &root)?;
+    let data = std::env::var_os("KIRI_AGENT_DATA").map(PathBuf::from).filter(|p| p.is_absolute() && p != &root);
+    let own_root = data.as_deref().unwrap_or(&root);
+    // Claim the network namespace BEFORE touching `/var/lib/kiri` mounts so a
+    // second engine never detaches a running engine's mount before failing (#443).
+    // When this data directory's own `agent.lock` is held (for example by a
+    // frozen container child that inherited `@kiri-engine-netns` before closing
+    // descriptors when the old agent died), reclaim our own lock and sweep our
+    // own recorded cgroup first, then claim the network namespace.
+    if let Err(e) = net::claim_host_netns() {
+        if e.kind() == io::ErrorKind::AddrInUse && is_file_locked(&own_root.join("agent.lock")) {
+            take_over(own_root, || sweep_recorded_cgroup(own_root))?;
+            net::claim_host_netns()?;
+        } else {
+            return Err(e);
+        }
+    }
+    if let Some(data) = &data {
+        mount_agent_data(data, &root)?;
+    } else {
+        detach_deleted_bind_mount(&root);
+    }
+    if let Some(kind) = sys::detect_readonly_fs(&root) {
+        return Err(sys::readonly_storage_error(kind));
     }
     let mkdir = |p: &std::path::Path, mode: u32| -> io::Result<()> {
         std::fs::create_dir_all(p)?;
@@ -165,20 +260,9 @@ fn host_dirs() -> io::Result<container::Paths> {
     mkdir(&root, 0o710)?;
     mkdir(&root.join("volumes"), 0o700)?;
     // What a dead agent left running can hold its lock (see `take_over`).
-    let leftovers = || {
-        let Ok(old) = std::fs::read_to_string(root.join("agent.cgroup")) else { return };
-        let old = PathBuf::from(old.trim());
-        if is_cgroup2_dir(&old) {
-            let paths = container::Paths {
-                layers: root.join("layers"),
-                containers: root.join("containers"),
-                cgroup: old.clone(),
-                cgroup_root: old.clone(),
-            };
-            container::sweep(&paths, &old);
-        }
-    };
-    take_over(&root, leftovers)?;
+    if AGENT_LOCK.get().is_none() {
+        take_over(&root, || sweep_recorded_cgroup(&root))?;
+    }
     let (cgroup_root, cgroup) = host_cgroup()?;
     let paths = container::Paths {
         layers: root.join("layers"),
@@ -227,6 +311,32 @@ fn mount_agent_data(src: &std::path::Path, target: &std::path::Path) -> io::Resu
     check(unsafe { libc::mount(c_src.as_ptr(), c_target.as_ptr(), std::ptr::null(), libc::MS_BIND, std::ptr::null()) } as _, "bind-mount KIRI_AGENT_DATA").map(drop)
 }
 
+/// If `target` (`/var/lib/kiri`) is currently covered by a stale bind mount
+/// whose backing directory was deleted (`st_nlink == 0`), detaches it so
+/// `create_dir_all` can use the underlying `/var/lib/kiri` directory instead
+/// of failing with `ENOENT`. Real filesystem roots always have `st_nlink >= 2`.
+fn detach_deleted_bind_mount(target: &std::path::Path) {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+    let Ok(c_target) = CString::new(target.as_os_str().as_bytes()) else { return };
+    for _ in 0..4 {
+        let Ok(md) = std::fs::symlink_metadata(target) else { break };
+        if md.file_type().is_symlink() || md.nlink() != 0 {
+            break;
+        }
+        if !std::fs::read_to_string("/proc/self/mountinfo").is_ok_and(|m| is_mounted_at(&m, target)) {
+            break;
+        }
+        // SAFETY: valid NUL-terminated non-symlink mountpoint; `UMOUNT_NOFOLLOW`
+        // prevents following any racing symlink replacement.
+        if unsafe { libc::umount2(c_target.as_ptr(), libc::MNT_DETACH | libc::UMOUNT_NOFOLLOW) } != 0 {
+            eprintln!("kiri-init: detach deleted bind mount on {}: {}", target.display(), io::Error::last_os_error());
+            break;
+        }
+    }
+}
+
 /// Whether `/proc/self/mountinfo` lists a mount whose target is `target`.
 fn is_mounted_at(mountinfo: &str, target: &std::path::Path) -> bool {
     let want = target.to_string_lossy();
@@ -238,6 +348,38 @@ fn is_mounted_at(mountinfo: &str, target: &std::path::Path) -> bool {
 
 /// The lock on a Linux host's data directory, held while the agent runs.
 static AGENT_LOCK: std::sync::OnceLock<File> = std::sync::OnceLock::new();
+
+/// Whether `path` exists and another open file description currently holds an
+/// exclusive `flock` on it, without creating `path` or keeping a lock.
+fn is_file_locked(path: &std::path::Path) -> bool {
+    use std::os::fd::AsRawFd;
+    let Ok(file) = File::open(path) else {
+        return false;
+    };
+    // SAFETY: non-blocking `flock` probe on a descriptor we own.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+        false
+    } else {
+        io::Error::last_os_error().raw_os_error() == Some(libc::EWOULDBLOCK)
+    }
+}
+
+/// Sweeps containers recorded in `root/agent.cgroup` by a previous agent of
+/// this data directory.
+fn sweep_recorded_cgroup(root: &std::path::Path) {
+    let Ok(old) = std::fs::read_to_string(root.join("agent.cgroup")) else { return };
+    let old = PathBuf::from(old.trim());
+    if is_cgroup2_dir(&old) {
+        let paths = container::Paths {
+            layers: root.join("layers"),
+            containers: root.join("containers"),
+            cgroup: old.clone(),
+            cgroup_root: old.clone(),
+        };
+        container::sweep(&paths, &old);
+    }
+}
 
 /// One agent per data directory on a Linux host: takes `agent.lock` (an
 /// flock, released when the process ends however it ends). An agent that
@@ -331,23 +473,7 @@ fn cgroup2_rel(proc_cgroup: &str) -> String {
 
 /// Unescapes `/proc/self/mountinfo` octal escapes (`\040`, `\011`, `\012`, `\134`).
 fn unescape_mount_path(raw: &str) -> String {
-    let bytes = raw.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\\'
-            && i + 3 < bytes.len()
-            && bytes[i + 1..i + 4].iter().all(|b| (b'0'..=b'7').contains(b))
-        {
-            let val = ((bytes[i + 1] - b'0') << 6) | ((bytes[i + 2] - b'0') << 3) | (bytes[i + 3] - b'0');
-            out.push(val);
-            i += 4;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
+    sys::unescape_mount_path(raw)
 }
 
 /// Writable `cgroup2` mounts visible in `/proc/self/mountinfo`, ordered by
@@ -579,14 +705,21 @@ fn data_dirs() -> io::Result<container::Paths> {
     if let Err(ref e) = disk {
         eprintln!("kiri-init: no data disk ({e}); keeping images in memory");
         mount(c"kiri", c"/var/lib/kiri", c"tmpfs", libc::MS_NOATIME, Some(c"mode=0755"))?;
-    } else if let Err(e) = disk::grow() {
-        eprintln!("kiri-init: growing data disk: {e}");
+    } else {
+        if let Err(e) = disk::grow() {
+            eprintln!("kiri-init: growing data disk: {e}");
+        }
+        if let Some(kind) = sys::detect_readonly_fs(std::path::Path::new(DATA)) {
+            return Err(sys::readonly_storage_error(kind));
+        }
     }
     // The Mac's filesystem over virtiofs, for bind mounts.
     sys::mkdir(c"/mnt", 0o755);
     sys::mkdir(c"/mnt/mac", 0o755);
     if let Err(e) = mount(c"kiri-mac", c"/mnt/mac", c"virtiofs", libc::MS_NOATIME, None) {
         eprintln!("kiri-init: no Mac file share ({e}); bind mounts of Mac paths will fail");
+    } else if let Err(e) = mac_readahead() {
+        eprintln!("kiri-init: keeping the Mac file share's default read-ahead ({e})");
     }
     // An x86-64 guest (Intel Macs, WSL2) runs amd64 binaries natively.
     #[cfg(target_arch = "aarch64")]
@@ -615,14 +748,24 @@ fn data_dirs() -> io::Result<container::Paths> {
     // Overlay lower dirs are given relative to the layer store.
     std::env::set_current_dir(&paths.layers)?;
     if disk.is_ok() {
+        // On the data disk only: swap in the tmpfs fallback would be memory.
+        swap::start();
         trim::start(DATA);
     }
     Ok(paths)
 }
 
+/// Batch sequential reads across virtiofs without changing cache coherence.
+/// Only the Mac share's backing device is changed; Rosetta and the data disk
+/// keep their own settings. Older kernels may omit this optional tuning.
+fn mac_readahead() -> io::Result<()> {
+    let device = std::fs::metadata("/mnt/mac")?.dev();
+    let path = format!("/sys/class/bdi/{}:{}/read_ahead_kb", libc::major(device), libc::minor(device));
+    sys::write_file(&path, "1024\n")
+}
+
 /// x86-64 Linux binaries through Rosetta, when the Mac shares it: amd64
-/// images then run as they do on Docker Desktop and OrbStack. The `F` flag
-/// opens the interpreter now, so it works inside every container's mounts.
+/// images then run as they do on Docker Desktop and OrbStack.
 #[cfg(target_arch = "aarch64")]
 fn rosetta() {
     sys::mkdir(c"/run/rosetta", 0o755);
@@ -633,15 +776,9 @@ fn rosetta() {
         eprintln!("kiri-init: no binfmt_misc ({e}); amd64 images will not run");
         return;
     }
-    const X86_64: &str = concat!(
-        ":rosetta:M::",
-        r"\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x3e\x00",
-        ":",
-        r"\xff\xff\xff\xff\xff\xfe\xfe\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff",
-        ":/run/rosetta/rosetta:CF",
-    );
-    if let Err(e) = sys::write_file("/proc/sys/fs/binfmt_misc/register", X86_64) {
-        eprintln!("kiri-init: registering Rosetta: {e}");
+    match sys::write_file("/proc/sys/fs/binfmt_misc/register", &rosetta::binfmt_line("/run/rosetta/rosetta")) {
+        Ok(()) => rosetta::set_registered(),
+        Err(e) => eprintln!("kiri-init: registering Rosetta: {e}"),
     }
 }
 
@@ -663,23 +800,29 @@ fn dial_host() -> io::Result<File> {
     Err(io::Error::new(last.kind(), format!("dial host: {last}")))
 }
 
-/// MemTotal, MemAvailable and (when the kernel reports it) Balloon in KiB.
-fn meminfo_full() -> (u64, u64, Option<u64>) {
-    let Ok(s) = std::fs::read_to_string("/proc/meminfo") else { return (0, 0, None) };
-    let (total, avail, balloon) = parse_meminfo(&s);
+/// MemTotal, MemAvailable and (when the kernel reports them) Balloon and
+/// Committed_AS in KiB.
+fn meminfo_full() -> (u64, u64, Option<u64>, Option<u64>) {
+    let Ok(s) = std::fs::read_to_string("/proc/meminfo") else { return (0, 0, None, None) };
+    let (total, avail, balloon, committed) = parse_meminfo(&s);
     // Older kernels without `Balloon:` in /proc/meminfo still expose
     // balloon_inflate / balloon_deflate in /proc/vmstat inside the VM.
     let balloon = balloon.or_else(|| (std::process::id() == 1).then(vmstat_balloon_kib).flatten());
-    (total, avail, balloon)
+    (total, avail, balloon, committed)
 }
 
-fn parse_meminfo(s: &str) -> (u64, u64, Option<u64>) {
+fn parse_meminfo(s: &str) -> (u64, u64, Option<u64>, Option<u64>) {
     let field = |name: &str| {
         s.lines()
             .find_map(|l| l.strip_prefix(name))
             .and_then(|rest| rest.trim().trim_end_matches("kB").trim().parse().ok())
     };
-    (field("MemTotal:").unwrap_or(0), field("MemAvailable:").unwrap_or(0), field("Balloon:"))
+    (
+        field("MemTotal:").unwrap_or(0),
+        field("MemAvailable:").unwrap_or(0),
+        field("Balloon:"),
+        field("Committed_AS:"),
+    )
 }
 
 fn vmstat_balloon_kib() -> Option<u64> {
@@ -704,7 +847,7 @@ fn parse_vmstat_balloon_kib(s: &str, page_kib: u64) -> Option<u64> {
 
 /// MemTotal and MemAvailable in KiB.
 fn meminfo() -> (u64, u64) {
-    let (total, avail, _) = meminfo_full();
+    let (total, avail, _, _) = meminfo_full();
     (total, avail)
 }
 
@@ -772,13 +915,15 @@ mod take_over_tests {
 #[cfg(test)]
 mod meminfo_tests {
     #[test]
-    fn meminfo_reads_balloon_when_present() {
-        let with = "MemTotal:       24656160 kB\nMemFree:        24297640 kB\nMemAvailable:   24122580 kB\nBalloon:          262144 kB\n";
-        assert_eq!(super::parse_meminfo(with), (24_656_160, 24_122_580, Some(262_144)));
-        let zero = "MemTotal:       8211244 kB\nMemAvailable:   8000000 kB\nBalloon:              0 kB\n";
-        assert_eq!(super::parse_meminfo(zero), (8_211_244, 8_000_000, Some(0)));
+    fn meminfo_reads_balloon_and_committed_as_when_present() {
+        let with = "MemTotal:       24656160 kB\nMemFree:        24297640 kB\nMemAvailable:   24122580 kB\nCommitLimit:    12328080 kB\nCommitted_AS:    2097152 kB\nBalloon:          262144 kB\n";
+        assert_eq!(super::parse_meminfo(with), (24_656_160, 24_122_580, Some(262_144), Some(2_097_152)));
+        let zero = "MemTotal:       8211244 kB\nMemAvailable:   8000000 kB\nCommitted_AS:         0 kB\nBalloon:              0 kB\n";
+        assert_eq!(super::parse_meminfo(zero), (8_211_244, 8_000_000, Some(0), Some(0)));
+        let only_committed = "MemTotal:       8211244 kB\nMemAvailable:   8000000 kB\nCommitted_AS:   2148352 kB\n";
+        assert_eq!(super::parse_meminfo(only_committed), (8_211_244, 8_000_000, None, Some(2_148_352)));
         let without = "MemTotal:       8211244 kB\nMemAvailable:   8000000 kB\n";
-        assert_eq!(super::parse_meminfo(without), (8_211_244, 8_000_000, None));
+        assert_eq!(super::parse_meminfo(without), (8_211_244, 8_000_000, None, None));
     }
 
     #[test]
@@ -878,5 +1023,62 @@ mod cgroup_discovery_tests {
         assert!(super::is_mounted_at(mountinfo, Path::new("/var/lib/kiri")));
         assert!(!super::is_mounted_at(mountinfo, Path::new("/var/lib")));
         assert!(!super::is_mounted_at(mountinfo, Path::new("/media/ssd")));
+    }
+
+    #[test]
+    fn is_file_locked_detects_held_flock_without_creating_missing_file() {
+        use std::os::fd::AsRawFd;
+        let dir = std::env::temp_dir().join(format!("kiri-lock-probe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let lock_path = dir.join("agent.lock");
+        assert!(!super::is_file_locked(&lock_path));
+        assert!(!lock_path.exists(), "missing lock file must not be created");
+
+        let holder = std::fs::File::create(&lock_path).unwrap();
+        assert!(!super::is_file_locked(&lock_path));
+        assert_eq!(unsafe { libc::flock(holder.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+        assert!(super::is_file_locked(&lock_path));
+        drop(holder);
+        assert!(!super::is_file_locked(&lock_path));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod panic_hook_tests {
+    #[test]
+    fn formats_panic_location_and_payload_into_stack_buffer() {
+        let mut buf = [0u8; super::PANIC_BUF_LEN];
+        assert_eq!(
+            super::format_panic_message(&mut buf, Some(("crates/kiri-init/src/linux/agent.rs", 42)), Some("boom")),
+            b"kiri-init: panic at crates/kiri-init/src/linux/agent.rs:42: boom\n"
+        );
+        assert_eq!(
+            super::format_panic_message(&mut buf, None, Some("oops")),
+            b"kiri-init: panic at <unknown location>: oops\n"
+        );
+        assert_eq!(
+            super::format_panic_message(&mut buf, Some(("mod.rs", 7)), None),
+            b"kiri-init: panic at mod.rs:7: a panic payload that is not a string\n"
+        );
+
+        // Oversized messages truncate cleanly inside the fixed stack buffer
+        // with a trailing newline and valid UTF-8.
+        let long = "x".repeat(super::PANIC_BUF_LEN * 2);
+        let out = super::format_panic_message(&mut buf, Some(("a.rs", 1)), Some(&long));
+        assert_eq!(out.len(), super::PANIC_BUF_LEN);
+        assert!(out.ends_with(b"\n"));
+        assert!(std::str::from_utf8(out).is_ok());
+
+        let mut small = [0u8; 34];
+        // "kiri-init: panic at a.rs:1: " is 28 bytes; "éééé" has 2-byte UTF-8 chars.
+        let out = super::format_panic_message(&mut small, Some(("a.rs", 1)), Some("éééé"));
+        assert!(out.ends_with(b"\n"));
+        let text = std::str::from_utf8(out).expect("truncated output must stay valid UTF-8");
+        assert!(text.starts_with("kiri-init: panic at a.rs:1: "));
+
+        let mut empty = [];
+        assert_eq!(super::format_panic_message(&mut empty, Some(("a.rs", 1)), Some("x")), b"");
     }
 }

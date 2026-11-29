@@ -5,7 +5,7 @@ use std::io::{self, BufReader, Read, Write};
 use std::os::windows::process::CommandExt;
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -69,6 +69,14 @@ const TOLD_GRACE: Duration = Duration::from_millis(1500);
 const BRIDGE_WAIT: Duration = Duration::from_secs(10);
 const BRIDGE_RETRY: Duration = Duration::from_millis(500);
 
+/// How long a retired bridge waits for existing connections to finish before
+/// forcibly ending its `wsl.exe` so a stuck connection cannot leak forever.
+const RETIRED_DRAIN_LIMIT: Duration = Duration::from_secs(60);
+/// Bounded control-frame queue (`PING`, `EOF`, `CLOSE`) per bridge writer thread.
+const CTL_QUEUE: usize = 1024;
+/// Short TTL cache for `other_engine()` when `DOCKER_ENGINE_OWNER` is not yet set.
+const OTHER_ENGINE_TTL: Duration = Duration::from_secs(3);
+
 /// wsl.exe without a console window flashing up.
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -100,6 +108,46 @@ static HUB: std::sync::OnceLock<Arc<Hub>> = std::sync::OnceLock::new();
 /// Setup isn't finished: a docker command with no engine to answer it is
 /// told so, rather than having its connection simply closed.
 static SETUP_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// User explicitly stopped Kiri (Stop in the window or tray): mirrored at
+/// `%LOCALAPPDATA%\Kiri\stopped` so `kiri-win.exe` does not respawn `wsl.exe`
+/// in the background until Start or `kiri start` (`POST /kiri/wake`).
+static STOPPED: crate::refuse::StoppedGate = crate::refuse::StoppedGate::new();
+
+fn stopped_marker() -> Option<std::path::PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("Kiri").join("stopped"))
+}
+
+/// Initializes the stopped gate from `%LOCALAPPDATA%\Kiri\stopped` at startup.
+pub fn init_stopped() {
+    if STOPPED.init_from(stopped_marker().as_deref()) {
+        log("stopped marker present; keeping WSL off until Start or `kiri start`");
+    }
+}
+
+/// Whether Kiri is stopped on the Windows side and must not spawn `wsl.exe`.
+pub fn is_stopped() -> bool {
+    STOPPED.is_stopped()
+}
+
+/// Marks Kiri stopped or running on the Windows side, keeping
+/// `%LOCALAPPDATA%\Kiri\stopped` in sync.
+pub fn set_stopped(stopped: bool) {
+    STOPPED.set(stopped, stopped_marker().as_deref());
+    if !stopped
+        && let Some(hub) = HUB.get()
+    {
+        *hub.silent.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
+/// Immediately terminates any running bridge `wsl.exe` and closes its open
+/// connections (such as `/events`) so nothing keeps `vmmemWSL` alive.
+pub fn stop_bridge() {
+    if let Some(hub) = HUB.get() {
+        hub.stop();
+    }
+}
 
 pub fn set_setup_pending(pending: bool) {
     SETUP_PENDING.store(pending, Ordering::SeqCst);
@@ -136,6 +184,16 @@ fn refuse_new(pipe: &Pipe, message: &str) -> bool {
     refuse(pipe, is_head(&buf[..n]), message)
 }
 
+/// `refuse`, reusing the already-read request bytes when present so a client
+/// whose request was inspected before connecting to the bridge is answered
+/// immediately without waiting another `REQUEST_WAIT`.
+fn refuse_client(pipe: &Pipe, prefetched: Option<&[u8]>, message: &str) -> bool {
+    match prefetched {
+        Some(head) => refuse(pipe, is_head(head), message),
+        None => refuse_new(pipe, message),
+    }
+}
+
 /// Docker's own pipe. docker-py, the Go and Java SDKs, Testcontainers and
 /// IDE plugins open it without reading docker contexts, so Kiri serves it
 /// too while no other engine does.
@@ -147,6 +205,7 @@ pub const DOCKER_ENGINE: &str = r"\\.\pipe\docker_engine";
 const OTHER_ENGINES: &[&str] = &["Docker Desktop.exe", "com.docker.backend.exe", "dockerd.exe", "Rancher Desktop.exe"];
 
 static DOCKER_ENGINE_OWNER: std::sync::LazyLock<Mutex<Option<crate::dockerctx::Endpoint>>> = std::sync::LazyLock::new(|| Mutex::new(None));
+static OTHER_ENGINE_CACHE: std::sync::LazyLock<Mutex<Option<(Instant, crate::dockerctx::Endpoint)>>> = std::sync::LazyLock::new(|| Mutex::new(None));
 
 fn set_docker_engine_owner(owner: crate::dockerctx::Endpoint) {
     *DOCKER_ENGINE_OWNER.lock().unwrap_or_else(PoisonError::into_inner) = Some(owner);
@@ -158,7 +217,29 @@ pub fn docker_engine_endpoint() -> crate::dockerctx::Endpoint {
     if let Some(ep) = DOCKER_ENGINE_OWNER.lock().unwrap_or_else(PoisonError::into_inner).clone() {
         return ep;
     }
-    other_engine().map(|o| crate::dockerctx::Endpoint::Taken(o.to_owned())).unwrap_or(crate::dockerctx::Endpoint::Free)
+    {
+        let cache = OTHER_ENGINE_CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((at, ep)) = cache.as_ref()
+            && at.elapsed() < OTHER_ENGINE_TTL
+        {
+            return ep.clone();
+        }
+    }
+    let ep = other_engine().map(|o| crate::dockerctx::Endpoint::Taken(o.to_owned())).unwrap_or(crate::dockerctx::Endpoint::Free);
+    *OTHER_ENGINE_CACHE.lock().unwrap_or_else(PoisonError::into_inner) = Some((Instant::now(), ep.clone()));
+    ep
+}
+
+/// The WSL distro the pipe bridge targets, once `serve::start` has run.
+pub fn distro() -> Option<String> {
+    HUB.get().and_then(|hub| hub.cfg.lock().unwrap_or_else(PoisonError::into_inner).distro.clone())
+}
+
+/// The `kiri` binary path inside WSL configured for the pipe bridge.
+pub fn kiri() -> String {
+    HUB.get()
+        .map(|hub| hub.cfg.lock().unwrap_or_else(PoisonError::into_inner).kiri.clone())
+        .unwrap_or_else(|| "/usr/local/bin/kiri".to_owned())
 }
 
 /// Carries connections to `distro` from now on (setup has just made it);
@@ -168,6 +249,7 @@ pub fn set_distro(distro: &str) {
         hub.cfg.lock().unwrap_or_else(PoisonError::into_inner).distro = Some(distro.to_owned());
         hub.retire();
     }
+    crate::relay::renew();
 }
 
 /// The engine in WSL was replaced by this version's: connections from now
@@ -180,6 +262,7 @@ pub fn renew_bridge() {
     {
         log("bridge: the engine in WSL was replaced; new connections get a bridge from the new one");
     }
+    crate::relay::renew();
 }
 
 /// Serves the pipe on threads of its own. Fails if another kiri-win
@@ -192,15 +275,20 @@ pub fn start(cfg: Config) -> io::Result<()> {
     let _ = HUB.set(hub.clone());
     let h = hub.clone();
     thread::Builder::new().name("kiri-docker-engine".into()).spawn(move || docker_engine(&h))?;
-    // Start WSL now, so the first docker command does not wait for it.
-    let h = hub.clone();
-    thread::spawn(move || {
-        if let Err(e) = h.bridge() {
-            if e.kind() != io::ErrorKind::NotConnected {
-                log(&format!("bridge: {e}"));
+    // Start WSL and the Windows host relay now, so the first docker command
+    // gets both the daemon and host.docker.internal without waiting for the UI.
+    // When stopped, keep WSL untouched until Start or `kiri start`.
+    if !is_stopped() {
+        crate::relay::ensure_started();
+        let h = hub.clone();
+        thread::spawn(move || {
+            if let Err(e) = h.bridge() {
+                if e.kind() != io::ErrorKind::NotConnected {
+                    log(&format!("bridge: {e}"));
+                }
             }
-        }
-    });
+        });
+    }
     thread::Builder::new().name("kiri-pipe".into()).spawn(move || {
         let mut pipe = first;
         loop {
@@ -258,6 +346,9 @@ fn docker_engine(hub: &Arc<Hub>) {
         };
         set_docker_engine_owner(crate::dockerctx::Endpoint::Kiri);
         say(format!("serving {DOCKER_ENGINE} as well (no other engine has it)"));
+        if !is_stopped() {
+            crate::relay::ensure_started();
+        }
         let (h, mut new) = (hub.clone(), NewEngines::default());
         serve_while_free(
             DOCKER_ENGINE,
@@ -383,14 +474,24 @@ fn k32_enum_pids(buf: &mut [u32]) -> Option<usize> {
 /// Administrators at medium integrity or above count; unreadable PIDs are
 /// verified per PID as SYSTEM services or Session 0 SYSTEM processes via SCM
 /// and WTS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SeenPid {
+    At(u64),
+    /// Previously returned `ERROR_ACCESS_DENIED` (and already verified via SCM/WTS):
+    /// steady-state PPL/system processes keep returning `Denied` every 200 ms and
+    /// must not re-trigger `EnumServicesStatusExW` / `WTSEnumerateProcessesExW`.
+    Denied,
+    Unknown,
+}
+
 #[derive(Default)]
 struct NewEngines {
     started: bool,
     reuse_ticks: u8,
     full_ticks: u8,
     pids: Vec<u32>,
-    seen: HashMap<u32, Option<u64>>,
-    next: HashMap<u32, Option<u64>>,
+    seen: HashMap<u32, SeenPid>,
+    next: HashMap<u32, SeenPid>,
     probe: WinProbe,
 }
 
@@ -417,11 +518,18 @@ impl NewEngines {
             self.started = true;
             self.seen.clear();
             for &p in pids {
-                let created = match probe.created(p) {
-                    Created::At(t) => Some(t),
-                    Created::Denied | Created::Gone => None,
-                };
-                self.seen.insert(p, created);
+                if p == 0 || p == 4 {
+                    continue;
+                }
+                match probe.created(p) {
+                    Created::At(t) => {
+                        self.seen.insert(p, SeenPid::At(t));
+                    }
+                    Created::Denied => {
+                        self.seen.insert(p, SeenPid::Denied);
+                    }
+                    Created::Gone => {}
+                }
             }
             // Snapshot taken after recording `seen`: a process started during
             // the snapshot is caught either here or on the next tick.
@@ -435,33 +543,36 @@ impl NewEngines {
         let mut denied = Vec::new();
         let mut had_unreadable = false;
         for &p in pids {
-            if let Some(&prev_created) = self.seen.get(&p) {
+            if p == 0 || p == 4 {
+                continue;
+            }
+            if let Some(&prev) = self.seen.get(&p) {
                 if !check_reuse || found.is_some() {
-                    self.next.insert(p, prev_created);
+                    self.next.insert(p, prev);
                     continue;
                 }
                 match probe.created(p) {
-                    Created::At(t) if prev_created == Some(t) => {
-                        self.next.insert(p, Some(t));
+                    Created::At(t) if prev == SeenPid::At(t) => {
+                        self.next.insert(p, SeenPid::At(t));
                     }
                     Created::At(_) => match probe.inspect(p) {
                         ProcessInfo::Known { engine, created } => {
                             found = engine;
-                            self.next.insert(p, created);
+                            self.next.insert(p, created.map_or(SeenPid::Unknown, SeenPid::At));
                         }
                         ProcessInfo::Denied => {
                             denied.push(p);
-                            self.next.insert(p, None);
+                            self.next.insert(p, SeenPid::Denied);
                         }
                         ProcessInfo::Gone => {}
                     },
                     Created::Denied => {
-                        if prev_created.is_some() {
-                            denied.push(p);
-                        } else {
-                            had_unreadable = true;
+                        match prev {
+                            SeenPid::At(_) => denied.push(p),
+                            SeenPid::Unknown => had_unreadable = true,
+                            SeenPid::Denied => {}
                         }
-                        self.next.insert(p, None);
+                        self.next.insert(p, SeenPid::Denied);
                     }
                     Created::Gone => {}
                 }
@@ -469,16 +580,16 @@ impl NewEngines {
                 match probe.inspect(p) {
                     ProcessInfo::Known { engine, created } => {
                         found = engine;
-                        self.next.insert(p, created);
+                        self.next.insert(p, created.map_or(SeenPid::Unknown, SeenPid::At));
                     }
                     ProcessInfo::Denied => {
                         denied.push(p);
-                        self.next.insert(p, None);
+                        self.next.insert(p, SeenPid::Denied);
                     }
                     ProcessInfo::Gone => {}
                 }
             } else {
-                self.next.insert(p, None);
+                self.next.insert(p, SeenPid::Unknown);
             }
         }
         std::mem::swap(&mut self.seen, &mut self.next);
@@ -1216,6 +1327,9 @@ fn other_engine() -> Option<&'static str> {
     };
     let mut denied = Vec::new();
     for pid in pid_list {
+        if pid == 0 || pid == 4 {
+            continue;
+        }
         match inspect_process(pid) {
             ProcessInfo::Known { engine: Some(e), .. } => return Some(e),
             ProcessInfo::Denied => denied.push(pid),
@@ -1275,6 +1389,15 @@ enum Reply {
     Close(Option<String>),
 }
 
+/// Ends a spawned `wsl.exe` wrapper and any child `wsl.exe` it started under
+/// Program Files (shared with `relay.rs`).
+pub(crate) fn kill_wsl_tree(child: &mut Child) {
+    for pid in children(child.id(), "wsl.exe") {
+        terminate(pid);
+    }
+    let _ = child.kill();
+}
+
 /// One connection, as the bridge's reply reader sees it.
 #[derive(Debug)]
 struct Conn {
@@ -1284,10 +1407,20 @@ struct Conn {
     queued: Arc<AtomicUsize>,
     /// Credit for the client's input, when the bridge does flow control.
     window: Option<Arc<Window>>,
+    /// Client server pipe instance, aborted when a stalled client exceeds its
+    /// reply queue limit or when the bridge is forcibly killed.
+    pipe: Weak<Pipe>,
 }
 
 impl Conn {
     fn close(&self) {
+        self.close_window();
+        if let Some(p) = self.pipe.upgrade() {
+            p.abort();
+        }
+    }
+
+    fn close_window(&self) {
         if let Some(w) = &self.window {
             w.close();
         }
@@ -1374,12 +1507,44 @@ impl Hub {
     }
 
     /// Takes the running bridge out of use for new connections; true if
-    /// there was one. It ends once the connections it has are over.
+    /// there was one. It ends once the connections it has are over, or is
+    /// forcibly killed after `RETIRED_DRAIN_LIMIT`.
     fn retire(&self) -> bool {
+        self.retire_within(RETIRED_DRAIN_LIMIT)
+    }
+
+    fn retire_within(&self, deadline: Duration) -> bool {
         let Some(b) = self.current.lock().unwrap_or_else(PoisonError::into_inner).take() else { return false };
         b.retired.store(true, Ordering::SeqCst);
         b.dead.store(true, Ordering::SeqCst);
         b.end_if_unused();
+        if !b.killed.load(Ordering::SeqCst) {
+            let done_pair = b.retired_done.clone();
+            let weak = Arc::downgrade(&b);
+            let _ = thread::Builder::new().name("kiri-bridge-retire".into()).spawn(move || {
+                let (lock, cv) = &*done_pair;
+                let done = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                if !*done {
+                    let _ = cv.wait_timeout_while(done, deadline, |finished| !*finished);
+                } else {
+                    drop(done);
+                }
+                if let Some(b) = weak.upgrade()
+                    && !b.killed.load(Ordering::SeqCst)
+                {
+                    b.kill("retired bridge drain deadline elapsed");
+                }
+            });
+        }
+        true
+    }
+
+    /// Takes the running bridge out of use and ends its `wsl.exe` immediately,
+    /// closing any open connections (such as `/events`) so nothing keeps WSL alive.
+    fn stop(&self) -> bool {
+        let Some(b) = self.current.lock().unwrap_or_else(PoisonError::into_inner).take() else { return false };
+        b.retired.store(true, Ordering::SeqCst);
+        b.kill("Kiri stopped");
         true
     }
 
@@ -1387,6 +1552,9 @@ impl Hub {
         let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(b) = current.as_ref().filter(|b| !b.dead.load(Ordering::SeqCst)) {
             return Ok(b.clone());
+        }
+        if is_stopped() {
+            return Err(io::Error::new(io::ErrorKind::NotConnected, crate::refuse::STOPPED));
         }
         let cfg = self.cfg.lock().unwrap_or_else(PoisonError::into_inner).clone();
         // Until setup has made Kiri's Linux there is nothing to bridge to.
@@ -1427,17 +1595,11 @@ impl Process for Wsl {
     /// The child first: it is the one that hangs, and it outlives the one
     /// kiri-win started when it is not reading what that relays.
     fn kill(&mut self) {
-        for pid in children(self.0.id(), "wsl.exe") {
-            terminate(pid);
-        }
-        let _ = self.0.kill();
+        kill_wsl_tree(&mut self.0);
     }
 
     fn exited(&mut self) -> Option<String> {
-        match self.0.try_wait() {
-            Ok(None) => None,
-            status => Some(format!("{status:?}")),
-        }
+        crate::format_try_wait(self.0.try_wait())
     }
 }
 
@@ -1452,12 +1614,18 @@ enum Answer {
 }
 
 struct Bridge {
-    input: Mutex<Box<dyn Write + Send>>,
+    input: Arc<Mutex<Box<dyn Write + Send>>>,
+    /// Single bounded channel for asynchronous 9-byte control frames (`PING`,
+    /// `EOF`, `CLOSE`), drained by one `kiri-bridge-ctl` thread instead of
+    /// spawning detached OS threads per request/ping.
+    ctl_tx: SyncSender<Option<[u8; 9]>>,
     process: Mutex<Box<dyn Process>>,
     conns: Mutex<HashMap<u32, Conn>>,
     dead: AtomicBool,
     /// Ended here (`kill`), not by exiting.
     killed: AtomicBool,
+    /// Signals `kiri-bridge-retire` as soon as a retired bridge finishes or is killed.
+    retired_done: Arc<(Mutex<bool>, Condvar)>,
     /// The log has said that this one, started after one that did not
     /// answer, does.
     announced: AtomicBool,
@@ -1491,17 +1659,22 @@ impl Bridge {
             .spawn()?;
         let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else { return Err(io::Error::other("wsl.exe has no stdio")) };
         log("bridge started");
+        crate::relay::ensure_started();
         Ok(Bridge::over(Box::new(input), output, Box::new(Wsl(child))))
     }
 
     /// A bridge over `process`'s input and output.
     fn over(input: Box<dyn Write + Send>, output: impl Read + Send + 'static, process: Box<dyn Process>) -> Arc<Bridge> {
+        let input = Arc::new(Mutex::new(input));
+        let (ctl_tx, ctl_rx) = sync_channel::<Option<[u8; 9]>>(CTL_QUEUE);
         let bridge = Arc::new(Bridge {
-            input: Mutex::new(input),
+            input: input.clone(),
+            ctl_tx,
             process: Mutex::new(process),
             conns: Mutex::new(HashMap::new()),
             dead: AtomicBool::new(false),
             killed: AtomicBool::new(false),
+            retired_done: Arc::new((Mutex::new(false), Condvar::new())),
             announced: AtomicBool::new(false),
             retired: AtomicBool::new(false),
             credit: AtomicBool::new(false),
@@ -1509,6 +1682,18 @@ impl Bridge {
             started: Instant::now(),
             heard: AtomicU64::new(0),
             said: Mutex::new(None),
+        });
+        let ctl_weak = Arc::downgrade(&bridge);
+        let _ = thread::Builder::new().name("kiri-bridge-ctl".into()).spawn(move || {
+            while let Ok(Some(hdr)) = ctl_rx.recv() {
+                let mut w = input.lock().unwrap_or_else(PoisonError::into_inner);
+                if w.write_all(&hdr).and_then(|()| w.flush()).is_err() {
+                    if let Some(b) = ctl_weak.upgrade() {
+                        b.dead.store(true, Ordering::SeqCst);
+                    }
+                    break;
+                }
+            }
         });
         let b = bridge.clone();
         thread::spawn(move || b.replies(output));
@@ -1564,13 +1749,16 @@ impl Bridge {
                     c.close();
                 }
                 drop(conns);
-                let _ = self.send(CLOSE, id, &[]);
+                self.send_ctl(CLOSE, id);
             } else {
                 let _ = c.tx.send(reply);
             }
         }
         self.dead.store(true, Ordering::SeqCst);
-        self.close_all();
+        let _ = self.ctl_tx.try_send(None);
+        for (_, c) in self.conns.lock().unwrap_or_else(PoisonError::into_inner).drain() {
+            c.close_window();
+        }
         // Its output has ended: it has exited, or does within a moment. One
         // that still runs after that is of no use, and is not left behind.
         let until = Instant::now() + Duration::from_secs(2);
@@ -1586,12 +1774,19 @@ impl Bridge {
             drop(p);
             thread::sleep(Duration::from_millis(20));
         };
+        self.notify_retired_done();
         if !self.killed.load(Ordering::SeqCst) {
             log(&format!("bridge exited: {status}"));
         }
     }
 
-    /// Every connection still open ends now.
+    fn notify_retired_done(&self) {
+        let (lock, cv) = &*self.retired_done;
+        *lock.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        cv.notify_all();
+    }
+
+    /// Every connection still open ends now (aborting stalled pipes).
     fn close_all(&self) {
         for (_, c) in self.conns.lock().unwrap_or_else(PoisonError::into_inner).drain() {
             c.close();
@@ -1606,15 +1801,19 @@ impl Bridge {
             return;
         }
         self.dead.store(true, Ordering::SeqCst);
+        let _ = self.ctl_tx.try_send(None);
         log(&format!("bridge: {why}; ending its wsl.exe"));
         self.process.lock().unwrap_or_else(PoisonError::into_inner).kill();
         self.close_all();
+        self.notify_retired_done();
     }
 
     /// Ends a retired bridge that has no connections left.
     fn end_if_unused(&self) {
         if self.retired.load(Ordering::SeqCst) && self.conns.lock().unwrap_or_else(PoisonError::into_inner).is_empty() && !self.killed.swap(true, Ordering::SeqCst) {
+            let _ = self.ctl_tx.try_send(None);
             self.process.lock().unwrap_or_else(PoisonError::into_inner).kill();
+            self.notify_retired_done();
         }
     }
 
@@ -1647,10 +1846,9 @@ impl Bridge {
         if !self.pings.load(Ordering::SeqCst) || asked.saturating_sub(self.heard.load(Ordering::SeqCst)) < limits.quiet.as_millis() as u64 {
             return Answer::Yes;
         }
-        // On a thread of its own: a wsl.exe that has stopped reading leaves
-        // the write waiting, until `kill`.
-        let b = self.clone();
-        thread::spawn(move || b.send(PING, 0, &[]));
+        // Queued on the bridge's dedicated bounded control writer so a stalled
+        // wsl.exe neither blocks this caller nor spawns detached OS threads.
+        self.send_ctl(PING, 0);
         let began = Instant::now();
         while self.heard.load(Ordering::SeqCst) < asked {
             if stop() || self.dead.load(Ordering::SeqCst) {
@@ -1662,6 +1860,12 @@ impl Bridge {
             thread::sleep(Duration::from_millis(2));
         }
         Answer::Yes
+    }
+
+    fn send_ctl(&self, kind: u8, id: u32) {
+        if !self.killed.load(Ordering::SeqCst) {
+            let _ = self.ctl_tx.try_send(Some(header(kind, id, 0)));
+        }
     }
 
     fn send(&self, kind: u8, id: u32, data: &[u8]) -> io::Result<()> {
@@ -1718,6 +1922,47 @@ fn serve_shared(hub: &Hub, pipe: Arc<Pipe>) {
         }
         return;
     }
+    let mut prefetched: Option<Vec<u8>> = None;
+    let mut woke = false;
+    if is_stopped() {
+        let mut first = vec![0u8; 64 * 1024];
+        let n = pipe.read_within(&mut first, Some(REQUEST_WAIT)).unwrap_or(0);
+        if pipe.is_aborted() {
+            return;
+        }
+        first.truncate(n);
+        match STOPPED.inspect_request(&first, stopped_marker().as_deref()) {
+            crate::refuse::GateDecision::Wake => {
+                log("pipe: POST /kiri/wake received while stopped; waking Kiri");
+                *hub.silent.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                prefetched = Some(first);
+                woke = true;
+            }
+            crate::refuse::GateDecision::AlreadyStopped => {
+                if pipe.write(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").is_ok() {
+                    pipe.flush();
+                    if !pipe.is_aborted() && pipe.write(&[]).is_ok() {
+                        linger(pipe);
+                    }
+                }
+                return;
+            }
+            crate::refuse::GateDecision::Refuse => {
+                if refuse(pipe, is_head(&first), crate::refuse::STOPPED) {
+                    linger(pipe);
+                }
+                return;
+            }
+            crate::refuse::GateDecision::Forward => {
+                if !first.is_empty() {
+                    prefetched = Some(first);
+                }
+            }
+        }
+    }
+    if HUB.get().is_some() {
+        crate::relay::ensure_started();
+    }
     // A bridge can die between hub.bridge() and the insert below: while WSL
     // is still booting, wsl.exe exits at once. `replies` ends every
     // connection it finds when that happens, but one registered after that
@@ -1740,14 +1985,26 @@ fn serve_shared(hub: &Hub, pipe: Arc<Pipe>) {
         if pipe.is_aborted() {
             return;
         }
+        if is_stopped() {
+            if refuse_client(pipe, prefetched.as_deref(), crate::refuse::STOPPED) {
+                linger(pipe);
+            }
+            return;
+        }
         let bridge = match hub.bridge() {
             Ok(b) => b,
             Err(e) => {
                 let answered = if e.kind() == io::ErrorKind::NotConnected {
-                    setup_pending() && refuse_new(pipe, SETUP_UNFINISHED)
+                    if setup_pending() {
+                        refuse_client(pipe, prefetched.as_deref(), SETUP_UNFINISHED)
+                    } else if is_stopped() {
+                        refuse_client(pipe, prefetched.as_deref(), crate::refuse::STOPPED)
+                    } else {
+                        false
+                    }
                 } else {
                     log(&format!("bridge: {e}"));
-                    refuse_new(pipe, &message(Some(&format!("WSL did not start Kiri's Linux ({e})"))))
+                    refuse_client(pipe, prefetched.as_deref(), &message(Some(&format!("WSL did not start Kiri's Linux ({e})"))))
                 };
                 if answered {
                     linger(pipe);
@@ -1770,7 +2027,7 @@ fn serve_shared(hub: &Hub, pipe: Arc<Pipe>) {
                 bridge.kill("it was started while WSL was not answering, and has said nothing");
                 continue;
             }
-            if refuse_new(pipe, &message(Some(&why))) {
+            if refuse_client(pipe, prefetched.as_deref(), &message(Some(&why))) {
                 linger(pipe);
             }
             return;
@@ -1796,7 +2053,7 @@ fn serve_shared(hub: &Hub, pipe: Arc<Pipe>) {
                 }
                 *told = Some((Instant::now(), why.clone()));
                 drop(told);
-                if refuse_new(pipe, &message(Some(&why))) {
+                if refuse_client(pipe, prefetched.as_deref(), &message(Some(&why))) {
                     linger(pipe);
                 }
                 return;
@@ -1815,7 +2072,7 @@ fn serve_shared(hub: &Hub, pipe: Arc<Pipe>) {
             if bridge.dead.load(Ordering::SeqCst) {
                 false
             } else {
-                conns.insert(id, Conn { tx, queued: queued.clone(), window: window.clone() });
+                conns.insert(id, Conn { tx, queued: queued.clone(), window: window.clone(), pipe: Arc::downgrade(pipe) });
                 true
             }
         };
@@ -1826,9 +2083,15 @@ fn serve_shared(hub: &Hub, pipe: Arc<Pipe>) {
             break (bridge, id, window, rx, queued);
         }
         bridge.conns.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+        if is_stopped() {
+            if refuse_client(pipe, prefetched.as_deref(), crate::refuse::STOPPED) {
+                linger(pipe);
+            }
+            return;
+        }
         if gave_up(dying_since.elapsed()) {
             log(&format!("bridge: kept stopping as soon as it started, for {} s; told the docker client", BRIDGE_WAIT.as_secs()));
-            if refuse_new(pipe, &message(Some("Kiri's Linux in WSL kept stopping as the command came in"))) {
+            if refuse_client(pipe, prefetched.as_deref(), &message(Some("Kiri's Linux in WSL kept stopping as the command came in"))) {
                 linger(pipe);
             }
             return;
@@ -1844,25 +2107,42 @@ fn serve_shared(hub: &Hub, pipe: Arc<Pipe>) {
     // Whether the client's request has come, and is a HEAD: a refusal
     // waits for it (see `refuse_new`).
     let request = Arc::new(Arrival::default());
-    let (p, b, w, r) = (pipe.clone(), bridge.clone(), window.clone(), request.clone());
-    let writer = thread::spawn(move || to_client(&p, &rx, &queued, &b, w.as_deref().map(|w| (id, w)), &r));
+    let port_op = Arc::new(AtomicBool::new(false));
+    let (p, b, w, r, po) = (pipe.clone(), bridge.clone(), window.clone(), request.clone(), port_op.clone());
+    let writer = thread::spawn(move || to_client(&p, &rx, &queued, &b, w.as_deref().map(|w| (id, w)), &r, &po));
     let mut buf = vec![0u8; 64 * 1024];
+    let mut first_chunk = true;
+    let mut stopped_req = false;
     let end = loop {
-        match pipe.read(&mut buf) {
-            Ok(0) => break EOF,
-            Ok(n) => {
-                request.set(is_head(&buf[..n]));
-                // Out of credit with the client gone (nothing to read its
-                // reply), or the connection closed: stop.
-                if window.as_ref().is_some_and(|w| !w.take(n, || pipe.alive())) {
-                    break CLOSE;
-                }
-                if bridge.send(DATA, id, &buf[..n]).is_err() {
-                    break CLOSE;
-                }
+        let from_prefetch = prefetched.take();
+        let chunk: &[u8] = match from_prefetch.as_deref() {
+            Some(data) => data,
+            None => match pipe.read(&mut buf) {
+                Ok(0) => break EOF,
+                Ok(n) => &buf[..n],
+                // The client closed the pipe.
+                Err(_) => break CLOSE,
+            },
+        };
+        let n = chunk.len();
+        if first_chunk {
+            first_chunk = false;
+            if crate::refuse::is_stop_request(chunk) {
+                stopped_req = true;
             }
-            // The client closed the pipe.
-            Err(_) => break CLOSE,
+            if crate::ports::is_port_affecting_request(chunk) {
+                port_op.store(true, Ordering::SeqCst);
+                crate::ports::before_container_op();
+            }
+        }
+        request.set(is_head(chunk));
+        // Out of credit with the client gone (nothing to read its
+        // reply), or the connection closed: stop.
+        if window.as_ref().is_some_and(|w| !w.take(n, || pipe.alive())) {
+            break CLOSE;
+        }
+        if bridge.send(DATA, id, chunk).is_err() {
+            break CLOSE;
         }
     };
     // Gone before a word: nothing for a refusal to wait for.
@@ -1873,25 +2153,30 @@ fn serve_shared(hub: &Hub, pipe: Arc<Pipe>) {
         // credit-stalled bridge may never send CLOSE back, and no further
         // replies can be written to this client.
         if let Some(c) = bridge.conns.lock().unwrap_or_else(PoisonError::into_inner).remove(&id) {
-            c.close();
+            c.close_window();
         }
         pipe.cancel();
-    } else if !bridge.dead.load(Ordering::SeqCst) {
-        // Send EOF off the client thread so a full bridge input pipe cannot
-        // hold this instance open during a handover.
-        let b = bridge.clone();
-        let _ = thread::Builder::new().spawn(move || {
-            let _ = b.send(EOF, id, &[]);
-        });
+    } else if !bridge.killed.load(Ordering::SeqCst) {
+        // Queue EOF on the bridge's bounded control writer so a full bridge
+        // input pipe cannot hold this instance open during a handover.
+        bridge.send_ctl(EOF, id);
     }
     let replies_ended = writer.join().unwrap_or(false);
+    if woke && HUB.get().is_some() {
+        crate::engine::on_external_wake();
+    } else if stopped_req && HUB.get().is_some() {
+        crate::engine::on_external_stop();
+    }
+    if port_op.load(Ordering::Relaxed) {
+        crate::ports::notify();
+    }
     let aborted = pipe.is_aborted();
     if end == EOF && replies_ended && !aborted {
         linger(pipe);
     }
     let removed = if end != CLOSE {
         if let Some(c) = bridge.conns.lock().unwrap_or_else(PoisonError::into_inner).remove(&id) {
-            c.close();
+            c.close_window();
             true
         } else {
             false
@@ -1905,11 +2190,8 @@ fn serve_shared(hub: &Hub, pipe: Arc<Pipe>) {
     // bridge never blocks handover or delays `ActiveGuard`.
     drop(flush);
     bridge.end_if_unused();
-    if send_close && !bridge.dead.load(Ordering::SeqCst) {
-        let b = bridge.clone();
-        let _ = thread::Builder::new().spawn(move || {
-            let _ = b.send(CLOSE, id, &[]);
-        });
+    if send_close && !bridge.killed.load(Ordering::SeqCst) {
+        bridge.send_ctl(CLOSE, id);
     }
 }
 
@@ -1924,7 +2206,7 @@ fn gave_up(waited: Duration) -> bool {
 /// bridge (`credit`) as they go when it does flow control. True if they
 /// ended with EOF, or the client was told why the engine could not serve
 /// it (once its `request` had come).
-fn to_client(pipe: &Pipe, rx: &Receiver<Reply>, queued: &AtomicUsize, bridge: &Bridge, credit: Option<(u32, &Window)>, request: &Arrival) -> bool {
+fn to_client(pipe: &Pipe, rx: &Receiver<Reply>, queued: &AtomicUsize, bridge: &Bridge, credit: Option<(u32, &Window)>, request: &Arrival, port_op: &AtomicBool) -> bool {
     let mut done = 0usize;
     let mut answered = false;
     loop {
@@ -1961,6 +2243,9 @@ fn to_client(pipe: &Pipe, rx: &Receiver<Reply>, queued: &AtomicUsize, bridge: &B
             // that is EOF reads as one only with no data queued ahead of
             // it; behind data it is merged away and the client waits on.
             Reply::Eof => {
+                if port_op.load(Ordering::Relaxed) {
+                    crate::ports::after_container_op();
+                }
                 pipe.flush();
                 return !pipe.is_aborted() && pipe.write(&[]).is_ok();
             }
@@ -2999,7 +3284,7 @@ mod tests {
         probe.denied_result = Some("Docker Desktop.exe");
         assert_eq!(new.find_with(&mut probe), None);
         assert!(probe.denied_calls.is_empty());
-        assert_eq!(new.seen.get(&77), Some(&Some(770)));
+        assert_eq!(new.seen.get(&77), Some(&super::SeenPid::At(770)));
     }
 
     /// Unreadable new PIDs are checked per PID via `check_denied` (owner check)
@@ -3052,10 +3337,12 @@ mod tests {
         let pids: Vec<u32> = (1..=5000).collect();
         let mut probe = MockProbe::new(pids.clone());
         assert_eq!(new.find_with(&mut probe), None);
-        // 4096 filled on first call, grew to 8192 and succeeded on second call.
+        // 4096 filled on first call, grew to 8192 and succeeded on second call;
+        // PID 4 is excluded (`1..=5000` minus PID 4 = 4999 tracked user/service PIDs).
         assert_eq!(probe.list_calls, 2);
         assert_eq!(new.pids.len(), 8192);
-        assert_eq!(new.seen.len(), 5000);
+        assert!(!new.seen.contains_key(&4));
+        assert_eq!(new.seen.len(), 4999);
         assert_eq!(probe.snapshot_calls, 1);
 
         // Next tick reuses the 8192 buffer in a single call and detects a new PID.
@@ -3128,11 +3415,18 @@ mod tests {
         assert_eq!(found2, Some("dockerd.exe"));
         assert_eq!(probe2.denied_calls, vec![vec![20]]);
 
-        // Case 3: unreadable PID 30 reused by an active SYSTEM service detected via check_services.
+        // Case 3: PID whose creation time was previously unknown (`created: None`)
+        // transitioning to `Created::Denied` triggers `check_services`.
         let mut new3 = super::NewEngines::default();
-        let mut probe3 = MockProbe::new(vec![30]);
-        probe3.created = Box::new(|_| super::Created::Denied);
+        let mut probe3 = MockProbe::new(vec![10]);
         assert_eq!(new3.find_with(&mut probe3), None);
+        probe3.pids = vec![10, 30];
+        probe3.inspect = Box::new(|p| {
+            assert_eq!(p, 30);
+            super::ProcessInfo::Known { engine: None, created: None }
+        });
+        assert_eq!(new3.find_with(&mut probe3), None);
+        probe3.created = Box::new(|p| if p == 30 { super::Created::Denied } else { super::Created::At(p as u64) });
         probe3.service_result = Some("dockerd.exe");
         let mut found3 = None;
         for _ in 0..super::REUSE_CHECK_EVERY {
@@ -3143,6 +3437,28 @@ mod tests {
         }
         assert_eq!(found3, Some("dockerd.exe"));
         assert_eq!(probe3.service_calls, 1);
+
+        // Case 4 (#1009): PID 0, PID 4, and steady-state `Created::Denied` system/PPL
+        // PIDs do NOT trigger `check_denied`, `check_services`, or periodic `snapshot`
+        // across 120 ticks (12 seconds of 100 ms polling).
+        let mut new4 = super::NewEngines::default();
+        let mut probe4 = MockProbe::new(vec![0, 4, 10, 88, 99]);
+        probe4.created = Box::new(|p| match p {
+            0 | 4 => panic!("PID 0 and PID 4 must be ignored without calling OpenProcess"),
+            88 | 99 => super::Created::Denied,
+            _ => super::Created::At(500 + p as u64),
+        });
+        probe4.inspect = Box::new(|_| panic!("steady-state PIDs must not be re-inspected"));
+        assert_eq!(new4.find_with(&mut probe4), None);
+        assert_eq!(probe4.snapshot_calls, 1);
+        assert!(!new4.seen.contains_key(&0) && !new4.seen.contains_key(&4));
+        assert_eq!(new4.seen.get(&88), Some(&super::SeenPid::Denied));
+        for _ in 0..120 {
+            assert_eq!(new4.find_with(&mut probe4), None);
+        }
+        assert!(probe4.denied_calls.is_empty(), "steady-state Denied PIDs must not call check_denied");
+        assert_eq!(probe4.service_calls, 0, "steady-state Denied PIDs must not churn EnumServicesStatusExW");
+        assert_eq!(probe4.snapshot_calls, 1, "steady-state Denied PIDs must not churn full WTS snapshots");
     }
 
     /// When a new service starts between the initial `EnumServicesStatusExW`
@@ -3206,5 +3522,118 @@ mod tests {
         // Live SCM enumeration runs cleanly against the current PID (not a service).
         let mine = std::collections::HashSet::from([std::process::id()]);
         assert_eq!(super::service_engine_for_pids(Some(&mine), None), None);
+    }
+
+    /// When a connected client stops reading and the bridge sends past `LIMIT`
+    /// (`8 MiB`), `Conn::close()` aborts the client's `Pipe` so both `to_client`
+    /// (`pipe.write`) and `serve_shared` (`pipe.read`) unblock and exit promptly
+    /// instead of leaking their thread stacks and multi-MiB reply buffers.
+    #[test]
+    fn stalled_client_exceeding_queue_limit_aborts_pipe_and_frees_threads() {
+        let (output, mut out) = std::io::pipe().unwrap();
+        let (mut input, to_bridge) = std::io::pipe().unwrap();
+        let killed = Arc::new(AtomicBool::new(false));
+        let held = out.try_clone().unwrap();
+        let saw_close = Arc::new(AtomicBool::new(false));
+        let close_flag = saw_close.clone();
+        thread::spawn(move || {
+            let mut say = |kind, id, data: &[u8]| {
+                let _ = out.write_all(&header(kind, id, data.len()));
+                let _ = out.write_all(data);
+            };
+            say(ACK, 0, &[1]);
+            while let Ok(Some((kind, id, _))) = read_frame(&mut input) {
+                match kind {
+                    PING => say(PING, 0, &[]),
+                    DATA => {
+                        // Flood > LIMIT (9 MiB > 8 MiB) without waiting for ACK.
+                        let chunk = vec![b'A'; 64 * 1024];
+                        for _ in 0..150 {
+                            say(DATA, id, &chunk);
+                        }
+                    }
+                    super::CLOSE => {
+                        close_flag.store(true, Ordering::SeqCst);
+                    }
+                    _ => {}
+                }
+            }
+        });
+        let b = Bridge::over(Box::new(to_bridge), output, Box::new(Stub { killed, output: Some(held) }));
+        let (hub, _) = hub(move |_| b.clone());
+        let name = format!(r"\\.\pipe\kiri-test-stalled-limit-{}", std::process::id());
+        let server = Pipe::create(&name, true).unwrap();
+        let h = hub.clone();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            server.connect().unwrap();
+            super::serve(&h, server);
+            let _ = done_tx.send(());
+        });
+        // Client sends request and NEVER reads a single byte from `client`!
+        let client = Pipe::open(&name).unwrap();
+        client.write(b"GET /logs?follow=1 HTTP/1.1\r\nHost: kiri\r\n\r\n").unwrap();
+
+        done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("serve_shared/to_client hung on stalled client after exceeding LIMIT");
+        let wait = Instant::now();
+        while !saw_close.load(Ordering::SeqCst) {
+            assert!(wait.elapsed() < Duration::from_secs(2), "bridge did not receive CLOSE on queue overflow");
+            thread::sleep(Duration::from_millis(10));
+        }
+        drop(client);
+    }
+
+    /// A retired bridge with a stuck open connection is forcibly killed once
+    /// its drain deadline expires, preventing leaked `wsl.exe` processes.
+    #[test]
+    fn retired_bridge_is_forcibly_killed_after_drain_deadline() {
+        let (output, mut out) = std::io::pipe().unwrap();
+        let (mut input, to_bridge) = std::io::pipe().unwrap();
+        let killed = Arc::new(AtomicBool::new(false));
+        let killed_check = killed.clone();
+        let held = out.try_clone().unwrap();
+        let opened = Arc::new(AtomicBool::new(false));
+        let opened_flag = opened.clone();
+        thread::spawn(move || {
+            let _ = out.write_all(&header(ACK, 0, 1));
+            let _ = out.write_all(&[1]);
+            while let Ok(Some((kind, id, _))) = read_frame(&mut input) {
+                if kind == DATA {
+                    let _ = out.write_all(&header(DATA, id, 28));
+                    let _ = out.write_all(b"HTTP/1.1 200 OK\r\n\r\nstreaming");
+                    opened_flag.store(true, Ordering::SeqCst);
+                }
+            }
+        });
+        let first_bridge = Bridge::over(Box::new(to_bridge), output, Box::new(Stub { killed, output: Some(held) }));
+        let (hub, _) = hub(move |n| if n == 0 { first_bridge.clone() } else { answering("fresh", Arc::default()).0 });
+
+        let name = format!(r"\\.\pipe\kiri-test-retire-deadline-{}", std::process::id());
+        let server = Pipe::create(&name, true).unwrap();
+        let h = hub.clone();
+        let srv = thread::spawn(move || {
+            server.connect().unwrap();
+            super::serve(&h, server);
+        });
+        let client = Pipe::open(&name).unwrap();
+        client.write(b"GET /events HTTP/1.1\r\nHost: kiri\r\n\r\n").unwrap();
+
+        let wait = Instant::now();
+        while !opened.load(Ordering::SeqCst) {
+            assert!(wait.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(hub.retire_within(Duration::from_millis(120)));
+        assert!(!killed_check.load(Ordering::SeqCst), "active connection keeps retired bridge alive during grace");
+
+        let wait_kill = Instant::now();
+        while !killed_check.load(Ordering::SeqCst) {
+            assert!(wait_kill.elapsed() < Duration::from_secs(3), "retired bridge survived past drain deadline");
+            thread::sleep(Duration::from_millis(15));
+        }
+        srv.join().unwrap();
+        drop(client);
     }
 }

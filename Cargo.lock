@@ -747,6 +747,7 @@ dependencies = [
  "kiri-proto",
  "kiri-share-proto",
  "kiri-vmm",
+ "kiri-zstd",
  "libc",
  "objc2",
  "objc2-app-kit",
@@ -756,6 +757,7 @@ dependencies = [
  "objc2-web-kit",
  "rcgen",
  "regex-lite",
+ "ring",
  "rustls",
  "ruzstd",
  "serde",
@@ -764,21 +766,29 @@ dependencies = [
  "tar",
  "ureq",
  "webkit2gtk",
- "webpki-roots",
 ]
 
 [[package]]
 name = "kiri-image"
 version = "0.0.0"
 dependencies = [
+ "flate2",
+ "kiri-proto",
+ "kiri-zstd",
+ "libc",
  "rcgen",
  "rustls",
  "rustls-native-certs",
+ "rustls-pki-types",
+ "ruzstd",
+ "schannel",
+ "security-framework",
  "serde",
  "serde_json",
  "sha2",
  "tar",
  "ureq",
+ "webpki-root-certs",
 ]
 
 [[package]]
@@ -787,8 +797,10 @@ version = "0.0.0"
 dependencies = [
  "flate2",
  "kiri-proto",
+ "kiri-zstd",
  "libc",
  "ruzstd",
+ "sha2",
  "tar",
 ]
 
@@ -823,14 +835,28 @@ dependencies = [
  "embed-resource",
  "kiri-share-proto",
  "libc",
+ "rcgen",
+ "ring",
  "rustls",
+ "rustls-native-certs",
+ "rustls-pki-types",
+ "schannel",
  "serde",
  "serde_json",
  "sha2",
- "webpki-roots",
+ "webpki-root-certs",
  "webview2-com",
  "windows",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "kiri-zstd"
+version = "0.0.0"
+dependencies = [
+ "flate2",
+ "kiri-proto",
+ "ruzstd",
 ]
 
 [[package]]
@@ -1709,7 +1735,6 @@ dependencies = [
  "rustls-pki-types",
  "ureq-proto",
  "utf8-zero",
- "webpki-roots",
 ]
 
 [[package]]
@@ -1813,10 +1838,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "webpki-roots"
-version = "1.0.11"
+name = "webpki-root-certs"
+version = "1.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f5f280bbb2b287bc8e7de7e3852945a0ff50d1bbcb5ed42b6c7a568c546df171"
+checksum = "293198dcebfb821155b5092ab94b5a82ff180eddd7241df3bd6e66a4ffd1a585"
 dependencies = [
  "rustls-pki-types",
 ]

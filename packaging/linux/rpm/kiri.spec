@@ -19,6 +19,10 @@ Source2:        kiri.service
 Source3:        LICENSE
 Source4:        NOTICE
 Source18:       dev.kiri.host-access.policy
+Source20:       kiri-nm.conf
+%if 0%{?with_forge}
+Source21:       kiri-forge
+%endif
 %if 0%{?with_cli}
 Source5:        docker
 Source6:        docker-compose
@@ -47,6 +51,9 @@ Conflicts:      kiri
 BuildArch:      %{kiri_arch}
 # Static binaries: nothing to find by scanning them.
 AutoReq:        no
+# On a host with AppArmor enabled (openSUSE), the engine loads its container
+# profile with apparmor_parser; elsewhere (SELinux) it is not used.
+Suggests:       apparmor-parser
 Requires(pre):  shadow-utils
 %if 0%{?with_cli}
 Requires(post): %{_sbindir}/update-alternatives
@@ -79,10 +86,17 @@ Engine only: point any docker CLI at it with
 %install
 install -D -m 755 %{SOURCE0} %{buildroot}%{_bindir}/kiri
 install -D -m 755 %{SOURCE1} %{buildroot}%{_bindir}/kiri-init
+%if 0%{?with_forge}
+install -D -m 755 %{SOURCE21} %{buildroot}%{_bindir}/kiri-forge
+%else
+ln -sf kiri %{buildroot}%{_bindir}/kiri-forge
+%endif
+ln -sf kiri-forge %{buildroot}%{_bindir}/kfg
 install -D -m 644 %{SOURCE2} %{buildroot}%{_unitdir}/kiri.service
 install -D -m 644 %{SOURCE3} %{buildroot}%{_licensedir}/%{name}/LICENSE
 install -D -m 644 %{SOURCE4} %{buildroot}%{_licensedir}/%{name}/NOTICE
 install -D -m 644 %{SOURCE18} %{buildroot}%{_datadir}/polkit-1/actions/dev.kiri.host-access.policy
+install -D -m 644 %{SOURCE20} %{buildroot}%{_prefix}/lib/NetworkManager/conf.d/kiri.conf
 %if 0%{?with_cli}
 install -D -m 755 %{SOURCE5} %{buildroot}/usr/libexec/kiri/bin/docker
 install -D -m 755 %{SOURCE8} %{buildroot}/usr/libexec/kiri/docker
@@ -104,6 +118,12 @@ getent group kiri >/dev/null || groupadd --system kiri
 exit 0
 
 %post
+# NetworkManager reads conf.d when it starts or is told to: without this,
+# kiri.conf there would wait for the next boot. Guarded so installroots and
+# containers without a live NetworkManager don't block on D-Bus.
+if [ -d /run/systemd/system ] && systemctl is-active -q NetworkManager.service; then
+  nmcli general reload conf >/dev/null 2>&1 || :
+fi
 if [ -d /run/systemd/system ]; then
   systemctl daemon-reload >/dev/null 2>&1 || :
   # Not started or enabled: it starts when someone sets Kiri up (the window's
@@ -224,6 +244,12 @@ exit 0
 if [ -d /run/systemd/system ]; then
   systemctl daemon-reload >/dev/null 2>&1 || :
 fi
+# On removal, NetworkManager forgets kiri.conf now rather than at the next boot.
+if [ "$1" -eq 0 ]; then
+  if [ -d /run/systemd/system ] && systemctl is-active -q NetworkManager.service; then
+    nmcli general reload conf >/dev/null 2>&1 || :
+  fi
+fi
 if [ "$1" -eq 0 ]; then
   echo "Kiri is removed; its images, containers and volumes stay in /var/lib/kiri"
 fi
@@ -234,8 +260,11 @@ exit 0
 %license %{_licensedir}/%{name}/NOTICE
 %{_bindir}/kiri
 %{_bindir}/kiri-init
+%{_bindir}/kiri-forge
+%{_bindir}/kfg
 %{_unitdir}/kiri.service
 %{_datadir}/polkit-1/actions/dev.kiri.host-access.policy
+%{_prefix}/lib/NetworkManager/conf.d/kiri.conf
 %if 0%{?with_cli}
 %dir /usr/libexec/kiri
 %dir /usr/libexec/kiri/bin

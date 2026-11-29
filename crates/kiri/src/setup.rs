@@ -5,8 +5,9 @@
 //! - a LaunchAgent that starts `kiri daemon` at login (`--no-agent` skips it)
 //! - the app's bundled `docker`, Compose and buildx, when run from Kiri.app
 //! - `docker` and `kiri` in `~/.kiri/bin`, which a marked line in the shell
-//!   profiles (zsh's, bash's, and fish's if used) adds to the end of PATH,
-//!   so a docker CLI already installed keeps priority; and
+//!   profiles (zsh's, bash's, and fish's if used) adds to the end of PATH
+//!   once (`--no-profiles` skips the profile edits and takes back any Kiri
+//!   added), so a docker CLI already installed keeps priority; and
 //!   `/usr/local/bin/kiri` when that directory is the user's
 //! - on a Mac with no other Docker engine, `kiri` as docker's default context
 //! - a buildx builder, `kiri-build`, that loads what it builds into Kiri,
@@ -93,7 +94,13 @@ pub fn first_launch() {
         false
     });
     if set_up {
-        // Set up by an older Kiri: make sure the commands are there too.
+        // Set up by an older Kiri: make sure the commands are there too,
+        // without re-adding shell profile lines the user removed (#556).
+        if !dev()
+            && let Ok(h) = home()
+        {
+            mark_profiles_configured(&h);
+        }
         if let Some(contents) = bundle_contents() {
             let _ = bundled_cli(&contents);
         }
@@ -163,7 +170,23 @@ fn step(what: &'static str) -> impl Fn(io::Error) -> io::Error {
     move |e| io::Error::new(e.kind(), format!("{what}: {e}"))
 }
 
+const USAGE: &str = "usage: kiri setup [--use] [--no-agent] [--no-profiles] [--no-domains]\n       kiri setup --domains | --docker-socket | --uninstall";
+
 pub fn run(args: &[String]) -> io::Result<()> {
+    if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help"))
+        || matches!(args.first().map(String::as_str), Some("help"))
+    {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    for a in args {
+        if !matches!(
+            a.as_str(),
+            "--uninstall" | "--domains" | "--docker-socket" | "--use" | "--no-profiles" | "--no-agent" | "--no-domains"
+        ) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE));
+        }
+    }
     let flag = |f: &str| args.iter().any(|a| a == f);
     if flag("--uninstall") {
         return uninstall();
@@ -188,6 +211,15 @@ pub fn run(args: &[String]) -> io::Result<()> {
         cfg["currentContext"] = CONTEXT.get().into();
         write_json(&path, &cfg).map_err(step("making kiri docker's current context"))?;
         println!("docker now uses Kiri by default (`docker context use default` to switch back)");
+    }
+    if !dev() {
+        let h = home().map_err(step("setting up the kiri and docker commands"))?;
+        let z = zdotdir(&h);
+        if flag("--no-profiles") {
+            opt_out_shell_path(&h, &z).map_err(step("setting up the kiri and docker commands"))?;
+        } else if bundle_contents().is_some() {
+            shell_path(&h, &z).map_err(step("setting up the kiri and docker commands"))?;
+        }
     }
     first_step("commands")?;
     if !flag("--no-agent") {
@@ -228,27 +260,34 @@ pub fn domains() -> io::Result<()> {
         println!("containers answer at http://<name>.kiri.local");
         return Ok(());
     }
-    let tmp = std::env::temp_dir().join(format!("kiri-resolver-{}", std::process::id()));
-    std::fs::write(&tmp, format!("# Kiri: container names (kiri setup --uninstall removes this)\nnameserver 127.0.0.1\nport {}\n", dns::PORT))?;
     // /var/run/docker.sock with the same password, when it is free. Its
     // failing must not undo the names: how it went is read back after.
     let link = docker_socket_script()?;
-    let (command, why) = match &link {
-        Some(l) => (
-            format!("mkdir -p /etc/resolver && cp '{}' {} && chmod 644 {} && ({l} || true)", tmp.display(), dns::RESOLVER, dns::RESOLVER),
-            "Kiri wants to give your containers names like myapp.kiri.local, and to answer at /var/run/docker.sock for tools that look for Docker there.",
-        ),
-        None => (format!("mkdir -p /etc/resolver && cp '{}' {} && chmod 644 {}", tmp.display(), dns::RESOLVER, dns::RESOLVER), "Kiri wants to give your containers names like myapp.kiri.local."),
+    let command = resolver_install_command(dns::PORT, dns::RESOLVER, link.as_deref());
+    let why = if link.is_some() {
+        "Kiri wants to give your containers names like myapp.kiri.local, and to answer at /var/run/docker.sock for tools that look for Docker there."
+    } else {
+        "Kiri wants to give your containers names like myapp.kiri.local."
     };
     let result = as_admin(&command, why);
-    let _ = std::fs::remove_file(&tmp);
-    if let Some(l) = &link {
-        let _ = std::fs::remove_file(&l.tmp);
+    if link.is_some() {
         let _ = docker_socket_fallback(&crate::daemon::socket_path()?);
     }
     result?;
     println!("containers answer at http://<name>.kiri.local");
     Ok(())
+}
+
+fn resolver_install_command(port: u16, resolver: &str, link_cmd: Option<&str>) -> String {
+    let r_new = sh_quote(&format!("{resolver}.new"));
+    let r_dst = sh_quote(resolver);
+    let base = format!(
+        "mkdir -p /etc/resolver && printf '%s\\n' '# Kiri: container names (kiri setup --uninstall removes this)' 'nameserver 127.0.0.1' 'port {port}' > {r_new} && chown root:wheel {r_new} && chmod 644 {r_new} && mv -f {r_new} {r_dst}"
+    );
+    match link_cmd {
+        Some(l) => format!("{base} && ({l} || true)"),
+        None => base,
+    }
 }
 
 /// Where tools that ignore docker contexts look for Docker: docker-py, Go's
@@ -296,63 +335,56 @@ fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// The root commands that link /var/run/docker.sock to Kiri's socket and
-/// install the LaunchDaemon that puts it back at boot.
-struct LinkScript {
-    command: String,
-    /// The LaunchDaemon's plist, written here for the command to copy.
-    tmp: PathBuf,
-}
-
-impl std::fmt::Display for LinkScript {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.command)
-    }
-}
-
 /// The commands for when /var/run/docker.sock is free; None when it is
 /// Kiri's already or another engine's, or for Kiri Dev.
-fn docker_socket_script() -> io::Result<Option<LinkScript>> {
+fn docker_socket_script() -> io::Result<Option<String>> {
     let ours = crate::daemon::socket_path()?;
     if dev() || docker_sock_at_ours(&ours) != Endpoint::Free {
         return Ok(None);
     }
-    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;");
-    let ours_s = ours.to_string_lossy();
+    docker_socket_command_for(&ours).map(Some)
+}
+
+fn docker_socket_command_for(ours: &Path) -> io::Result<String> {
+    let Some(ours_s) = ours.to_str() else {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "socket path is not valid UTF-8"));
+    };
+    if ours_s.is_empty() || ours_s.contains(['\0', '\n', '\r', '\'', '"']) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "socket path contains unsupported characters"));
+    }
+    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     let boot = format!("[ -e {DOCKER_SOCK} ] || [ -L {DOCKER_SOCK} ] || ln -s \"$1\" {DOCKER_SOCK}");
-    let plist = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>{SOCKET_LABEL}</string>
-  <key>ProgramArguments</key><array><string>/bin/sh</string><string>-c</string><string>{}</string><string>kiri-docker-socket</string><string>{}</string></array>
-  <key>RunAtLoad</key><true/>
-</dict>
-</plist>
-"#,
-        esc(&boot),
-        esc(&ours_s)
-    );
-    let tmp = std::env::temp_dir().join(format!("kiri-docker-socket-{}.plist", std::process::id()));
-    std::fs::write(&tmp, plist)?;
+    let lines = [
+        r#"<?xml version="1.0" encoding="UTF-8"?>"#.to_owned(),
+        r#"<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">"#.to_owned(),
+        r#"<plist version="1.0">"#.to_owned(),
+        r#"<dict>"#.to_owned(),
+        format!("  <key>Label</key><string>{SOCKET_LABEL}</string>"),
+        format!(
+            "  <key>ProgramArguments</key><array><string>/bin/sh</string><string>-c</string><string>{}</string><string>kiri-docker-socket</string><string>{}</string></array>",
+            esc(&boot),
+            esc(ours_s)
+        ),
+        r#"  <key>RunAtLoad</key><true/>"#.to_owned(),
+        r#"</dict>"#.to_owned(),
+        r#"</plist>"#.to_owned(),
+    ];
+    let quoted_lines = lines.iter().map(|l| sh_quote(l)).collect::<Vec<_>>().join(" ");
+    let plist_new = sh_quote(&format!("{SOCKET_DAEMON}.new"));
+    let plist_dst = sh_quote(SOCKET_DAEMON);
     // `[ ! -e ]` again as root: another engine may have started since. A
     // link left dangling by a removed engine is replaced.
-    let command = format!(
-        "cp {} {SOCKET_DAEMON} && chown root:wheel {SOCKET_DAEMON} && chmod 644 {SOCKET_DAEMON} && [ ! -e {DOCKER_SOCK} ] && rm -f {DOCKER_SOCK} && ln -s {} {DOCKER_SOCK}",
-        sh_quote(&tmp.to_string_lossy()),
-        sh_quote(&ours_s)
-    );
-    Ok(Some(LinkScript { command, tmp }))
+    Ok(format!(
+        "mkdir -p /Library/LaunchDaemons && printf '%s\\n' {quoted_lines} > {plist_new} && chown root:wheel {plist_new} && chmod 644 {plist_new} && mv -f {plist_new} {plist_dst} && [ ! -e {DOCKER_SOCK} ] && rm -f {DOCKER_SOCK} && ln -s {} {DOCKER_SOCK}",
+        sh_quote(ours_s)
+    ))
 }
 
 /// `kiri setup --docker-socket`: /var/run/docker.sock to Kiri, if free
 /// (macOS asks for the password).
 pub fn docker_socket() -> io::Result<()> {
-    let Some(l) = docker_socket_script()? else { return Ok(()) };
-    let result = as_admin(&l.command, "Kiri wants to answer at /var/run/docker.sock, for tools that look for Docker there.");
-    let _ = std::fs::remove_file(&l.tmp);
-    result
+    let Some(command) = docker_socket_script()? else { return Ok(()) };
+    as_admin(&command, "Kiri wants to answer at /var/run/docker.sock, for tools that look for Docker there.")
 }
 
 /// Says where tools that ignore docker contexts find Kiri, and keeps
@@ -460,7 +492,7 @@ pub fn remove_domains() -> io::Result<()> {
 /// "Kiri wants to make changes". AppleScript belongs on the main thread: the
 /// window's workers hand it there, and the CLI is already on it.
 pub(crate) fn as_admin(command: &str, why: &str) -> io::Result<()> {
-    let script = format!("do shell script \"{}\" with prompt \"{}\" with administrator privileges", command.replace('"', "\\\""), why.replace('"', "\\\""));
+    let script = apple_script_source(command, why)?;
     // SAFETY: pthread_main_np only reads the calling thread's state.
     if unsafe { libc::pthread_main_np() } == 1 {
         return apple_script(&script);
@@ -468,6 +500,16 @@ pub(crate) fn as_admin(command: &str, why: &str) -> io::Result<()> {
     let mut result = None;
     dispatch2::DispatchQueue::main().exec_sync(|| result = Some(apple_script(&script)));
     result.unwrap_or_else(|| Err(io::Error::other("the password prompt did not run")))
+}
+
+fn apple_script_source(command: &str, why: &str) -> io::Result<String> {
+    if command.contains(['\0', '\r', '\n']) || why.contains(['\0', '\r', '\n']) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "AppleScript command or prompt contains control line breaks or NUL"));
+    }
+    // Escape `\` BEFORE `"` so a trailing backslash before a quote (`\"`)
+    // becomes `\\\"` instead of `\\"`, which would close the AppleScript string.
+    let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+    Ok(format!("do shell script \"{}\" with prompt \"{}\" with administrator privileges", esc(command), esc(why)))
 }
 
 fn apple_script(source: &str) -> io::Result<()> {
@@ -549,6 +591,43 @@ pub fn use_context(name: &str) -> io::Result<()> {
     crate::dockerctx::switch(&dir, &context_dir(name)?, name, CONTEXT.get(), crate::flavor::APP.get(), &host)
 }
 
+fn is_kiri_forge_target(target: &Path, state_dir: Option<&Path>) -> bool {
+    let s = target.to_string_lossy();
+    s.ends_with("/MacOS/kiri")
+        || s.contains("Kiri.app")
+        || s.contains("Kiri Dev.app")
+        || state_dir.is_some_and(|st| target.starts_with(st))
+}
+
+const FORGE_CLI_NAMES: &[&str] = &["kiri-forge", "kfg"];
+
+fn ensure_forge_cli_link_one(ours: &Path, name: &str, app_kiri: &Path, state_dir: Option<&Path>) {
+    let forge_link = ours.join(name);
+    if let Ok(meta) = std::fs::symlink_metadata(&forge_link) {
+        if !meta.file_type().is_symlink() {
+            return;
+        }
+        if let Ok(existing) = std::fs::read_link(&forge_link)
+            && !is_kiri_forge_target(&existing, state_dir)
+        {
+            return;
+        }
+    }
+    let tmp = ours.join(format!(".{name}.lnk-{}", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    if std::os::unix::fs::symlink(app_kiri, &tmp).is_ok()
+        && std::fs::rename(&tmp, &forge_link).is_err()
+    {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+fn ensure_forge_cli_link(ours: &Path, app_kiri: &Path, state_dir: Option<&Path>) {
+    for &name in FORGE_CLI_NAMES {
+        ensure_forge_cli_link_one(ours, name, app_kiri, state_dir);
+    }
+}
+
 /// Links `kiri` and the app's `docker` into `~/.kiri/bin`, puts that
 /// directory on PATH, and adds docker's plugins (Compose, buildx) to the
 /// CLI's plugin search path. An existing `docker` on PATH is left alone.
@@ -559,14 +638,20 @@ fn bundled_cli(contents: &Path) -> io::Result<()> {
     let ours = bin_dir()?;
     std::fs::create_dir_all(&ours)?;
     // `kiri` itself, for `kiri k8s`, `kiri machine`, `kiri import`…
+    let app_kiri = contents.join("MacOS/kiri");
     let kiri = ours.join("kiri");
     let _ = std::fs::remove_file(&kiri);
-    std::os::unix::fs::symlink(contents.join("MacOS/kiri"), &kiri)?;
+    std::os::unix::fs::symlink(&app_kiri, &kiri)?;
+    let state = home().ok().map(|h| h.join(crate::flavor::STATE.get()));
+    ensure_forge_cli_link(&ours, &app_kiri, state.as_deref());
+    let brew_linked = !dev() && homebrew_links_this_app(&app_kiri);
     // Kiri Dev's commands are run by path: ~/.kiri-dev/bin/kiri.
-    if !dev() {
+    // When Homebrew's cask `binary` stanza already links `kiri` on PATH to
+    // this app (#733), leave shell profiles and Homebrew's symlink untouched.
+    if !dev() && !brew_linked {
         let h = home()?;
-        shell_path(&h, &zdotdir(&h))?;
-        system_link(&kiri);
+        shell_path_once(&h, &zdotdir(&h))?;
+        system_link(&kiri, &app_kiri);
     }
     let mut bin = contents.join("Resources/bin");
     if !bin.join("docker").is_file() {
@@ -594,21 +679,65 @@ fn bundled_cli(contents: &Path) -> io::Result<()> {
     }
     cfg["cliPluginsExtraDirs"] = dirs.into();
     write_json(&path, &cfg)?;
-    println!("docker and kiri commands: {} (on PATH in new terminal windows)", ours.display());
+    if brew_linked || home().is_ok_and(|h| no_profiles_file(&h).exists()) {
+        println!("docker and kiri commands: {}", ours.display());
+    } else {
+        println!("docker and kiri commands: {} (on PATH in new terminal windows)", ours.display());
+    }
     Ok(())
+}
+
+/// Candidate Homebrew `bin/kiri` symlink paths on Apple silicon, Intel Macs,
+/// and custom `$HOMEBREW_PREFIX` installations (#733).
+fn homebrew_kiri_candidates(homebrew_prefix: Option<&std::ffi::OsStr>) -> Vec<PathBuf> {
+    let mut out = vec![PathBuf::from("/opt/homebrew/bin/kiri"), PathBuf::from(SYSTEM_LINK)];
+    if let Some(prefix) = homebrew_prefix.filter(|p| !p.is_empty()) {
+        let cand = PathBuf::from(prefix).join("bin/kiri");
+        if !out.contains(&cand) {
+            out.push(cand);
+        }
+    }
+    out
+}
+
+/// True when any candidate symlink points directly to `app_kiri` (rather than
+/// going through `~/.kiri/bin/kiri`, which `system_link` makes on Intel Macs).
+fn homebrew_links_app_in(candidates: &[PathBuf], app_kiri: &Path) -> bool {
+    let Ok(ours) = std::fs::canonicalize(app_kiri) else { return false };
+    let state_bin = format!("/{}/bin/", crate::flavor::STATE.get());
+    candidates.iter().any(|cand| {
+        let Ok(raw) = std::fs::read_link(cand) else { return false };
+        let raw_str = raw.to_string_lossy();
+        if raw_str.contains("/.kiri/bin/") || raw_str.contains(&state_bin) {
+            return false;
+        }
+        std::fs::canonicalize(cand).is_ok_and(|real| real == ours)
+    })
+}
+
+fn homebrew_links_this_app(app_kiri: &Path) -> bool {
+    homebrew_links_app_in(&homebrew_kiri_candidates(std::env::var_os("HOMEBREW_PREFIX").as_deref()), app_kiri)
 }
 
 /// `/usr/local/bin/kiri`, when the user can write there (Homebrew on Intel
 /// Macs makes it theirs). That directory is on every shell's PATH already,
 /// so `kiri` works even in a terminal opened before Kiri was. A `kiri`
-/// there that isn't Kiri's is left alone.
+/// there that isn't Kiri's (or that Homebrew's cask already linked directly to
+/// this app) is left alone.
 const SYSTEM_LINK: &str = "/usr/local/bin/kiri";
 
-fn system_link(kiri: &Path) {
-    let link = Path::new(SYSTEM_LINK);
+fn system_link(kiri: &Path, app_kiri: &Path) {
+    system_link_at(Path::new(SYSTEM_LINK), kiri, app_kiri);
+}
+
+fn system_link_at(link: &Path, kiri: &Path, app_kiri: &Path) {
     // Missing, or a link an older Kiri left (to a Kiri.app or ~/.kiri/bin
-    // that moved, or to nothing): made again to this one. Anything else there
-    // isn't Kiri's to replace; stale::stale_kiri() names it.
+    // that moved, or to nothing): made again to this one. If Homebrew's cask
+    // already linked `/usr/local/bin/kiri` directly to `app_kiri`, keep
+    // Homebrew's link so `brew uninstall` owns it (#733).
+    if homebrew_links_app_in(&[link.to_path_buf()], app_kiri) {
+        return;
+    }
     let replace = match std::fs::read_link(link) {
         Ok(target) => target != kiri && (kiri_link(&target) || !link.exists()),
         Err(_) => link.symlink_metadata().is_err(),
@@ -696,11 +825,39 @@ fn zdotdir(home: &Path) -> PathBuf {
     std::env::var_os("ZDOTDIR").filter(|d| !d.is_empty()).map_or_else(|| home.to_path_buf(), PathBuf::from)
 }
 
-/// Puts ~/.kiri/bin on the shell's PATH in each profile. A profile that
-/// can't be written is passed over (and logged), not the end of setup: a
-/// link to a dotfiles folder that moved made the app's first launch quit
-/// with only "No such file or directory" (#250).
+/// Recorded in `~/.kiri` once Kiri has edited shell profiles on initial setup,
+/// so subsequent app launches leave removed lines removed (#556).
+const PROFILES_CONFIGURED: &str = "profiles-configured";
+
+/// Recorded in `~/.kiri` by `kiri setup --no-profiles` so Kiri never edits
+/// shell profiles (#556).
+const NO_PROFILES: &str = "no-profiles";
+
+fn profiles_configured_file(home: &Path) -> PathBuf {
+    home.join(crate::flavor::STATE.get()).join(PROFILES_CONFIGURED)
+}
+
+fn no_profiles_file(home: &Path) -> PathBuf {
+    home.join(crate::flavor::STATE.get()).join(NO_PROFILES)
+}
+
+fn mark_profiles_configured(home: &Path) {
+    let path = profiles_configured_file(home);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(path, "");
+}
+
+/// Puts ~/.kiri/bin on the shell's PATH in each profile, unless the user has
+/// opted out with `kiri setup --no-profiles` or a profile already references
+/// `.kiri/bin` (#556). A profile that can't be written is passed over (and
+/// logged), not the end of setup: a link to a dotfiles folder that moved made
+/// the app's first launch quit with only "No such file or directory" (#250).
 fn shell_path(home: &Path, zdotdir: &Path) -> io::Result<()> {
+    if no_profiles_file(home).exists() {
+        return Ok(());
+    }
     for (file, line) in profiles(home, zdotdir) {
         // A link to nothing (or to a place Kiri can't reach): writing
         // through it fails when the target's folder is gone (#250), or makes
@@ -720,7 +877,7 @@ fn shell_path(home: &Path, zdotdir: &Path) -> io::Result<()> {
                 continue;
             }
         };
-        if text.contains(PROFILE_MARK) {
+        if text.contains(PROFILE_MARK) || text.contains(".kiri/bin") {
             continue;
         }
         let sep = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
@@ -729,7 +886,66 @@ fn shell_path(home: &Path, zdotdir: &Path) -> io::Result<()> {
             crate::diag::warn!("shell profile skipped", file = file.display(), error = e);
         }
     }
+    mark_profiles_configured(home);
     Ok(())
+}
+
+/// Edits shell profiles only on the initial setup: once `profiles-configured`
+/// or `no-profiles` is recorded in `~/.kiri`, subsequent app launches leave
+/// the user's profiles untouched (#556).
+fn shell_path_once(home: &Path, zdotdir: &Path) -> io::Result<()> {
+    if profiles_configured_file(home).exists() || no_profiles_file(home).exists() {
+        return Ok(());
+    }
+    shell_path(home, zdotdir)
+}
+
+/// `kiri setup --no-profiles`: removes any profile lines Kiri added and
+/// records `no-profiles` in `~/.kiri` so future launches and `kiri setup`
+/// runs leave shell profiles alone (#556).
+fn opt_out_shell_path(home: &Path, zdotdir: &Path) -> io::Result<()> {
+    remove_shell_path(home, zdotdir)?;
+    let path = no_profiles_file(home);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, "")
+}
+
+/// Whether `~/.kiri/bin` is currently managed in the user's shell profiles
+/// (Settings → Appearance → Command-line tools in shell, #556).
+pub(crate) fn shell_path_enabled() -> bool {
+    let Ok(h) = home() else { return false };
+    shell_path_enabled_in(&h, &zdotdir(&h))
+}
+
+fn shell_path_enabled_in(home: &Path, zdotdir: &Path) -> bool {
+    if no_profiles_file(home).exists() {
+        return false;
+    }
+    if profiles_configured_file(home).exists() {
+        return true;
+    }
+    profiles(home, zdotdir).into_iter().any(|(file, _)| {
+        std::fs::read_to_string(&file).is_ok_and(|t| t.contains(PROFILE_MARK) || t.contains(".kiri/bin"))
+    })
+}
+
+/// Turns shell profile management on (`shell_path`) or off (`opt_out_shell_path`,
+/// equivalent to `kiri setup --no-profiles`) from Settings → Appearance (#556).
+pub(crate) fn set_shell_path(enabled: bool) -> io::Result<()> {
+    let h = home()?;
+    let z = zdotdir(&h);
+    set_shell_path_in(&h, &z, enabled)
+}
+
+fn set_shell_path_in(home: &Path, zdotdir: &Path, enabled: bool) -> io::Result<()> {
+    if enabled {
+        let _ = std::fs::remove_file(no_profiles_file(home));
+        shell_path(home, zdotdir)
+    } else {
+        opt_out_shell_path(home, zdotdir)
+    }
 }
 
 fn remove_shell_path(home: &Path, zdotdir: &Path) -> io::Result<()> {
@@ -748,6 +964,8 @@ fn remove_shell_path(home: &Path, zdotdir: &Path) -> io::Result<()> {
             std::fs::write(&file, kept)?;
         }
     }
+    let _ = std::fs::remove_file(profiles_configured_file(home));
+    let _ = std::fs::remove_file(no_profiles_file(home));
     Ok(())
 }
 
@@ -1016,6 +1234,17 @@ fn uninstall() -> io::Result<()> {
     }
     let _ = std::fs::remove_file(bin_dir()?.join("docker"));
     let _ = std::fs::remove_file(bin_dir()?.join("kiri"));
+    let state = home().ok().map(|h| h.join(crate::flavor::STATE.get()));
+    for &name in FORGE_CLI_NAMES {
+        let forge_link = bin_dir()?.join(name);
+        if let Ok(meta) = std::fs::symlink_metadata(&forge_link)
+            && meta.file_type().is_symlink()
+            && let Ok(target) = std::fs::read_link(&forge_link)
+            && is_kiri_forge_target(&target, state.as_deref())
+        {
+            let _ = std::fs::remove_file(&forge_link);
+        }
+    }
     // The cluster's kubectl context (`kiri k8s`); the cluster stays in Kiri's data.
     crate::k8s::forget();
     // Every flavor has a helper of its own.
@@ -1198,6 +1427,131 @@ mod tests {
         assert_eq!(read(".profile").trim_end(), "export B=2");
         assert_eq!(read(".zshrc").trim(), "");
         assert!(!read(".bashrc").contains("kiri"));
+        assert!(!super::profiles_configured_file(&h).exists());
+        assert!(!super::no_profiles_file(&h).exists());
+        let _ = std::fs::remove_dir_all(&h);
+    }
+
+    // #556: initial setup records `profiles-configured` in `~/.kiri` so
+    // subsequent app launches (`shell_path_once`) do not re-append Kiri's
+    // block after the user or a dotfiles manager removes it, until
+    // `kiri setup --uninstall` resets state.
+    #[test]
+    fn first_launch_edits_shell_profiles_only_once() {
+        let h = scratch("once");
+        std::fs::write(h.join(".zprofile"), "export A=1\n").unwrap();
+        std::fs::write(h.join(".zshrc"), "export B=2\n").unwrap();
+
+        super::shell_path_once(&h, &h).unwrap();
+        assert!(super::profiles_configured_file(&h).is_file());
+        assert!(std::fs::read_to_string(h.join(".zprofile")).unwrap().contains(super::PROFILE_MARK));
+        assert!(std::fs::read_to_string(h.join(".zshrc")).unwrap().contains(super::PROFILE_MARK));
+
+        // The user or a dotfiles manager restores the profiles without Kiri's block.
+        std::fs::write(h.join(".zprofile"), "export A=1\n").unwrap();
+        std::fs::write(h.join(".zshrc"), "export B=2\n").unwrap();
+
+        // Subsequent app launches leave the cleaned-up profiles untouched.
+        super::shell_path_once(&h, &h).unwrap();
+        assert_eq!(std::fs::read_to_string(h.join(".zprofile")).unwrap(), "export A=1\n");
+        assert_eq!(std::fs::read_to_string(h.join(".zshrc")).unwrap(), "export B=2\n");
+
+        // Explicit `kiri setup` from the CLI still adds the lines when asked.
+        super::shell_path(&h, &h).unwrap();
+        assert!(std::fs::read_to_string(h.join(".zprofile")).unwrap().contains(super::PROFILE_MARK));
+        assert!(std::fs::read_to_string(h.join(".zshrc")).unwrap().contains(super::PROFILE_MARK));
+
+        // Uninstall removes the lines and clears the marker so a fresh install sets up again.
+        super::remove_shell_path(&h, &h).unwrap();
+        assert!(!super::profiles_configured_file(&h).exists());
+        std::fs::write(h.join(".zprofile"), "export A=1\n").unwrap();
+        std::fs::write(h.join(".zshrc"), "export B=2\n").unwrap();
+        super::shell_path_once(&h, &h).unwrap();
+        assert!(std::fs::read_to_string(h.join(".zprofile")).unwrap().contains(super::PROFILE_MARK));
+        assert!(std::fs::read_to_string(h.join(".zshrc")).unwrap().contains(super::PROFILE_MARK));
+
+        let _ = std::fs::remove_dir_all(&h);
+    }
+
+    // #556: a profile that already puts `~/.kiri/bin` on PATH without Kiri's
+    // marker comment (such as a dotfiles-managed profile) is not given a
+    // duplicate block even on the first setup, and uninstall leaves the user's
+    // line alone.
+    #[test]
+    fn profile_already_referencing_kiri_bin_is_not_duplicated() {
+        let h = scratch("dotfiles-path");
+        let custom_zsh = "export PATH=\"$HOME/.kiri/bin:$PATH\"\n";
+        let custom_bash = "path_prepend ~/.kiri/bin\n";
+        let custom_fish = "fish_add_path ~/.kiri/bin\n";
+        std::fs::write(h.join(".zshrc"), custom_zsh).unwrap();
+        std::fs::write(h.join(".bashrc"), custom_bash).unwrap();
+        std::fs::create_dir_all(h.join(".config/fish/conf.d")).unwrap();
+        std::fs::write(h.join(".config/fish/conf.d/kiri.fish"), custom_fish).unwrap();
+
+        super::shell_path_once(&h, &h).unwrap();
+
+        // Profiles that already reference `.kiri/bin` are untouched.
+        assert_eq!(std::fs::read_to_string(h.join(".zshrc")).unwrap(), custom_zsh);
+        assert_eq!(std::fs::read_to_string(h.join(".bashrc")).unwrap(), custom_bash);
+        assert_eq!(std::fs::read_to_string(h.join(".config/fish/conf.d/kiri.fish")).unwrap(), custom_fish);
+        // Profiles without `.kiri/bin` still get the block on initial setup.
+        assert!(std::fs::read_to_string(h.join(".zprofile")).unwrap().contains(super::PROFILE_MARK));
+
+        // Uninstall removes only Kiri's marked block and preserves the user's own `.kiri/bin` lines.
+        super::remove_shell_path(&h, &h).unwrap();
+        assert_eq!(std::fs::read_to_string(h.join(".zshrc")).unwrap(), custom_zsh);
+        assert_eq!(std::fs::read_to_string(h.join(".bashrc")).unwrap(), custom_bash);
+        assert_eq!(std::fs::read_to_string(h.join(".config/fish/conf.d/kiri.fish")).unwrap(), custom_fish);
+        assert_eq!(std::fs::read_to_string(h.join(".zprofile")).unwrap().trim(), "");
+
+        let _ = std::fs::remove_dir_all(&h);
+    }
+
+    // #556: `kiri setup --no-profiles` removes any existing Kiri block, records
+    // `no-profiles` in `~/.kiri` so neither subsequent launches nor `kiri setup`
+    // touch shell profiles, and `kiri setup --uninstall` clears the opt-out.
+    #[test]
+    fn no_profiles_opt_out_removes_existing_lines_and_persists_until_uninstall() {
+        let h = scratch("no-profiles");
+        std::fs::write(h.join(".zprofile"), "export A=1\n").unwrap();
+        std::fs::write(h.join(".zshrc"), "export B=2\n").unwrap();
+
+        // Initial setup adds Kiri's lines.
+        super::shell_path_once(&h, &h).unwrap();
+        assert!(std::fs::read_to_string(h.join(".zprofile")).unwrap().contains(super::PROFILE_MARK));
+        assert!(std::fs::read_to_string(h.join(".zshrc")).unwrap().contains(super::PROFILE_MARK));
+
+        // Opting out with `kiri setup --no-profiles` removes Kiri's lines and persists `no-profiles`.
+        super::opt_out_shell_path(&h, &h).unwrap();
+        assert!(!super::shell_path_enabled_in(&h, &h));
+        assert!(super::no_profiles_file(&h).is_file());
+        assert!(!super::profiles_configured_file(&h).exists());
+        assert_eq!(std::fs::read_to_string(h.join(".zprofile")).unwrap().trim_end(), "export A=1");
+        assert_eq!(std::fs::read_to_string(h.join(".zshrc")).unwrap().trim_end(), "export B=2");
+
+        // Neither subsequent app launches nor explicit `kiri setup` edit profiles while opted out.
+        super::shell_path_once(&h, &h).unwrap();
+        super::shell_path(&h, &h).unwrap();
+        assert_eq!(std::fs::read_to_string(h.join(".zprofile")).unwrap().trim_end(), "export A=1");
+        assert_eq!(std::fs::read_to_string(h.join(".zshrc")).unwrap().trim_end(), "export B=2");
+
+        // Settings → Appearance toggling On re-enables profiles and clears `no-profiles`; Off opts out again.
+        super::set_shell_path_in(&h, &h, true).unwrap();
+        assert!(super::shell_path_enabled_in(&h, &h));
+        assert!(!super::no_profiles_file(&h).exists());
+        assert!(std::fs::read_to_string(h.join(".zprofile")).unwrap().contains(super::PROFILE_MARK));
+        super::set_shell_path_in(&h, &h, false).unwrap();
+        assert!(!super::shell_path_enabled_in(&h, &h));
+        assert!(super::no_profiles_file(&h).is_file());
+
+        // Uninstall clears `no-profiles` so a fresh install after uninstall sets up profiles again.
+        super::remove_shell_path(&h, &h).unwrap();
+        assert!(!super::no_profiles_file(&h).exists());
+        super::shell_path_once(&h, &h).unwrap();
+        assert!(std::fs::read_to_string(h.join(".zprofile")).unwrap().contains(super::PROFILE_MARK));
+        assert!(std::fs::read_to_string(h.join(".zshrc")).unwrap().contains(super::PROFILE_MARK));
+
+        let _ = std::fs::remove_dir_all(&h);
     }
 
     #[test]
@@ -1245,6 +1599,117 @@ mod tests {
         super::set_start_at_login_at(&plist_path, exe, &log, true).unwrap();
         assert_eq!(super::plist_run_at_load(&std::fs::read_to_string(&plist_path).unwrap()), Some(true));
 
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    // #733: when Homebrew's cask `binary` stanza links `$(brew --prefix)/bin/kiri`
+    // directly to `Kiri.app/Contents/MacOS/kiri`, setup recognizes it, skips
+    // shell profile edits, and preserves Homebrew's `/usr/local/bin/kiri` link,
+    // while Kiri's own `~/.kiri/bin/kiri` indirect link is not mistaken for Homebrew's.
+    #[test]
+    fn homebrew_cask_binary_link_is_detected_and_preserved() {
+        let d = scratch("homebrew-link");
+        let app_kiri = d.join("Applications/Kiri.app/Contents/MacOS/kiri");
+        let other_app = d.join("Downloads/Kiri.app/Contents/MacOS/kiri");
+        let our_bin_kiri = d.join(".kiri/bin/kiri");
+        let opt_brew_kiri = d.join("opt/homebrew/bin/kiri");
+        let usr_local_kiri = d.join("usr/local/bin/kiri");
+        for p in [&app_kiri, &other_app, &our_bin_kiri, &opt_brew_kiri, &usr_local_kiri] {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        }
+        std::fs::write(&app_kiri, "#!/bin/sh\n").unwrap();
+        std::fs::write(&other_app, "#!/bin/sh\n").unwrap();
+        std::os::unix::fs::symlink(&app_kiri, &our_bin_kiri).unwrap();
+
+        // No Homebrew link yet.
+        assert!(!super::homebrew_links_app_in(&[opt_brew_kiri.clone(), usr_local_kiri.clone()], &app_kiri));
+
+        // Kiri's own `system_link` (`/usr/local/bin/kiri -> ~/.kiri/bin/kiri`) is NOT a Homebrew cask link.
+        super::system_link_at(&usr_local_kiri, &our_bin_kiri, &app_kiri);
+        assert_eq!(std::fs::read_link(&usr_local_kiri).unwrap(), our_bin_kiri);
+        assert!(!super::homebrew_links_app_in(&[opt_brew_kiri.clone(), usr_local_kiri.clone()], &app_kiri));
+
+        // Homebrew cask link on Apple silicon (`/opt/homebrew/bin/kiri -> .../Kiri.app/Contents/MacOS/kiri`).
+        std::os::unix::fs::symlink(&app_kiri, &opt_brew_kiri).unwrap();
+        assert!(super::homebrew_links_app_in(&[opt_brew_kiri.clone()], &app_kiri));
+        assert!(!super::homebrew_links_app_in(&[opt_brew_kiri.clone()], &other_app));
+
+        // Homebrew cask link on Intel (`/usr/local/bin/kiri -> .../Kiri.app/Contents/MacOS/kiri`) is preserved by `system_link_at`.
+        std::fs::remove_file(&usr_local_kiri).unwrap();
+        std::os::unix::fs::symlink(&app_kiri, &usr_local_kiri).unwrap();
+        assert!(super::homebrew_links_app_in(&[usr_local_kiri.clone()], &app_kiri));
+        super::system_link_at(&usr_local_kiri, &our_bin_kiri, &app_kiri);
+        assert_eq!(std::fs::read_link(&usr_local_kiri).unwrap(), app_kiri, "Homebrew's direct cask link stays untouched");
+
+        // Custom `$HOMEBREW_PREFIX` adds `<prefix>/bin/kiri` without duplicating standard prefixes.
+        let cands = super::homebrew_kiri_candidates(Some(std::ffi::OsStr::new("/custom/brew")));
+        assert!(cands.contains(&std::path::PathBuf::from("/custom/brew/bin/kiri")));
+        assert_eq!(super::homebrew_kiri_candidates(Some(std::ffi::OsStr::new("/opt/homebrew"))).len(), 2);
+
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn admin_applescript_escapes_backslashes_before_quotes_and_avoids_tmpdir() {
+        let src = super::apple_script_source(r#"printf '%s\n' "hi""#, r#"Prompt \"here\""#).unwrap();
+        assert_eq!(
+            src,
+            r#"do shell script "printf '%s\\n' \"hi\"" with prompt "Prompt \\\"here\\\"" with administrator privileges"#,
+        );
+        // `\"` in input must NOT become `\\"` (unescaped quote after escaped backslash).
+        let tricky = super::apple_script_source(r#"echo \"safe"#, "why").unwrap();
+        assert!(tricky.contains(r#"echo \\\"safe"#), "{tricky}");
+        assert!(super::apple_script_source("echo\nboom", "why").is_err());
+        assert!(super::apple_script_source("echo\0boom", "why").is_err());
+
+        let sock_cmd = super::docker_socket_command_for(std::path::Path::new("/Users/ada/.kiri/run/docker.sock")).unwrap();
+        assert!(!sock_cmd.contains("TMPDIR") && !sock_cmd.contains("/tmp/") && !sock_cmd.contains("/var/folders/"), "{sock_cmd}");
+        assert!(sock_cmd.contains("/Library/LaunchDaemons/dev.kiri.docker-socket.plist.new"), "{sock_cmd}");
+        assert!(sock_cmd.contains("chown root:wheel") && sock_cmd.contains("chmod 644") && sock_cmd.contains("mv -f"), "{sock_cmd}");
+        assert!(super::apple_script_source(&sock_cmd, "prompt").is_ok());
+
+        for bad in ["/Users/ada/bad\nsock", "/Users/ada/bad'sock", "/Users/ada/bad\"sock", ""] {
+            assert!(super::docker_socket_command_for(std::path::Path::new(bad)).is_err(), "{bad:?}");
+        }
+
+        let res_cmd = super::resolver_install_command(19353, "/etc/resolver/kiri.local", Some(&sock_cmd));
+        assert!(!res_cmd.contains("/tmp/") && !res_cmd.contains("kiri-resolver-"), "{res_cmd}");
+        assert!(res_cmd.contains("'/etc/resolver/kiri.local.new'") && res_cmd.contains("mv -f '/etc/resolver/kiri.local.new' '/etc/resolver/kiri.local'"), "{res_cmd}");
+        assert!(super::apple_script_source(&res_cmd, "prompt").is_ok());
+    }
+
+    #[test]
+    fn ensure_forge_cli_link_installs_multicall_and_preserves_external() {
+        let d = scratch("forge-cli-link");
+        let ours = d.join("bin");
+        let state = d.join(".kiri");
+        let app_kiri = d.join("Applications/Kiri.app/Contents/MacOS/kiri");
+        std::fs::create_dir_all(&ours).unwrap();
+        std::fs::create_dir_all(app_kiri.parent().unwrap()).unwrap();
+        std::fs::write(&app_kiri, "").unwrap();
+
+        super::ensure_forge_cli_link(&ours, &app_kiri, Some(&state));
+        assert_eq!(std::fs::read_link(ours.join("kiri-forge")).unwrap(), app_kiri);
+        assert_eq!(std::fs::read_link(ours.join("kfg")).unwrap(), app_kiri);
+
+        // Older ~/.kiri/forge/bin/kiri-forge symlink is refreshed to multicall app_kiri.
+        let link = ours.join("kiri-forge");
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(state.join("forge/bin/kiri-forge"), &link).unwrap();
+        super::ensure_forge_cli_link(&ours, &app_kiri, Some(&state));
+        assert_eq!(std::fs::read_link(&link).unwrap(), app_kiri);
+
+        // External standalone binary symlink (e.g. Homebrew) is preserved.
+        let ext = std::path::PathBuf::from("/opt/homebrew/bin/kiri-forge");
+        let ext_kfg = std::path::PathBuf::from("/opt/homebrew/bin/kfg");
+        let kfg_link = ours.join("kfg");
+        std::fs::remove_file(&link).unwrap();
+        std::fs::remove_file(&kfg_link).unwrap();
+        std::os::unix::fs::symlink(&ext, &link).unwrap();
+        std::os::unix::fs::symlink(&ext_kfg, &kfg_link).unwrap();
+        super::ensure_forge_cli_link(&ours, &app_kiri, Some(&state));
+        assert_eq!(std::fs::read_link(&link).unwrap(), ext);
+        assert_eq!(std::fs::read_link(&kfg_link).unwrap(), ext_kfg);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

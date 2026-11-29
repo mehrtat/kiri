@@ -14,7 +14,7 @@ const USAGE: &str = "usage: kiri raw run [--rm] [-e KEY=VALUE]... [-u USER] [-w 
 Containers get their own network namespace with only loopback for now
 (like docker run --network none); bridged networking comes next.";
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 struct Options {
     remove: bool,
     env: Vec<String>,
@@ -25,7 +25,7 @@ struct Options {
     command: Vec<String>,
 }
 
-fn parse(args: &[String]) -> io::Result<Options> {
+fn parse(args: &[String]) -> io::Result<Option<Options>> {
     let bad = |m: String| io::Error::new(io::ErrorKind::InvalidInput, format!("{m}\n\n{USAGE}"));
     let mut o = Options::default();
     let mut it = args.iter();
@@ -43,7 +43,14 @@ fn parse(args: &[String]) -> io::Result<Options> {
                     return Err(bad(format!("--network {v} is not supported yet; only none")));
                 }
             }
-            "-h" | "--help" => return Err(bad(String::new())),
+            "-h" | "--help" => return Ok(None),
+            "--" => {
+                if let Some(img) = it.next() {
+                    o.image = img.clone();
+                    o.command = it.cloned().collect();
+                }
+                break;
+            }
             s if s.starts_with('-') => return Err(bad(format!("unknown option {s}"))),
             _ => {
                 o.image = a.clone();
@@ -55,26 +62,32 @@ fn parse(args: &[String]) -> io::Result<Options> {
     if o.image.is_empty() {
         return Err(bad("no image given".into()));
     }
-    Ok(o)
+    Ok(Some(o))
 }
 
-/// Finds the image locally, pulling it first if needed.
-pub fn image(store: &Store, name: &str) -> io::Result<Image> {
+/// Finds the image locally, pulling it first if needed, and holds every blob
+/// it references ([`Store::hold_image`]) so a concurrent tag replacement or
+/// removal cannot delete them before layers are sent to the guest.
+pub fn image(store: &Store, name: &str) -> io::Result<(Image, Vec<kiri_image::store::Pin>)> {
     let reference = Reference::parse(name).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
-    if let Some(i) = store.find(&reference.short())? {
-        return Ok(i);
+    if let Some(found) = store.find_pinned(&reference.short())? {
+        return Ok(found);
     }
     eprintln!("Unable to find image '{}' locally; pulling", reference.short());
-    Client::new().pull(store, &reference, &Platform::host_linux(), &|_| {}).map_err(io::Error::other)
+    let pulled = Client::new().pull(store, &reference, &Platform::host_linux(), &|_| {}).map_err(io::Error::other)?;
+    let pins = store.hold_image(&pulled);
+    Ok((pulled, pins))
 }
 
-/// Makes sure every layer of `image` is unpacked in the guest. Returns how
-/// many had to be sent.
+/// Makes sure every layer of `image` is unpacked in the guest with its
+/// verified `diff_id`. Returns how many had to be sent.
 pub fn ensure_layers(guest: &mut Guest, store: &Store, image: &Image) -> io::Result<usize> {
+    let _held = store.hold_image(image);
+    let diff_ids = store.checked_diff_ids(image)?;
     let mut sent = 0;
-    for layer in &image.layers {
-        if !guest.has_layer(&layer.digest)? {
-            guest.send_layer(&layer.digest, &layer.media_type, &store.blob_path(&layer.digest)?)?;
+    for (layer, want) in image.layers.iter().zip(&diff_ids) {
+        if !guest.has_layer(&layer.digest, want)? {
+            guest.send_layer(&layer.digest, want, &store.blob_path(&layer.digest)?)?;
             sent += 1;
         }
     }
@@ -104,10 +117,13 @@ pub fn new_id() -> String {
 }
 
 pub fn run(args: &[String]) -> io::Result<()> {
-    let o = parse(args)?;
+    let Some(o) = parse(args)? else {
+        println!("{USAGE}");
+        return Ok(());
+    };
     let t0 = Instant::now();
     let store = Store::open(Store::default_root()?)?;
-    let image = image(&store, &o.image)?;
+    let (image, _blob_pins) = image(&store, &o.image)?;
     let argv = argv(&image, &o.command);
     if argv.is_empty() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{} has no default command; give one", image.name)));
@@ -157,4 +173,38 @@ pub fn run(args: &[String]) -> io::Result<()> {
         eprintln!("kiri: shutdown: {e}");
     }
     std::process::exit(r.code);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Options, parse};
+
+    fn s(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| (*w).to_owned()).collect()
+    }
+
+    #[test]
+    fn help_before_image_returns_none_while_help_after_image_stays_in_command() {
+        assert_eq!(parse(&s(&["--help"])).unwrap(), None);
+        assert_eq!(parse(&s(&["-h"])).unwrap(), None);
+        assert_eq!(parse(&s(&["--rm", "--help"])).unwrap(), None);
+
+        let with_cmd_help = parse(&s(&["--rm", "alpine:latest", "ls", "--help"])).unwrap().unwrap();
+        assert!(with_cmd_help.remove);
+        assert_eq!(with_cmd_help.image, "alpine:latest");
+        assert_eq!(with_cmd_help.command, s(&["ls", "--help"]));
+
+        let direct_help = parse(&s(&["alpine", "--help"])).unwrap().unwrap();
+        assert_eq!(direct_help.image, "alpine");
+        assert_eq!(direct_help.command, s(&["--help"]));
+
+        let double_dash = parse(&s(&["--", "alpine", "-h"])).unwrap().unwrap();
+        assert_eq!(
+            double_dash,
+            Options { image: "alpine".into(), command: s(&["-h"]), ..Options::default() }
+        );
+
+        assert!(parse(&[]).is_err());
+        assert!(parse(&s(&["--unknown", "alpine"])).is_err());
+    }
 }

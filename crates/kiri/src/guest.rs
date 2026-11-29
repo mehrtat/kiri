@@ -73,6 +73,12 @@ pub struct BootOptions {
     /// The VM's persistent data disk size in GiB (`vm.json`'s `disk_gb`);
     /// `KIRI_DISK_GB` overrides this when set.
     pub disk_gb: Option<u64>,
+    /// Whether to attach `VZNATNetworkDeviceAttachment` (`InternetSharing`) on
+    /// macOS (`None` reads `KIRI_SHARED_NAT` / `vm.json`'s `shared_nat`).
+    pub shared_nat: Option<bool>,
+    /// The swap file the guest keeps on the data disk, in MiB; 0 removes
+    /// it, and `None` leaves it as it is.
+    pub swap_mib: Option<u64>,
 }
 
 fn console_output(opts: &BootOptions) -> io::Result<Option<OwnedFd>> {
@@ -187,6 +193,11 @@ impl Guest {
             // Keep warnings and oopses even in release builds.
             cmdline.push_str(" quiet loglevel=4");
         }
+        // How much swap the agent keeps on the data disk (#326).
+        if let Some(mib) = opts.swap_mib.filter(|_| opts.data_disk) {
+            cmdline.push_str(&format!(" kiri.swap={mib}"));
+        }
+        let shared_nat = opts.shared_nat.unwrap_or_else(crate::daemon::engine::shared_nat);
         let cfg = Config {
             cpus: opts.cpus.unwrap_or(2),
             memory_mib: opts.memory_mib.unwrap_or(1024),
@@ -196,7 +207,7 @@ impl Guest {
             console: console_output(opts)?,
             agent_port: kiri_proto::HOST_PORT,
             disk: if opts.data_disk { Some(data_disk(&dir, opts.disk_gb)?) } else { None },
-            nat_mac: if opts.data_disk { Some(mac_address()?) } else { None },
+            nat_mac: if opts.data_disk && shared_nat { Some(mac_address()?) } else { None },
             // The Mac's folders a bind mount may name: /mnt/mac in the guest.
             share: opts.data_disk.then(mac_share),
             rosetta_tag: opts.data_disk.then(|| "rosetta".to_owned()),
@@ -239,13 +250,7 @@ impl Guest {
         };
         // The agent comes from the same install, so another version means the
         // files changed under a running Kiri: stop rather than misread it.
-        if guest.hello.protocol != kiri_proto::PROTOCOL {
-            return Err(io::Error::other(format!(
-                "the VM agent speaks protocol {}, this Kiri speaks {}: quit Kiri and open it again",
-                guest.hello.protocol,
-                kiri_proto::PROTOCOL
-            )));
-        }
+        kiri_proto::check_protocol(guest.hello.protocol).map_err(|e| io::Error::other(e.to_string()))?;
         guest.timings.agent_ready = t0.elapsed();
         // The guest has no real-time clock source of its own.
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
@@ -278,20 +283,22 @@ impl Guest {
         })
     }
 
-    pub fn has_layer(&mut self, digest: &str) -> io::Result<bool> {
+    pub fn has_layer(&mut self, digest: &str, expected_diff_id: &str) -> io::Result<bool> {
         self.send(Msg::LayerQuery(digest))?;
         match self.read()? {
-            Msg::LayerStatus(have) => Ok(have),
+            Msg::LayerStatus { present, diff_id } => {
+                Ok(present && !diff_id.is_empty() && (expected_diff_id.is_empty() || diff_id == expected_diff_id))
+            }
             other => Err(unexpected("LayerStatus", &other)),
         }
     }
 
-    /// Streams a compressed layer blob to the guest, which unpacks it.
-    /// Returns the unpacked size.
-    pub fn send_layer(&mut self, digest: &str, media_type: &str, blob: &std::path::Path) -> io::Result<u64> {
+    /// Streams a compressed layer blob to the guest, which unpacks it and
+    /// verifies its unpacked `diff_id`. Returns the unpacked size.
+    pub fn send_layer(&mut self, digest: &str, expected_diff_id: &str, blob: &std::path::Path) -> io::Result<u64> {
         let mut file = File::open(blob)?;
         let size = file.metadata()?.len();
-        self.send(Msg::LayerBegin(LayerBegin { digest, media_type, size }))?;
+        self.send(Msg::LayerBegin(LayerBegin { digest, size }))?;
         let mut buf = vec![0u8; 256 * 1024];
         let mut left = size;
         while left > 0 {
@@ -304,7 +311,15 @@ impl Guest {
             left -= n as u64;
         }
         match self.read()? {
-            Msg::LayerStored(s) => Ok(s.unpacked_bytes),
+            Msg::LayerStored(s) => {
+                if !expected_diff_id.is_empty() && s.diff_id != expected_diff_id {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("layer {digest} unpacked to {} in guest, expected {expected_diff_id}", s.diff_id),
+                    ));
+                }
+                Ok(s.unpacked_bytes)
+            }
             Msg::Error(e) => Err(io::Error::other(e.to_owned())),
             other => Err(unexpected("LayerStored", &other)),
         }

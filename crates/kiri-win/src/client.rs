@@ -242,12 +242,17 @@ pub fn request_within(method: &str, path: &str, body: Option<&Value>, background
     line_safe(path)?;
     let mut s = open_conn(timeout)?;
     let payload = body.map(Value::to_string).unwrap_or_default();
-    write!(
-        s,
+    let req = format!(
         "{method} {path} HTTP/1.1\r\nHost: kiri\r\nConnection: close\r\n{}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{payload}",
         background_header(background),
         payload.len()
-    )?;
+    );
+    s.write_all(req.as_bytes())?;
+    answer(s)
+}
+
+/// The answer to a request just sent; the whole body is read, chunked or not.
+fn answer(s: impl Read) -> io::Result<Response> {
     let mut r = BufReader::new(s);
     let (status, len, chunked) = head(&mut r)?;
     let mut body = Vec::new();
@@ -265,6 +270,57 @@ pub fn request_within(method: &str, path: &str, body: Option<&Value>, background
         r.read_to_end(&mut body)?;
     }
     Ok(Response { status, body })
+}
+
+/// A POST whose body `write` streams, chunked, so its length need not be
+/// known first: `kiri import`'s copy of a container's writable layer, as
+/// crates/kiri/src/client.rs sends it. A body `write` gives up on is never
+/// ended, so the daemon sees it cut short, not as a whole one; if the daemon
+/// stopped reading first (it refused the request), its answer is returned,
+/// which says why.
+pub fn post_stream(path: &str, content_type: &str, write: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> io::Result<Response> {
+    line_safe(path)?;
+    line_safe(content_type)?;
+    let mut s = open_conn(None)?;
+    let req = format!("POST {path} HTTP/1.1\r\nHost: kiri\r\nConnection: close\r\nContent-Type: {content_type}\r\nTransfer-Encoding: chunked\r\n\r\n");
+    s.write_all(req.as_bytes())?;
+    match stream_body(&mut s, write) {
+        Ok(()) => answer(s),
+        Err(e) if matches!(e.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted) => match answer(s) {
+            Ok(r) if !r.ok() => Ok(r),
+            _ => Err(e),
+        },
+        Err(e) => Err(e),
+    }
+}
+
+/// Writes a body chunked, in chunks of up to 256 KiB, and ends it only when
+/// `write` succeeds.
+fn stream_body(to: impl Write, write: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> io::Result<()> {
+    let mut body = io::BufWriter::with_capacity(256 << 10, Chunked(to));
+    write(&mut body)?;
+    let mut chunked = body.into_inner().map_err(io::IntoInnerError::into_error)?;
+    chunked.0.write_all(b"0\r\n\r\n")?;
+    chunked.0.flush()
+}
+
+/// HTTP/1.1 chunked transfer coding: each write is one chunk.
+struct Chunked<W: Write>(W);
+
+impl<W: Write> Write for Chunked<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        write!(self.0, "{:x}\r\n", buf.len())?;
+        self.0.write_all(buf)?;
+        self.0.write_all(b"\r\n")?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
 }
 
 /// Kiri's own version from a `/version` answer: `KiriVersion`, or `Version`
@@ -293,9 +349,9 @@ pub fn get_quick(path: &str) -> io::Result<Value> {
 }
 
 /// A GET marked as the window's own, which doesn't count as use (as the
-/// Mac's `get_background`, for crates/kiri/src/builds.rs).
+/// Mac's `get_background`, for crates/kiri/src/builds.rs), bounded by 120 s.
 pub fn get_background(path: &str) -> io::Result<Value> {
-    let r = request_with("GET", path, None, true)?;
+    let r = request_within("GET", path, None, true, Some(Duration::from_secs(120)))?;
     if !r.ok() {
         return Err(io::Error::other(r.error()));
     }
@@ -335,7 +391,8 @@ pub fn post_lines_closable(path: &str, auth: Option<&str>, opened: impl FnOnce(C
     let pipe = connect()?;
     opened(Closer(pipe.clone()));
     let mut s = Conn::Pipe(pipe, None);
-    write!(s, "POST {path} HTTP/1.1\r\nHost: kiri\r\nConnection: close\r\n{auth}Content-Type: application/json\r\nContent-Length: 0\r\n\r\n")?;
+    let req = format!("POST {path} HTTP/1.1\r\nHost: kiri\r\nConnection: close\r\n{auth}Content-Type: application/json\r\nContent-Length: 0\r\n\r\n");
+    s.write_all(req.as_bytes())?;
     let mut r = BufReader::new(s);
     let (status, len, chunked) = head(&mut r)?;
     let mut pending = Vec::new();
@@ -351,6 +408,9 @@ pub fn post_lines_closable(path: &str, auth: Option<&str>, opened: impl FnOnce(C
         while let Some(c) = chunk(&mut r)? {
             pending.extend_from_slice(&c);
             lines(&mut pending);
+            if pending.is_empty() && pending.capacity() > 64 * 1024 {
+                pending.shrink_to(16 * 1024);
+            }
         }
     } else if let Some(n) = len {
         pending.resize(n, 0);
@@ -368,12 +428,58 @@ pub fn post_lines_closable(path: &str, auth: Option<&str>, opened: impl FnOnce(C
 /// under way (Start). Marked as the window's own, as on the Mac, so status
 /// and diagnostic checks never keep an idle VM awake.
 pub fn alive() -> bool {
-    request_within("GET", "/_ping", None, true, Some(PING_WAIT)).is_ok_and(|r| r.ok())
+    alive_within(PING_WAIT)
+}
+
+/// Probes the engine pipe for CLI-shared callers (`import.rs`), surfacing the
+/// pipe's refusal message when Kiri is stopped or setup is unfinished.
+#[allow(dead_code)]
+pub fn check_alive() -> io::Result<()> {
+    match request_within("GET", "/_ping", None, true, Some(PING_WAIT)) {
+        Ok(r) if r.ok() => Ok(()),
+        Ok(r) => {
+            let err = r.error();
+            let msg = if err.trim().is_empty() { "Kiri isn't running. Open Kiri, or start it with `kiri start`" } else { err.trim() };
+            Err(io::Error::new(io::ErrorKind::NotConnected, msg.to_owned()))
+        }
+        Err(_) => Err(io::Error::new(io::ErrorKind::NotConnected, "Kiri isn't running. Open Kiri, or start it with `kiri start`")),
+    }
 }
 
 /// `alive`, for the event watcher: false after QUICK without an answer.
 pub fn alive_quick() -> bool {
-    request_within("GET", "/_ping", None, true, Some(QUICK)).is_ok_and(|r| r.ok())
+    alive_within(QUICK)
+}
+
+/// `alive`, giving up after `timeout` without an answer.
+pub fn alive_within(timeout: Duration) -> bool {
+    request_within("GET", "/_ping", None, true, Some(timeout)).is_ok_and(|r| r.ok())
+}
+
+/// Polls `/_ping` until the daemon answers or `limit` has passed, pausing
+/// `pause` between failed tries. Each try gets only the time left before
+/// the deadline, so a pipe that accepts connections without answering
+/// (for example a hung `wsl.exe`) cannot stretch the loop past `limit`.
+pub fn wait_alive(limit: Duration, pause: Duration) -> bool {
+    wait_alive_with(limit, pause, alive_within)
+}
+
+fn wait_alive_with(limit: Duration, pause: Duration, mut probe: impl FnMut(Duration) -> bool) -> bool {
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        if probe(left) {
+            return true;
+        }
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        std::thread::sleep(pause.min(left));
+    }
 }
 
 /// A long-lived streamed response (`/events`, `logs?follow=1`, `stats`),
@@ -408,7 +514,7 @@ pub struct Closer(Arc<Pipe>);
 #[cfg(windows)]
 impl Closer {
     pub fn close(&self) {
-        self.0.cancel();
+        self.0.abort();
     }
 }
 
@@ -426,7 +532,8 @@ impl Stream {
             #[cfg(test)]
             Conn::Mock(_) => None,
         };
-        write!(s, "GET {path} HTTP/1.1\r\nHost: kiri\r\n{}\r\n", background_header(background))?;
+        let req = format!("GET {path} HTTP/1.1\r\nHost: kiri\r\n{}\r\n", background_header(background));
+        s.write_all(req.as_bytes())?;
         let mut reader = BufReader::new(ConnReader(s));
         let (status, _, chunked) = head(&mut reader)?;
         if status != 200 || !chunked {
@@ -462,6 +569,9 @@ pub fn events(mut on_event: impl FnMut(Value) -> bool) -> io::Result<()> {
             {
                 return Ok(());
             }
+        }
+        if pending.is_empty() && pending.capacity() > 64 * 1024 {
+            pending.shrink_to(16 * 1024);
         }
     }
     Ok(())
@@ -517,12 +627,12 @@ pub fn exec_start(container: &str, cmd: &[&str], background: bool) -> io::Result
     let pipe = connect()?;
     let mut s = Conn::Pipe(pipe.clone(), None);
     let body = r#"{"Detach":false,"Tty":true}"#;
-    write!(
-        s,
+    let req = format!(
         "POST /exec/{id}/start HTTP/1.1\r\nHost: kiri\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n{}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
         background_header(background),
         body.len()
-    )?;
+    );
+    s.write_all(req.as_bytes())?;
     let mut reader = BufReader::new(ConnReader(s));
     let (status, _, _) = head(&mut reader)?;
     if status != 101 && status != 200 {
@@ -535,10 +645,28 @@ pub fn exec_start(container: &str, cmd: &[&str], background: bool) -> io::Result
 /// through the exec API with a terminal, so output arrives unframed.
 #[cfg(windows)]
 pub fn exec(container: &str, cmd: &[&str]) -> io::Result<(i64, String)> {
+    exec_stream(container, cmd, |_| {})
+}
+
+/// Like [`exec`], calling `on_chunk` with raw bytes as they stream out of the
+/// container and dropping the upgraded pipe before inspecting `/exec/{id}/json`.
+#[cfg(windows)]
+pub fn exec_stream(container: &str, cmd: &[&str], mut on_chunk: impl FnMut(&[u8])) -> io::Result<(i64, String)> {
     let mut e = exec_start(container, cmd, false)?;
+    let id = e.id.clone();
     let mut out = Vec::new();
-    e.read_to_end(&mut out)?;
-    let code = get(&format!("/exec/{}/json", e.id))?["ExitCode"].as_i64().unwrap_or(-1);
+    loop {
+        let buf = e.fill_buf()?;
+        if buf.is_empty() {
+            break;
+        }
+        on_chunk(buf);
+        out.extend_from_slice(buf);
+        let n = buf.len();
+        e.consume(n);
+    }
+    drop(e);
+    let code = get(&format!("/exec/{id}/json"))?["ExitCode"].as_i64().unwrap_or(-1);
     Ok((code, String::from_utf8_lossy(&out).replace("\r\n", "\n")))
 }
 
@@ -583,6 +711,30 @@ mod tests {
     }
 
     #[test]
+    fn a_streamed_body_is_chunked_and_ended_only_when_whole() {
+        let sent = mock_reply(b"HTTP/1.1 204 No Content\r\n\r\n");
+        let r = post_stream("/kiri/containers/db/upper", "application/x-tar", |w| {
+            w.write_all(b"hello")?;
+            w.write_all(b" world")
+        })
+        .unwrap();
+        assert_eq!(r.status, 204);
+        let req = wire_text(&sent);
+        assert!(req.starts_with("POST /kiri/containers/db/upper HTTP/1.1\r\n"), "{req}");
+        assert!(req.contains("\r\nTransfer-Encoding: chunked\r\n") && req.contains("\r\nContent-Type: application/x-tar\r\n"), "{req}");
+        assert!(req.ends_with("\r\n\r\nb\r\nhello world\r\n0\r\n\r\n"), "{req}");
+
+        let cut = mock_reply(b"HTTP/1.1 204 No Content\r\n\r\n");
+        let e = post_stream("/kiri/containers/db/upper", "application/x-tar", |w| {
+            w.write_all(b"part")?;
+            Err(io::Error::other("the source failed"))
+        })
+        .unwrap_err();
+        assert_eq!(e.to_string(), "the source failed");
+        assert!(!wire_text(&cut).ends_with("0\r\n\r\n"), "a body cut short is never ended");
+    }
+
+    #[test]
     fn alive_and_events_carry_the_background_header() {
         let ping = mock_reply(OK_PING);
         assert!(alive());
@@ -596,11 +748,61 @@ mod tests {
         assert!(req.starts_with("GET /_ping HTTP/1.1\r\n"), "{req}");
         assert!(req.contains("\r\nX-Kiri-Background: 1\r\n"), "alive_quick must mark background: {req}");
 
+        let bounded_ping = mock_reply(OK_PING);
+        assert!(alive_within(Duration::from_secs(2)));
+        let req = wire_text(&bounded_ping);
+        assert!(req.starts_with("GET /_ping HTTP/1.1\r\n"), "{req}");
+        assert!(req.contains("\r\nX-Kiri-Background: 1\r\n"), "alive_within must mark background: {req}");
+
+        let _fail = mock_reply(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n");
+        assert!(!alive_within(Duration::from_secs(2)));
+
         let ev = mock_reply(OK_CHUNKED);
         events(|_| false).unwrap();
         let req = wire_text(&ev);
         assert!(req.starts_with("GET /events HTTP/1.1\r\n"), "{req}");
         assert!(req.contains("\r\nX-Kiri-Background: 1\r\n"), "events must mark background: {req}");
+    }
+
+    /// A hung ping (pipe accepts, nothing behind it answers) consumes at most
+    /// the remaining budget and ends the wait loop at `limit`, rather than
+    /// multiplying per-call timeouts across 100 iterations.
+    #[test]
+    fn wait_alive_bounds_slow_probes_and_retries_fast_ones() {
+        use std::time::Instant;
+
+        // A hanging probe: sleeps for the timeout it was given and returns false.
+        let mut calls = 0usize;
+        let limit = Duration::from_millis(120);
+        let began = Instant::now();
+        assert!(!wait_alive_with(limit, Duration::from_millis(20), |timeout| {
+            calls += 1;
+            assert!(timeout <= limit, "probe timeout {timeout:?} exceeded limit {limit:?}");
+            std::thread::sleep(timeout);
+            false
+        }));
+        assert_eq!(calls, 1, "a single hung probe should exhaust the budget and stop");
+        assert!(began.elapsed() < Duration::from_millis(400), "waited {:?}", began.elapsed());
+
+        // Fast failing probes retry with shrinking budgets until one answers.
+        let mut seen = Vec::new();
+        assert!(wait_alive_with(Duration::from_millis(500), Duration::from_millis(25), |timeout| {
+            seen.push(timeout);
+            seen.len() == 3
+        }));
+        assert_eq!(seen.len(), 3);
+        assert!(seen[2] < seen[0], "remaining budget should shrink across retries: {seen:?}");
+
+        // Fast failing probes stop once `limit` passes (generous window so a
+        // 5 ms sleep oversleeping on a loaded CI VM still gets >= 2 tries).
+        let mut fast_calls = 0usize;
+        let began = Instant::now();
+        assert!(!wait_alive_with(Duration::from_millis(450), Duration::from_millis(5), |_| {
+            fast_calls += 1;
+            false
+        }));
+        assert!(fast_calls >= 2, "unexpected retry count: {fast_calls}");
+        assert!(began.elapsed() >= Duration::from_millis(400) && began.elapsed() < Duration::from_secs(3), "waited {:?}", began.elapsed());
     }
 
     #[test]
@@ -627,5 +829,55 @@ mod tests {
         let req = wire_text(&logs);
         assert!(req.starts_with("GET /containers/c1/logs?follow=1 HTTP/1.1\r\n"), "{req}");
         assert!(!req.contains("X-Kiri-Background"), "foreground Stream::open must not mark background: {req}");
+    }
+
+    /// On Windows named pipes, `Closer::close()` calls `Pipe::abort()` rather
+    /// than `Pipe::cancel()` alone, so closing a stream *between* `ReadFile`
+    /// calls sticks and causes the next `Stream::next()` to return `None`
+    /// immediately instead of hanging forever waiting for another chunk.
+    #[cfg(windows)]
+    #[test]
+    fn closer_close_aborts_pipe_even_between_reads() {
+        use std::sync::mpsc;
+        let pipe_name = format!(r"\\.\pipe\kiri-test-closer-{}", std::process::id());
+        let server = crate::pipe::Pipe::create(&pipe_name, true).unwrap();
+        let (hold_tx, hold_rx) = mpsc::channel();
+        let srv = std::thread::spawn(move || {
+            server.connect().unwrap();
+            let mut req = [0u8; 512];
+            let _ = server.read(&mut req);
+            server
+                .write(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nfirst\r\n")
+                .unwrap();
+            // Hold pipe open without sending any further chunks until test ends.
+            let _ = hold_rx.recv_timeout(Duration::from_secs(5));
+        });
+
+        let client_pipe = Arc::new(crate::pipe::Pipe::open(&pipe_name).unwrap());
+        let mut conn = Conn::Pipe(client_pipe.clone(), None);
+        write!(conn, "GET /logs?follow=1 HTTP/1.1\r\nHost: kiri\r\n\r\n").unwrap();
+        let mut reader = BufReader::new(ConnReader(conn));
+        let (status, _, chunked) = head(&mut reader).unwrap();
+        assert_eq!((status, chunked), (200, true));
+        let mut stream = Stream { pipe: Some(client_pipe), reader };
+
+        // Consume the buffered chunk so NO overlapped ReadFile is currently in flight.
+        assert_eq!(stream.next().as_deref(), Some(&b"first"[..]));
+
+        // Close between reads: CancelIoEx alone was a no-op here; Pipe::abort() sticks!
+        let closer = stream.closer();
+        closer.close();
+
+        let (done_tx, done_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done_tx.send(stream.next());
+        });
+        let next = done_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("Stream::next() blocked forever after Closer::close() between reads");
+        assert_eq!(next, None);
+
+        let _ = hold_tx.send(());
+        let _ = srv.join();
     }
 }

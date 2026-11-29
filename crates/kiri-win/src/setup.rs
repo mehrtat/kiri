@@ -827,6 +827,9 @@ fn install_linux(kind: &str) -> io::Result<()> {
         // The engine binaries install.sh copies are checked too.
         verified("kiri")?;
         verified("kiri-init")?;
+        if bundle().join("kiri-forge").is_file() {
+            verified("kiri-forge")?;
+        }
         let install = to_wsl(&distro, &verified("install.sh")?)?;
         wsl_ok(quiet("wsl.exe").args(["-d", &distro, "-u", "root", "--", "sh", &install]))?;
         task(1, "done", "");
@@ -941,7 +944,7 @@ fn tools() -> io::Result<()> {
     update(|s| {
         s.step = "tools";
         s.progress = None;
-        s.tasks = tasks(&["docker 29.9.2".to_owned(), "Compose v5.6.1".to_owned(), "buildx v0.38.1".to_owned(), tr("docker build on Kiri"), tr("Make Kiri the default")]);
+        s.tasks = tasks(&["docker 29.9.2".to_owned(), "Compose v5.8.0".to_owned(), "buildx v0.38.1".to_owned(), tr("docker build on Kiri"), tr("Make Kiri the default")]);
     });
     task(0, "active", "");
     for f in ["bin/docker.exe", "bin/kiri.exe", "bin/cli-plugins/docker-compose.exe", "bin/cli-plugins/docker-buildx.exe"] {
@@ -1010,6 +1013,8 @@ fn tools() -> io::Result<()> {
         let _ = crate::dockerctx::set_current(&dir.join("config.json"), before_ctx.as_deref().unwrap_or("default"));
         task(4, "done", &tr("skipped"));
     }
+    let bin_dir = dir().join("bin");
+    let _ = crate::dockerctx::ensure_windows_forge_exe(&bin_dir, &bin_dir.join("kiri.exe"));
     // From here on Kiri runs from %LOCALAPPDATA%\Kiri, not the download folder.
     if let Ok(exe) = std::env::current_exe() {
         let installed = dir().join("kiri-win.exe");
@@ -1027,6 +1032,7 @@ fn tools() -> io::Result<()> {
 /// Ready → Open Kiri: remember setup is done, start at sign-in if asked.
 fn finish() {
     let autostart = STATE.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_none_or(|s| s.autostart);
+    crate::engine::heal_docker_config(&crate::client::pipe());
     // Apply "Make Kiri the default for docker" on finish too (e.g. if checked after tools finished).
     if STATE.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|s| s.make_default)
         && let Err(e) = crate::engine::use_kiri_context()
@@ -1088,6 +1094,7 @@ pub fn run_reg_args(value_name: &str, on: bool, exe: &Path) -> Vec<String> {
     }
 }
 
+#[cfg(test)]
 pub fn parse_run_reg_query(status_ok: bool, stdout: &str, value_name: &str) -> bool {
     status_ok
         && stdout.lines().any(|l| {
@@ -1098,10 +1105,12 @@ pub fn parse_run_reg_query(status_ok: bool, stdout: &str, value_name: &str) -> b
 }
 
 pub fn start_at_login_named(value_name: &str) -> bool {
-    quiet("reg.exe")
-        .args(["query", RUN_KEY, "/v", value_name])
-        .output()
-        .is_ok_and(|o| parse_run_reg_query(o.status.success(), &String::from_utf8_lossy(&o.stdout), value_name))
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+    let subkey: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Run\0".encode_utf16().collect();
+    let val: Vec<u16> = value_name.encode_utf16().chain([0]).collect();
+    let mut size: u32 = 0;
+    // SAFETY: valid NUL-terminated UTF-16 registry subkey and value name; null pvData queries existence and type.
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, subkey.as_ptr(), val.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), std::ptr::null_mut(), &mut size) == 0 }
 }
 
 pub fn start_at_login() -> bool {

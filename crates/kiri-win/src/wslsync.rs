@@ -25,10 +25,13 @@ pub fn sync_script(from: &Path, root: &str, kiri_linux: bool) -> String {
     let mut s = format!(
         "d=/tmp/kiri-sync.$$; trap 'rm -f $d.*' EXIT; c=0; \
          fail() {{ echo \"$1\" >&2; exit 1; }}; \
-         put() {{ cmp -s \"$1\" \"$2\" && return 0; cp -f \"$1\" \"$2.new.$$\" && chmod \"$3\" \"$2.new.$$\" && mv -f \"$2.new.$$\" \"$2\" && c=1 || {{ rm -f \"$2.new.$$\"; fail \"could not put $2 into WSL\"; }}; }}; \
-         put \"$(wslpath -a {})\" {bin}/kiri 755; put \"$(wslpath -a {})\" {bin}/kiri-init 755; ",
+         put() {{ [ ! -L \"$2\" ] && cmp -s \"$1\" \"$2\" && return 0; cp -f \"$1\" \"$2.new.$$\" && chmod \"$3\" \"$2.new.$$\" && mv -f \"$2.new.$$\" \"$2\" && c=1 || {{ rm -f \"$2.new.$$\"; fail \"could not put $2 into WSL\"; }}; }}; \
+         put \"$(wslpath -a {})\" {bin}/kiri 755; put \"$(wslpath -a {})\" {bin}/kiri-init 755; \
+         f_forge=\"$(wslpath -a {})\"; if [ -f \"$f_forge\" ]; then put \"$f_forge\" {bin}/kiri-forge 755; elif [ ! -e {bin}/kiri-forge ] && [ ! -L {bin}/kiri-forge ]; then ln -s kiri {bin}/kiri-forge && c=1; fi; \
+         if [ ! -e {bin}/kfg ] && [ ! -L {bin}/kfg ]; then ln -s kiri-forge {bin}/kfg && c=1; fi; ",
         win("kiri"),
-        win("kiri-init")
+        win("kiri-init"),
+        win("kiri-forge")
     );
     if kiri_linux {
         // As base64, decoded there: the newlines, quotes and `$` of a
@@ -58,8 +61,9 @@ fn boot_command() -> &'static str {
 /// spaces, a `#` comment, or the `\r` of a file saved with CRLF
 /// ([[:space:]] has it). On one line, with no backslash, as the rest of
 /// the script.
-const BOOT_AWK: &str = "function key(l) { sub(/#.*/, \"\", l); gsub(/[[:space:]]/, \"\", l); return l } \
+const BOOT_AWK: &str = "function key(l) { if (NR == 1) sub(/^\u{feff}/, \"\", l); sub(/[#;].*/, \"\", l); gsub(/[[:space:]]/, \"\", l); return tolower(l) } \
      function flush() { if (boot && !done) { print want; done = 1 } } \
+     NR == 1 { sub(/^\u{feff}/, \"\") } \
      substr(key($0), 1, 1) == \"[\" { flush(); boot = key($0) == \"[boot]\"; print; next } \
      boot && index(key($0), \"command=\") == 1 { if (!done) { print want; done = 1 } next } \
      { print } \
@@ -134,7 +138,8 @@ pub fn valid_distro_name(name: &str) -> bool {
     !name.is_empty()
         && name != "."
         && name != ".."
-        && !name.contains(['/', '\\', '\0'])
+        && !name.starts_with('-')
+        && !name.contains(['/', '\\', '\0', ':', '*', '?', '"', '<', '>', '|'])
         && !name.bytes().any(|b| b.is_ascii_control())
 }
 
@@ -201,8 +206,109 @@ pub fn encode_enabled_distros(distros: &[String]) -> Vec<u8> {
     serde_json::to_vec_pretty(&serde_json::json!({ "distros": distros })).unwrap_or_default()
 }
 
+/// Why Kiri's WSL 2 storage filesystem (`/` or `/var/lib/kiri`) is read-only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WslReadOnly {
+    /// Linux ext4 aborted its journal (`errors=remount-ro`) and added `emergency_ro`.
+    EmergencyRo,
+    /// Mounted read-only (`ro`).
+    ReadOnly,
+}
+
+impl WslReadOnly {
+    fn merge(self, other: Self) -> Self {
+        if self == Self::EmergencyRo || other == Self::EmergencyRo {
+            Self::EmergencyRo
+        } else {
+            Self::ReadOnly
+        }
+    }
+}
+
+fn unescape_proc_mount_path(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\'
+            && i + 3 < bytes.len()
+            && bytes[i + 1..i + 4].iter().all(|b| (b'0'..=b'7').contains(b))
+        {
+            let val = ((bytes[i + 1] - b'0') << 6) | ((bytes[i + 2] - b'0') << 3) | (bytes[i + 3] - b'0');
+            out.push(val);
+            i += 4;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn parse_mount_opts(opts: &str) -> Option<WslReadOnly> {
+    let mut ro = false;
+    for opt in opts.split(',') {
+        match opt.trim() {
+            "emergency_ro" => return Some(WslReadOnly::EmergencyRo),
+            "ro" => ro = true,
+            _ => {}
+        }
+    }
+    ro.then_some(WslReadOnly::ReadOnly)
+}
+
+fn mount_for_target(proc_mounts: &str, target: &str) -> Option<WslReadOnly> {
+    let mut best: Option<(usize, Option<WslReadOnly>)> = None;
+    for line in proc_mounts.lines() {
+        let mut f = line.split_whitespace();
+        let (Some(_spec), Some(mp_raw), Some(_fstype), Some(opts)) = (f.next(), f.next(), f.next(), f.next()) else {
+            continue;
+        };
+        let mp = unescape_proc_mount_path(mp_raw);
+        let mp_norm = {
+            let t = mp.trim_end_matches('/');
+            if t.is_empty() { "/" } else { t }
+        };
+        let covers = mp_norm == "/"
+            || target == mp_norm
+            || (target.starts_with(mp_norm) && target.as_bytes().get(mp_norm.len()) == Some(&b'/'));
+        if covers && best.is_none_or(|(len, _)| mp_norm.len() >= len) {
+            best = Some((mp_norm.len(), parse_mount_opts(opts)));
+        }
+    }
+    best.and_then(|(_, kind)| kind)
+}
+
+/// Checks `/proc/mounts` text from Kiri's WSL distro for `/` or `/var/lib/kiri`
+/// mounted read-only (`ro` or ext4 `emergency_ro`, #768).
+pub fn parse_wsl_readonly_mounts(proc_mounts: &str) -> Option<WslReadOnly> {
+    match (mount_for_target(proc_mounts, "/"), mount_for_target(proc_mounts, "/var/lib/kiri")) {
+        (Some(a), Some(b)) => Some(a.merge(b)),
+        (Some(a), None) | (None, Some(a)) => Some(a),
+        (None, None) => None,
+    }
+}
+
+/// Formats an actionable recovery message naming `vhdx_path` when known.
+pub fn wsl_readonly_message(kind: WslReadOnly, vhdx_path: Option<&Path>) -> String {
+    let state = match kind {
+        WslReadOnly::EmergencyRo => "was remounted read-only by Linux (emergency_ro)",
+        WslReadOnly::ReadOnly => "is mounted read-only (emergency_ro)",
+    };
+    let vhdx = vhdx_path
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| r"<path>\ext4.vhdx".to_owned());
+    format!(
+        "Kiri's WSL2 disk (ext4.vhdx) {state} after an unclean shutdown or filesystem error. \
+         To recover: 1) run `wsl --shutdown` in PowerShell; \
+         2) attach the disk bare with `wsl --mount \"{vhdx}\" --vhd --bare`; \
+         3) from another Linux distro in WSL, find the device with `lsblk` and run `sudo e2fsck -f -y -D /dev/<disk>`, then `wsl --unmount`; \
+         or move/recreate storage in Settings -> Storage."
+    )
+}
+
 /// SHA-256 of `"kiri"`, used by the Docker CLI for `~/.docker/contexts/meta/<hash>/meta.json`.
-const KIRI_CONTEXT_HASH: &str = "c288b06224b0bc4af8a3d80f683a27a8fc72e45f901a7e6766109e2fc1d5c2b9";
+const KIRI_CONTEXT_HASH: &str = "80d7688032dda428a5d1e0eea7ad434d219b770b7d3a0646fd58695e40107755";
 
 const DEFAULT_USER_AWK: &str = "function k(s) { sub(/#.*/, \"\", s); gsub(/[[:space:]]/, \"\", s); return s } \
     substr(k($0), 1, 1) == \"[\" { u = tolower(k($0)) == \"[user]\"; next } \
@@ -222,6 +328,7 @@ const PASSWD_AWK: &str = "def != \"\" && $1 == def && $3 != 0 && $4 ~ /^[0-9]+$/
 ///    unless `/var/run/docker.sock` belongs to a running `dockerd` inside `distro`,
 ///    and writes the `kiri` Docker context for the default user.
 /// 4. Prints the numeric GID on stdout.
+///
 /// `root` is `""` in production and a stand-in directory in unit tests.
 pub fn wsl_enable_script(distro: &str, root: &str) -> String {
     let bind_root = sh_quote(&format!("{root}/mnt/wsl/kiri/roots/{distro}"));
@@ -269,10 +376,20 @@ pub fn wsl_enable_script(distro: &str, root: &str) -> String {
            elif pgrep -x dockerd >/dev/null 2>&1 || pidof dockerd >/dev/null 2>&1; then busy=1; fi; \
          fi; \
          [ \"$busy\" = 0 ] && ln -sfn {sock_target} \"$vr/docker.sock\"; \
-         if [ -n \"$uhome\" ] && [ -d {host_prefix}\"$uhome\" ]; then \
-           cdir={host_prefix}\"$uhome/.docker/contexts/meta/{KIRI_CONTEXT_HASH}\"; \
-           mkdir -p \"$cdir\" 2>/dev/null && printf %s {} | base64 -d >\"$cdir/meta.json\" 2>/dev/null; \
-           [ -n \"$uuid\" ] && [ -n \"$ugid\" ] && chown -R \"$uuid:$ugid\" {host_prefix}\"$uhome/.docker\" 2>/dev/null || true; \
+         if [ -n \"$uhome\" ] && [ -d {host_prefix}\"$uhome\" ] && [ ! -L {host_prefix}\"$uhome/.docker\" ]; then \
+           dctx={host_prefix}\"$uhome/.docker/contexts\"; \
+           if [ -L \"$dctx\" ]; then \
+             dt=$(readlink \"$dctx\" 2>/dev/null || true); \
+             case \"$dt\" in */mnt/*) \
+               tmp=\"$dctx.kiri.$$\"; rm -rf \"$tmp\"; mkdir -p \"$tmp\" && cp -r \"$dctx/.\" \"$tmp/\" 2>/dev/null || true; \
+               rm -f \"$dctx\" && mv \"$tmp\" \"$dctx\" ;; \
+             esac; \
+           fi; \
+           if [ ! -L \"$dctx\" ]; then \
+             cdir=\"$dctx/meta/{KIRI_CONTEXT_HASH}\"; \
+             mkdir -p \"$cdir\" 2>/dev/null && printf %s {} | base64 -d >\"$cdir/meta.json\" 2>/dev/null; \
+             [ -n \"$uuid\" ] && [ -n \"$ugid\" ] && chown -R \"$uuid:$ugid\" {host_prefix}\"$uhome/.docker\" 2>/dev/null || true; \
+           fi; \
          fi; \
          echo \"$gid\"",
         sh_quote(DEFAULT_USER_AWK),
@@ -345,19 +462,26 @@ mod tests {
         assert_eq!(read("etc/wsl.conf"), format!("[boot]\nsystemd = false\n\n{want}\n[user]\ndefault = root\n[automount]\noptions = metadata\n"));
         let mode = |p: &str| std::fs::metadata(root.join(p)).unwrap().permissions().mode() & 0o777;
         assert_eq!((mode("usr/local/bin/kiri"), mode("usr/local/bin/kiri-start"), mode("etc/wsl.conf")), (0o755, 0o755, 0o644));
-        // No temp file left behind.
+        // No temp file left behind, and multicall kiri-forge symlink created when not bundled.
         let left: Vec<_> = std::fs::read_dir(root.join("usr/local/bin")).unwrap().map(|e| e.unwrap().file_name()).collect();
-        assert_eq!(left.len(), 3, "{left:?}");
+        assert_eq!(left.len(), 5, "{left:?}");
+        assert_eq!(std::fs::read_link(root.join("usr/local/bin/kiri-forge")).unwrap(), std::path::Path::new("kiri"));
+        assert_eq!(std::fs::read_link(root.join("usr/local/bin/kfg")).unwrap(), std::path::Path::new("kiri-forge"));
         // Everything is this version's now: nothing copied.
         let out = run();
         assert!(out.status.success());
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "");
-        // Ubuntu's: the binaries only.
+        // Ubuntu's: the binaries only, including bundled kiri-forge when present.
         std::fs::write(from.join("kiri"), "newer kiri").unwrap();
+        std::fs::write(from.join("kiri-forge"), "bundled forge").unwrap();
         std::fs::write(root.join("usr/local/bin/kiri-start"), "keep").unwrap();
         let out = Command::new("sh").args(["-c", &sync_script(&from, &root.to_string_lossy(), false)]).env("PATH", &path).output().unwrap();
         assert!(out.status.success());
-        assert_eq!((read("usr/local/bin/kiri").as_str(), read("usr/local/bin/kiri-start").as_str()), ("newer kiri", "keep"));
+        assert_eq!(
+            (read("usr/local/bin/kiri").as_str(), read("usr/local/bin/kiri-forge").as_str(), read("usr/local/bin/kiri-start").as_str()),
+            ("newer kiri", "bundled forge", "keep")
+        );
+        assert_eq!(mode("usr/local/bin/kiri-forge"), 0o755);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -404,6 +528,16 @@ mod tests {
         assert_eq!(run(Some("[boot] # Kiri's\ncommand=/old # mine\n")), format!("[boot] # Kiri's\n{want}\n"));
         // A commented-out command is left, and one added.
         assert_eq!(run(Some("[boot]\n# command = /off\n")), format!("[boot]\n# command = /off\n{want}\n"));
+        // Case-insensitive [Boot]/Command, UTF-8 BOM, and ';' comments.
+        assert_eq!(run(Some("[Boot]\nCommand = /old\nsystemd = false\n")), format!("[Boot]\n{want}\nsystemd = false\n"));
+        assert_eq!(
+            run(Some("\u{feff}[BOOT]\nCOMMAND = /old\n[automount]\noptions = metadata;umask=22\n")),
+            format!("[BOOT]\n{want}\n[automount]\noptions = metadata;umask=22\n")
+        );
+        assert_eq!(
+            run(Some("; [boot]\n[boot] ; header\n; command = /off\ncommand = /old ; inline\n")),
+            format!("; [boot]\n[boot] ; header\n; command = /off\n{want}\n")
+        );
         assert_eq!(run(None), format!("[boot]\n{want}\n"));
         let _ = std::fs::remove_dir_all(root.parent().unwrap());
     }
@@ -426,7 +560,33 @@ mod tests {
     /// is Windows' quoting, not sh's.
     #[test]
     fn the_script_has_no_backslash() {
+        assert!(!KIRI_START.contains('\\'));
         assert!(!sync_script(Path::new("C:/Users/x/AppData/Local/Kiri"), "", true).contains('\\'));
+    }
+
+    #[test]
+    fn kiri_start_refuses_emergency_ro_with_clean_recovery_message() {
+        let dir = std::env::temp_dir().join(format!("kiri-start-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mounts = dir.join("mounts");
+        std::fs::write(
+            &mounts,
+            "/dev/sdd / ext4 rw,relatime,discard,errors=remount-ro,data=ordered,emergency_ro 0 0\ntmpfs /run tmpfs rw,nosuid,nodev,mode=755 0 0\n",
+        )
+        .unwrap();
+        let out = Command::new("sh")
+            .args(["-c", KIRI_START])
+            .env("KIRI_PROC_MOUNTS", &mounts)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("Kiri's WSL2 disk (ext4.vhdx) was remounted read-only by Linux (emergency_ro)"), "{err}");
+        assert!(err.contains("wsl --shutdown") && err.contains("wsl --mount") && err.contains("e2fsck -f -y -D"), "{err}");
+        assert!(err.contains("Settings -> Storage"), "{err}");
+        assert!(!err.contains(r"'\''") && !err.contains('\x1b'), "unescaped quotes or control chars leaked: {err:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// An engine older than this app is restarted once: not again after
@@ -523,6 +683,8 @@ mod tests {
     fn wsl_integration_scripts_have_no_backslash() {
         assert!(!wsl_enable_script("Ubuntu", "").contains('\\'));
         assert!(!wsl_disable_script("Ubuntu", "").contains('\\'));
+        assert_eq!(KIRI_CONTEXT_HASH.len(), 64);
+        assert!(KIRI_CONTEXT_HASH.starts_with("80d7688032dda428"));
     }
 
     #[test]
@@ -587,7 +749,34 @@ mod tests {
         assert!(std::fs::symlink_metadata(root.join("var/run/docker.sock")).is_err(), "symlink must be removed");
         assert!(!sock_dir.exists(), "socket dir must be removed");
 
-        // 4. When a live dockerd owns /var/run/docker.sock, enable leaves it untouched.
+        // 4. When Docker Desktop symlinked ~/.docker/contexts -> /mnt/c/Users/<WinUser>/.docker/contexts,
+        //    enable materializes a local Linux contexts dir instead of overwriting Windows's npipe kiri context.
+        let win_ctx = root.join("mnt/c/Users/Alice/.docker/contexts");
+        let win_kiri = win_ctx.join("meta").join(KIRI_CONTEXT_HASH);
+        let win_colima = win_ctx.join("meta/colima-hash");
+        std::fs::create_dir_all(&win_kiri).unwrap();
+        std::fs::create_dir_all(&win_colima).unwrap();
+        let win_meta_json = r#"{"Name":"kiri","Endpoints":{"docker":{"Host":"npipe:////./pipe/kiri"}}}"#;
+        std::fs::write(win_kiri.join("meta.json"), win_meta_json).unwrap();
+        std::fs::write(win_colima.join("meta.json"), r#"{"Name":"colima"}"#).unwrap();
+        let linux_ctx = root.join("home/alice/.docker/contexts");
+        std::fs::remove_dir_all(&linux_ctx).unwrap();
+        std::os::unix::fs::symlink(&win_ctx, &linux_ctx).unwrap();
+        let out = Command::new("sh").args(["-c", &enable]).env("PATH", &path).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(
+            std::fs::read_to_string(win_kiri.join("meta.json")).unwrap(),
+            win_meta_json,
+            "Windows npipe kiri context must not be overwritten through a /mnt/* symlink"
+        );
+        assert!(!std::fs::symlink_metadata(&linux_ctx).unwrap().file_type().is_symlink());
+        assert!(linux_ctx.join("meta/colima-hash/meta.json").is_file(), "existing contexts are preserved");
+        let linux_kiri = std::fs::read_to_string(linux_ctx.join("meta").join(KIRI_CONTEXT_HASH).join("meta.json")).unwrap();
+        assert!(linux_kiri.contains("/mnt/wsl/kiri/sockets/NixOS/docker.sock"), "{linux_kiri}");
+        let out = Command::new("sh").args(["-c", &disable]).env("PATH", &path).output().unwrap();
+        assert!(out.status.success());
+
+        // 5. When a live dockerd owns /var/run/docker.sock, enable leaves it untouched.
         let own_sock = root.join("var/run/docker.sock");
         let _listener = UnixListener::bind(&own_sock).unwrap();
         std::fs::write(root.join("var/run/docker.pid"), std::process::id().to_string()).unwrap();
@@ -600,5 +789,42 @@ mod tests {
         assert!(own_sock.exists(), "running dockerd socket must not be removed on disable");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod ro_tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn parses_wsl_proc_mounts_and_formats_vhdx_recovery_message() {
+        let healthy = "/dev/sdd / ext4 rw,relatime,discard,errors=remount-ro,data=ordered 0 0\n";
+        assert_eq!(parse_wsl_readonly_mounts(healthy), None);
+
+        let emergency = "/dev/sdd / ext4 rw,relatime,discard,errors=remount-ro,data=ordered,emergency_ro 0 0\n";
+        assert_eq!(parse_wsl_readonly_mounts(emergency), Some(WslReadOnly::EmergencyRo));
+
+        let separate_ro = "/dev/sda1 / ext4 rw,relatime 0 0\n/dev/sdb1 /var/lib/kiri ext4 ro,relatime 0 0\n";
+        assert_eq!(parse_wsl_readonly_mounts(separate_ro), Some(WslReadOnly::ReadOnly));
+
+        let overmounted_rw = "/dev/sda1 / ext4 rw,relatime 0 0\n/dev/sdb1 /var/lib/kiri ext4 ro,relatime 0 0\n/dev/sdb1 /var/lib/kiri ext4 rw,relatime 0 0\n";
+        assert_eq!(parse_wsl_readonly_mounts(overmounted_rw), None);
+
+        let msg = wsl_readonly_message(WslReadOnly::EmergencyRo, Some(Path::new(r"D:\KiriData\ext4.vhdx")));
+        assert!(msg.contains(r#"wsl --mount "D:\KiriData\ext4.vhdx" --vhd --bare"#), "{msg}");
+        assert!(msg.contains("wsl --shutdown") && msg.contains("e2fsck -f -y -D") && msg.contains("Settings -> Storage"), "{msg}");
+    }
+
+    #[test]
+    fn validates_distro_names_and_sync_script_has_no_backslash() {
+        for bad in ["", ".", "..", "-e", "--shutdown", "a/b", r"a\b", "bad:distro", "bad*distro", "bad?distro", "bad\"distro", "bad|distro"] {
+            assert!(!valid_distro_name(bad), "expected false for {bad:?}");
+        }
+        for good in ["Ubuntu", "Ubuntu-24.04", "NixOS", "Arch_Linux", "my.distro"] {
+            assert!(valid_distro_name(good), "expected true for {good:?}");
+        }
+        assert_eq!(parse_enabled_distros(br#"{"distros":["Ubuntu","--shutdown","bad:name","NixOS"]}"#), vec!["Ubuntu".to_owned(), "NixOS".to_owned()]);
+        assert!(!sync_script(Path::new("C:/Users/x/AppData/Local/Kiri"), "", true).contains('\\'));
     }
 }
