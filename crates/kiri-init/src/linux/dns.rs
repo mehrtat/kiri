@@ -1694,26 +1694,28 @@ mod tests {
 
     /// A network removed without the agent hearing of it: its bridge name
     /// comes back with another subnet, and its subnet on another bridge.
+    /// Bridges every test machine has: a user bridge binds its DNS socket
+    /// to its device (bind_gateway_device), and kiri0 binds none.
     #[test]
     fn a_stale_gateway_server_gives_way_to_the_bridge_that_has_its_address() {
         use std::os::fd::AsRawFd;
         let (a, b) = ([127, 77, 0, 1], [127, 77, 0, 2]);
         let mut dns = Dns::default();
-        dns.serve("kiri1", a).unwrap();
-        dns.register("kiri1", ["old"].iter(), [127, 77, 0, 9]);
-        // kiri1 again, now on b: it answers on b, and a is free.
-        dns.serve("kiri1", b).unwrap();
+        dns.serve("kiri0", a).unwrap();
+        dns.register("kiri0", ["old"].iter(), [127, 77, 0, 9]);
+        // kiri0 again, now on b: it answers on b, and a is free.
+        dns.serve("kiri0", b).unwrap();
         assert_eq!(dns.servers.iter().map(|s| super::local_addr(&s.sock)).collect::<Vec<_>>(), [Some(b)]);
         drop(super::bound(a, super::PORT).expect("the old address was let go"));
-        // kiri1's old subnet (b) on kiri2: no "Address in use", and kiri1's
+        // kiri0's old subnet (b) on lo: no "Address in use", and kiri0's
         // server and names go with it.
-        dns.serve("kiri2", b).unwrap();
+        dns.serve("lo", b).unwrap();
         assert_eq!(dns.servers.len(), 1);
-        assert_eq!(dns.servers[0].bridges, ["kiri2"]);
-        assert!(!dns.names.contains_key("kiri1"));
+        assert_eq!(dns.servers[0].bridges, ["lo"]);
+        assert!(!dns.names.contains_key("kiri0"));
         // The same bridge on the same address again: kept as it is.
         let fd = dns.servers[0].sock.as_raw_fd();
-        dns.serve("kiri2", b).unwrap();
+        dns.serve("lo", b).unwrap();
         assert_eq!(dns.servers[0].sock.as_raw_fd(), fd);
     }
 
