@@ -764,6 +764,9 @@ mod tests {
     /// gets no CLOSE from kiri-win, which has nothing more to say: the
     /// bridge lets go of it itself. Each one kept a socket and a thread, and
     /// a busy build machine ran the bridge out of descriptors (EMFILE).
+    /// Linux only: the descriptors are counted in /proc (the bridge runs in
+    /// WSL).
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_connection_done_both_ways_is_let_go() {
         let open_fds = || std::fs::read_dir("/proc/self/fd").unwrap().count();
