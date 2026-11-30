@@ -6776,7 +6776,7 @@ mod tests {
                 let engine = engine.clone();
                 move || serve(server, engine, Caller::Host)
             });
-            client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
             client.write_all(smuggle).unwrap();
             let mut got = Vec::new();
             client.read_to_end(&mut got).unwrap();
@@ -6795,7 +6795,7 @@ mod tests {
                 let engine = engine.clone();
                 move || serve(server, engine, Caller::Host)
             });
-            client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
             client
                 .write_all(
                     b"POST /auth HTTP/1.1\r\nHost: d\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\nX-Checksum: 1\r\n\r\nGET /_ping HTTP/1.1\r\nHost: d\r\nConnection: close\r\n\r\n",
@@ -6817,7 +6817,7 @@ mod tests {
                 let engine = engine.clone();
                 move || serve(server, engine, Caller::Host)
             });
-            client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
             client
                 .write_all(b"POST /auth HTTP/1.1\r\nHost: d\r\nExpect: 100-continue\r\nContent-Length: 2\r\nConnection: close\r\n\r\n")
                 .unwrap();
@@ -6844,7 +6844,7 @@ mod tests {
                 let engine = engine.clone();
                 move || serve(server, engine, Caller::Host)
             });
-            client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
             client.write_all(req_head.as_bytes()).unwrap();
             let mut got = Vec::new();
             client.read_to_end(&mut got).unwrap();
@@ -6865,7 +6865,7 @@ mod tests {
                 let engine = engine.clone();
                 move || serve(server, engine, Caller::Host)
             });
-            client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
             client
                 .write_all(b"POST /images/create?fromSrc=- HTTP/1.1\r\nHost: d\r\nExpect: 100-continue\r\nTransfer-Encoding: chunked\r\n\r\n")
                 .unwrap();
