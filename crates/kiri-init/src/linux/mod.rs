@@ -422,6 +422,16 @@ fn take_over(root: &std::path::Path, leftovers: impl Fn()) -> io::Result<()> {
             swept = true;
             continue;
         }
+        // Gone, and the sweep did not free it: what holds it is no
+        // container of this data directory (pc3, 2026-11-30). Every
+        // process with the lock file open is a leftover of the dead agent.
+        if orphan && swept && daemon.is_none() && signalled.is_none() {
+            for pid in holders_of(&file) {
+                eprintln!("kiri-init: stopping process {pid}, which holds the lock of agent {old} that is gone");
+                // SAFETY: signalling a process that holds our data directory's lock.
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
+        }
         if orphan && signalled.is_none() {
             eprintln!("kiri-init: stopping agent {old}, left running by a daemon that is gone");
             // SAFETY: signalling the process that holds our data directory's lock.
@@ -444,6 +454,25 @@ fn take_over(root: &std::path::Path, leftovers: impl Fn()) -> io::Result<()> {
     file.write_all_at(format!("{}\n", std::process::id()).as_bytes(), 0)?;
     let _ = AGENT_LOCK.set(file);
     Ok(())
+}
+
+/// The other processes that have `file` open (by device and inode, from
+/// /proc/<pid>/fd), so one that holds its flock can be found.
+fn holders_of(file: &File) -> Vec<libc::pid_t> {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(want) = file.metadata() else { return Vec::new() };
+    let me = std::process::id() as libc::pid_t;
+    let Ok(procs) = std::fs::read_dir("/proc") else { return Vec::new() };
+    procs
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse::<libc::pid_t>().ok())
+        .filter(|&pid| pid != me)
+        .filter(|pid| {
+            std::fs::read_dir(format!("/proc/{pid}/fd")).is_ok_and(|fds| {
+                fds.flatten().any(|fd| std::fs::metadata(fd.path()).is_ok_and(|m| m.dev() == want.dev() && m.ino() == want.ino()))
+            })
+        })
+        .collect()
 }
 
 /// A live process's parent, from /proc/<pid>/stat.
@@ -908,6 +937,44 @@ mod take_over_tests {
         assert_eq!(swept.get(), 1);
         let text = std::fs::read_to_string(root.join("agent.lock")).unwrap();
         assert_eq!(text.trim(), std::process::id().to_string());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// As above, but the holder is not one of the recorded containers, so
+    /// the sweep leaves it running (pc3, 2026-11-30: every engine start
+    /// gave up after 8 s with "agent 991969, daemon 0" for hours). The
+    /// process that holds the lock is found by its descriptors and stopped.
+    #[test]
+    fn a_lock_held_by_a_process_the_sweep_misses_is_taken_over() {
+        use std::os::fd::AsRawFd;
+        let root = std::env::temp_dir().join(format!("kiri-take-over-missed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut dead = std::process::Command::new("true").spawn().unwrap();
+        let old = dead.id();
+        dead.wait().unwrap();
+        let lock = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(root.join("agent.lock")).unwrap();
+        std::io::Write::write_all(&mut &lock, format!("{old}\n").as_bytes()).unwrap();
+        // SAFETY: flock on a descriptor we own.
+        assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+        // SAFETY: the child only waits to be killed.
+        let left = unsafe { libc::fork() };
+        if left == 0 {
+            loop {
+                // SAFETY: plain pause in the child.
+                unsafe { libc::pause() };
+            }
+        }
+        drop(lock);
+        let t = std::time::Instant::now();
+        let taken = super::take_over(&root, || {});
+        // SAFETY: reaping (or, on failure, killing) the child forked above.
+        unsafe {
+            libc::kill(left, libc::SIGKILL);
+            libc::waitpid(left, std::ptr::null_mut(), 0);
+        }
+        taken.unwrap();
+        assert!(t.elapsed() < std::time::Duration::from_secs(3), "took {:?}", t.elapsed());
         let _ = std::fs::remove_dir_all(&root);
     }
 }
