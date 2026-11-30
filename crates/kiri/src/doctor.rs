@@ -127,7 +127,42 @@ fn checks() -> Vec<Check> {
     }
     #[cfg(target_os = "macos")]
     out.push(names(crate::daemon::dns::installed()));
+    #[cfg(target_os = "linux")]
+    {
+        let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+        let loaded = std::path::Path::new("/sys/module/nf_tables").exists();
+        out.extend(kernel_modules(std::path::Path::new("/lib/modules"), release.trim(), loaded));
+    }
     out
+}
+
+/// The running kernel's modules. A kernel package upgraded without a reboot
+/// takes the running release's modules off the disk (as Arch's does), and a
+/// module not loaded by then can't load. Kiri's NAT needs nf_tables: without
+/// it containers resolve names and reach this machine, and nothing past it,
+/// so a build's `FROM` fails at every mirror as "not found". Said only when
+/// another release has its modules, so a kernel with everything built in
+/// (WSL's) is never taken for one that lost them.
+#[cfg(any(target_os = "linux", test))]
+fn kernel_modules(modules: &std::path::Path, release: &str, nf_tables_loaded: bool) -> Option<Check> {
+    let has_modules = |dir: &std::path::Path| dir.join("modules.dep").is_file();
+    if release.is_empty() || has_modules(&modules.join(release)) {
+        return None;
+    }
+    let installed = std::fs::read_dir(modules).ok()?.flatten().any(|e| e.file_name() != release && has_modules(&e.path()));
+    if !installed {
+        return None;
+    }
+    let what = format!("the running kernel {release} has no modules on disk (upgraded without a reboot)");
+    Some(if nf_tables_loaded {
+        check("kernel", Status::Warn, format!("{what}: a module not loaded yet can't load; reboot into the installed kernel"))
+    } else {
+        check(
+            "kernel",
+            Status::Fail,
+            format!("{what} and nf_tables isn't loaded, so containers reach nothing past this machine: reboot into the installed kernel"),
+        )
+    })
 }
 
 /// The engine's answers, each as soon as it comes, for at most `ENGINE_WAIT`
@@ -771,6 +806,30 @@ mod tests {
     }
     fn names_of(c: &[Check]) -> Vec<&str> {
         c.iter().map(|c| c.name.as_str()).collect()
+    }
+
+    /// A kernel upgraded without a reboot (a CachyOS laptop, 2026-11-30):
+    /// the running release's modules are gone while the new one's are
+    /// there, and nf_tables never loaded, so containers reached nothing
+    /// past the machine while every other line said ok.
+    #[test]
+    fn a_running_kernel_without_its_modules_says_reboot() {
+        let root = std::env::temp_dir().join(format!("kiri-doctor-modules-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("7.3.4-1/misc")).unwrap();
+        std::fs::create_dir_all(root.join("7.3.6-3")).unwrap();
+        std::fs::write(root.join("7.3.6-3/modules.dep"), "").unwrap();
+        let fail = kernel_modules(&root, "7.3.4-1", false).unwrap();
+        assert_eq!((fail.name.as_str(), fail.status), ("kernel", Status::Fail));
+        assert!(fail.detail.contains("7.3.4-1") && fail.detail.contains("reboot"), "{}", fail.detail);
+        assert_eq!(kernel_modules(&root, "7.3.4-1", true).unwrap().status, Status::Warn);
+        // The running release has its modules: nothing to say.
+        assert_eq!(kernel_modules(&root, "7.3.6-3", false), None);
+        // No modules on disk for any release (WSL, a kernel with all built in).
+        std::fs::remove_file(root.join("7.3.6-3/modules.dep")).unwrap();
+        assert_eq!(kernel_modules(&root, "7.3.4-1", false), None);
+        assert_eq!(kernel_modules(&root.join("absent"), "7.3.4-1", false), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
