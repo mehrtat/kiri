@@ -743,12 +743,20 @@ pub fn download(release: &Release, progress: &mut dyn FnMut(u64, Option<u64>), c
     result
 }
 
+/// curl's arguments for the MSI download. A line that drops the
+/// connection mid-file (pc3, 2026-11-30: "http2 client connection lost",
+/// again and again on 67 MB) gets the rest by Range (`-C -`) on each of
+/// up to 10 tries, whatever the error, instead of starting over 3 times
+/// and only on the errors curl calls transient.
+const DOWNLOAD_ARGS: [&str; 9] = ["-fsSL", "-C", "-", "--retry", "10", "--retry-all-errors", "--retry-delay", "2", "--max-time=3600"];
+
 #[cfg(windows)]
 fn fetch_and_check(release: &Release, dir: &Path, progress: &mut dyn FnMut(u64, Option<u64>), cancel: &AtomicBool) -> io::Result<()> {
     let part = dir.join("Kiri.msi.part");
     let total = if release.size > 0 { Some(release.size) } else { content_length(&release.url) };
     let mut child = curl()
-        .args(["-fsSL", "--retry", "3", "--max-time", "3600", "--max-filesize", &MAX_DOWNLOAD.to_string(), "-o"])
+        .args(DOWNLOAD_ARGS)
+        .args(["--max-filesize", &MAX_DOWNLOAD.to_string(), "-o"])
         .arg(&part)
         .arg("--")
         .arg(&release.url)
@@ -1279,6 +1287,16 @@ fn restart_and_report() {
 #[cfg(test)]
 mod tests {
     use super::{newer, Release};
+
+    /// A dropped connection resumes where it stopped, on any error.
+    #[test]
+    fn the_download_resumes_and_retries_on_any_error() {
+        let a = super::DOWNLOAD_ARGS;
+        assert!(a.windows(2).any(|w| w == ["-C", "-"]), "{a:?}");
+        assert!(a.contains(&"--retry-all-errors"), "{a:?}");
+        let tries: u32 = a.windows(2).find(|w| w[0] == "--retry").map(|w| w[1].parse().unwrap()).unwrap();
+        assert!(tries >= 10, "{a:?}");
+    }
 
     #[test]
     fn compares_versions() {
