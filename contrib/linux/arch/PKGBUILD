@@ -1,0 +1,46 @@
+# Kiri (mehrtat/kiri fork) for Arch Linux: the fork's released .deb, laid
+# out as on Arch. It replaces the AUR's kiri-bin (upstream's Kiri) and keeps
+# that package's paths for `docker` (/usr/lib/kiri/docker, /usr/lib/kiri/path
+# on PATH through /etc/profile.d/kiri.sh), so links made to them keep working.
+#
+#   makepkg -si      # as yourself, not root: pacman asks for sudo itself
+#   sudo systemctl daemon-reload && sudo systemctl enable --now kiri && sudo systemctl restart kiri
+pkgname=kiri-fork-bin
+pkgver=0.5.2
+pkgrel=1
+pkgdesc="Tiny, fast container runtime with the Docker API (mehrtat/kiri fork: Docker Hub mirrors, self-healing)"
+arch=('x86_64')
+url="https://github.com/mehrtat/kiri"
+license=('Apache-2.0')
+depends=('glibc' 'gcc-libs' 'gtk3' 'webkit2gtk-4.1' 'polkit')
+optdepends=('docker-buildx: docker buildx' 'docker-compose: docker compose')
+provides=('kiri')
+conflicts=('kiri' 'kiri-bin' 'kiri-lite-bin' 'kiri-git')
+replaces=('kiri-bin')
+options=('!strip' '!debug')
+source=("https://github.com/mehrtat/kiri/releases/download/v${pkgver}/kiri_${pkgver}_amd64.deb")
+sha256sums=('fb61452aa8662daa42ed539b352111467fed083d11d9ba9ff336d6ee333a98e9')
+noextract=("kiri_${pkgver}_amd64.deb")
+
+package() {
+  bsdtar -xOf "kiri_${pkgver}_amd64.deb" 'data.tar.*' | bsdtar -xf - -C "$pkgdir"
+  # Arch has no /lib: the unit goes where systemd looks on Arch.
+  install -Dm644 "$pkgdir/lib/systemd/system/kiri.service" "$pkgdir/usr/lib/systemd/system/kiri.service"
+  rm -r "$pkgdir/lib"
+  # The kiri group the socket is shared with (the .deb's postinst makes it).
+  install -Dm644 /dev/stdin "$pkgdir/usr/lib/sysusers.d/kiri.conf" <<<'g kiri - -'
+  # kiri-bin's paths for the docker wrapper, as links to the .deb's own.
+  install -d "$pkgdir/usr/lib/kiri/path" "$pkgdir/usr/libexec/docker/cli-plugins"
+  ln -s /usr/libexec/kiri/docker "$pkgdir/usr/lib/kiri/docker"
+  ln -s /usr/libexec/kiri/docker "$pkgdir/usr/lib/kiri/path/docker"
+  ln -s /usr/libexec/kiri/cli-plugins/docker-buildx "$pkgdir/usr/libexec/docker/cli-plugins/docker-buildx"
+  ln -s /usr/libexec/kiri/cli-plugins/docker-compose "$pkgdir/usr/libexec/docker/cli-plugins/docker-compose"
+  install -Dm644 /dev/stdin "$pkgdir/etc/profile.d/kiri.sh" <<'EOF'
+case ":${PATH}:" in
+  *:/usr/lib/kiri/path:*) ;;
+  *) PATH="${PATH:+$PATH:}/usr/lib/kiri/path"; export PATH ;;
+esac
+EOF
+  install -d "$pkgdir/usr/share/licenses/$pkgname"
+  mv "$pkgdir/usr/share/doc/kiri/LICENSE" "$pkgdir/usr/share/doc/kiri/NOTICE" "$pkgdir/usr/share/licenses/$pkgname/"
+}
