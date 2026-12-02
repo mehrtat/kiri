@@ -495,7 +495,7 @@ pub fn is_windows_host_ip(ip: &str) -> bool {
 
 /// Looks `addr` up in what is known, and runs `probe` only while `kiri-win`
 /// has sent no list. In NAT mode WSL's own address is never on that list, and
-/// where interop is off, as in Kiri's distro, `ipconfig.exe` takes 10 s to
+/// where interop is off, as in Piri's distro, `ipconfig.exe` takes 10 s to
 /// fail.
 fn lookup_host_ip(
     known: &Mutex<Option<KnownHostIps>>,
@@ -853,10 +853,10 @@ fn listen_addrs(b: &Binding, default: Option<IpAddr>) -> Vec<(String, bool)> {
 }
 
 /// The program that has `port` on this Mac, when it is another program:
-/// an engine left running beside Kiri (the one containers were imported
+/// an engine left running beside Piri (the one containers were imported
 /// from) or a server on the Mac holds the port, and "already allocated"
-/// alone reads as if Kiri had lost track of its own containers. None when
-/// Kiri itself has it, or when neither `lsof` nor `netstat -anv` finds a holder.
+/// alone reads as if Piri had lost track of its own containers. None when
+/// Piri itself has it, or when neither `lsof` nor `netstat -anv` finds a holder.
 #[cfg(target_os = "macos")]
 fn holder(port: u16, udp: bool) -> Option<String> {
     let spec = if udp { format!("-iUDP:{port}") } else { format!("-iTCP:{port}") };
@@ -885,7 +885,7 @@ fn holder(_port: u16, _udp: bool) -> Option<String> {
 }
 
 /// The first command in `lsof -Fc` output (`p<pid>` and `c<command>`
-/// lines) that is not Kiri's own.
+/// lines) that is not Piri's own.
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 fn holder_in(lsof: &str) -> Option<String> {
     lsof.lines().filter_map(|l| l.strip_prefix('c')).map(str::trim).find(|c| !c.is_empty() && !c.to_ascii_lowercase().starts_with("kiri")).map(str::to_owned)
@@ -931,7 +931,7 @@ fn format_bind_error(
         let by = holder_name.map(|name| format!(" (in use by {name})")).unwrap_or_default();
         let mut msg = format!("Bind for {shown_ip}:{host_port} failed: port is already allocated{by}");
         if is_macos && host_port == 53 && (shared_nat_active || holder_name.is_some_and(|n| n.eq_ignore_ascii_case("mDNSResponder"))) {
-            msg.push_str("; macOS shared NAT uses port 53 (mDNSResponder): run `kiri vm set --shared-nat off` and restart Kiri, or bind a high port with `/etc/resolver/<domain>` (`port <N>`)");
+            msg.push_str("; macOS shared NAT uses port 53 (mDNSResponder): run `kiri vm set --shared-nat off` and restart Piri, or bind a high port with `/etc/resolver/<domain>` (`port <N>`)");
         }
         return io::Error::new(e.kind(), msg);
     }
@@ -1117,7 +1117,7 @@ pub fn start(vm: Arc<VmLink>, id: &str, bindings: &[Binding], target_ip: [u8; 4]
             let addr = host_addr(&ip, port)?;
             let taken = |e: io::Error| {
                 let shown = if addr.is_ipv6() { format!("[{ip}]") } else { ip.clone() };
-                // Docker's words, then who has the port when it is not Kiri.
+                // Docker's words, then who has the port when it is not Piri.
                 let by = (e.kind() == io::ErrorKind::AddrInUse).then(|| holder(b.host_port, b.proto == "udp")).flatten();
                 format_bind_error(e, &shown, &ip, b.host_port, by.as_deref(), cfg!(target_os = "macos"), shared_nat_active())
             };
@@ -1578,7 +1578,7 @@ fn relay(client: TcpStream, vm: &VmLink, ip: [u8; 4], port: u16, nat: Option<Soc
                     if NAT_WARNED.swap(true, Ordering::Relaxed) {
                         crate::diag::info!("the VM's NAT network is still unreachable; published ports keep going over vsock", to = addr, error = e);
                     } else {
-                        crate::diag::warn!("the VM's NAT network is unreachable, so published ports go over vsock (they still work); a VPN, or Kiri not allowed under Local Network in Privacy & Security, usually causes this", to = addr, error = e);
+                        crate::diag::warn!("the VM's NAT network is unreachable, so published ports go over vsock (they still work); a VPN, or Piri not allowed under Local Network in Privacy & Security, usually causes this", to = addr, error = e);
                     }
                 }
             }
@@ -1866,7 +1866,7 @@ pub fn host_loopback() -> bool {
 }
 
 /// `KIRI_HOST_LOOPBACK`'s value: only an explicit off turns it off, so a
-/// typo leaves Kiri as it was.
+/// typo leaves Piri as it was.
 fn host_loopback_from(v: Option<&str>) -> bool {
     !v.map(str::trim).is_some_and(|v| ["off", "0", "false", "no"].iter().any(|o| v.eq_ignore_ascii_case(o)))
 }
@@ -1874,7 +1874,7 @@ fn host_loopback_from(v: Option<&str>) -> bool {
 static LOOPBACK_REFUSAL_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Whether a host-bound connection to `port` is relayed to the Mac's
-/// loopback. With it off, only Kiri's own server there is: the image
+/// loopback. With it off, only Piri's own server there is: the image
 /// mirror builds pull through (token-checked, and the engine's own).
 fn loopback_relayed(on: bool, port: u16, kiris_own: impl Fn(u16) -> bool) -> bool {
     on || kiris_own(port)
@@ -2812,7 +2812,7 @@ pub fn current_egress_routes() -> Vec<String> {
 }
 
 /// Sends the initial egress routes to `vm` and, on macOS, watches `PF_ROUTE`
-/// for routing table changes (a VPN connecting or disconnecting while Kiri
+/// for routing table changes (a VPN connecting or disconnecting while Piri
 /// runs) so `Msg::SetEgressRoutes` stays current without restarting the VM.
 pub fn sync_egress_routes(vm: &Arc<VmLink>) {
     let initial = current_egress_routes();
@@ -2884,7 +2884,7 @@ pub const SSH_AGENT_PORT: u32 = 1027;
 /// Host SSH agent socket last bind-mounted explicitly by a host-side create
 /// (or restored at start from a strict user agent mount) on macOS. Validated
 /// before storing (canonicalized, owned Unix socket, allowed SSH agent path,
-/// never Kiri's own socket) and re-checked on every connection.
+/// never Piri's own socket) and re-checked on every connection.
 static PREFERRED_SSH_AUTH_SOCK: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
 
 /// Normalizes an absolute path lexically (`//`, `/./`, `/../`) without
@@ -2949,7 +2949,7 @@ fn is_kiri_run_dir(dir: &std::path::Path) -> bool {
     }
 }
 
-/// Whether `path` is Kiri's own daemon socket or sits inside Kiri's runtime
+/// Whether `path` is Piri's own daemon socket or sits inside Piri's runtime
 /// socket directory (`~/.kiri*/run/` or `/run/kiri/`). Never allowed as an SSH
 /// agent upstream.
 pub(crate) fn is_kiri_socket_path(path: &std::path::Path) -> bool {
@@ -3376,7 +3376,7 @@ fn set_preferred_ssh_auth_sock_inner(path: &std::path::Path, strict: bool) -> bo
 /// Records an explicitly bind-mounted Mac SSH agent socket (from a host
 /// caller) as the preferred upstream for `serve_ssh_agent`, after verifying
 /// canonical path, Unix socket type, current-UID ownership, allowlist, and
-/// that it is never Kiri's own daemon socket.
+/// that it is never Piri's own daemon socket.
 pub(crate) fn set_preferred_ssh_auth_sock(path: &std::path::Path) -> bool {
     set_preferred_ssh_auth_sock_inner(path, false)
 }
@@ -4059,7 +4059,7 @@ mod tests {
         let mirror = |p: u16| p == 5050;
         assert!(loopback_relayed(true, 5432, mirror), "on: every port");
         assert!(!loopback_relayed(false, 5432, mirror), "off: a Mac service is refused");
-        assert!(loopback_relayed(false, 5050, mirror), "off: Kiri's own mirror still answers builds");
+        assert!(loopback_relayed(false, 5050, mirror), "off: Piri's own mirror still answers builds");
         assert!(!loopback_relayed(false, 5050, |_| false), "off, with no mirror: nothing");
     }
 
@@ -4115,7 +4115,7 @@ mod tests {
         assert_eq!(dial_loopback(port).unwrap_err().kind(), std::io::ErrorKind::ConnectionRefused);
     }
 
-    /// A clash names the other program holding the port, never Kiri itself.
+    /// A clash names the other program holding the port, never Piri itself.
     #[test]
     fn a_taken_port_names_the_program_that_has_it() {
         use super::holder_in;
@@ -4630,9 +4630,9 @@ mod tests {
     fn wsl_interop_guard_skips_ipconfig_when_interop_is_disabled() {
         let enabled_rule = "enabled\ninterpreter /init\nflags: P\noffset 0\nmagic 4d5a\n";
         let disabled_rule = "disabled\ninterpreter /init\n";
-        let kiri_wsl_conf = "[boot]\nsystemd = false\n[interop]\n# No Windows binaries in Kiri Linux\nenabled = false\n";
+        let kiri_wsl_conf = "[boot]\nsystemd = false\n[interop]\n# No Windows binaries in Piri Linux\nenabled = false\n";
 
-        // Kiri Linux has [interop] enabled = false in /etc/wsl.conf: even when
+        // Piri Linux has [interop] enabled = false in /etc/wsl.conf: even when
         // another WSL distro registered binfmt_misc WSLInterop globally, PE
         // launch must be skipped rather than waiting 10 s in /init.
         assert!(!super::wsl_interop_enabled_in(

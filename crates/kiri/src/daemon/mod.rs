@@ -68,7 +68,7 @@ use std::time::{Duration, Instant};
 
 use crate::diag;
 
-/// `~/.kiri` (`~/.kiri-dev` for Kiri Dev): the daemon's state (the CA key, proxy settings). Always under
+/// `~/.kiri` (`~/.kiri-dev` for Piri Dev): the daemon's state (the CA key, proxy settings). Always under
 /// HOME: `KIRI_SOCKET` may point the socket anywhere, but it must not move
 /// private state into a directory another user can prepare.
 pub fn state_dir() -> io::Result<PathBuf> {
@@ -142,7 +142,7 @@ fn ensure_linux_root(euid: u32) -> io::Result<()> {
     if euid != 0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "on Linux, Kiri runs containers on this machine's kernel and needs root: run `sudo kiri host-access $USER` (or `sudo kiri daemon`)",
+            "on Linux, Piri runs containers on this machine's kernel and needs root: run `sudo kiri host-access $USER` (or `sudo kiri daemon`)",
         ));
     }
     Ok(())
@@ -347,7 +347,7 @@ pub fn run(_args: &[String]) -> io::Result<()> {
         }
     }
     // Before any container starts (the boot restarts some): on a Linux host
-    // with AppArmor, Kiri's profile is loaded now, once, and the build image
+    // with AppArmor, Piri's profile is loaded now, once, and the build image
     // mirror's loopback port is reserved so the host firewall allows it from
     // the very first sync.
     #[cfg(target_os = "linux")]
@@ -387,8 +387,8 @@ pub fn run(_args: &[String]) -> io::Result<()> {
     nativebuild::sweep_at_start();
     // A Kubernetes node the engine restarted gets its kubectl context.
     crate::k8s::sync_at_start();
-    // Kiri Dev leaves *.kiri.local and ports 80 and 443 to the installed
-    // Kiri, unless given ports of its own (Settings → Domains, or
+    // Piri Dev leaves *.kiri.local and ports 80 and 443 to the installed
+    // Piri, unless given ports of its own (Settings → Domains, or
     // KIRI_HTTP_PORT and KIRI_HTTPS_PORT).
     let routers = !crate::flavor::dev() || domains::own_ports();
     if crate::flavor::dev() {
@@ -725,7 +725,7 @@ fn unavailable(
     missing: PathBuf,
     #[cfg(target_os = "linux")] gate: &Option<std::sync::Arc<access::Gate>>,
 ) -> io::Result<()> {
-    diag::error!("Kiri's data folder isn't available: the engine waits for it, or for Settings → Storage", folder = missing.display());
+    diag::error!("Piri's data folder isn't available: the engine waits for it, or for Settings → Storage", folder = missing.display());
     std::thread::Builder::new().name("kiri-signals".into()).spawn(move || {
         let mut sig = 0;
         // SAFETY: waits on the blocked set; writes the signal number to `sig`.
@@ -1458,7 +1458,7 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(
             err.to_string(),
-            "on Linux, Kiri runs containers on this machine's kernel and needs root: run `sudo kiri host-access $USER` (or `sudo kiri daemon`)"
+            "on Linux, Piri runs containers on this machine's kernel and needs root: run `sudo kiri host-access $USER` (or `sudo kiri daemon`)"
         );
 
         // SUDO_UID parsing accepts valid non-zero uids only.

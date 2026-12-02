@@ -496,7 +496,7 @@ fn take_over(root: &std::path::Path, leftovers: impl Fn()) -> io::Result<()> {
         if waited > std::time::Duration::from_secs(8) {
             return Err(io::Error::new(
                 io::ErrorKind::AddrInUse,
-                format!("another Kiri engine is running on this machine (agent {old}, daemon {}): stop it first", daemon.unwrap_or(0)),
+                format!("another Piri engine is running on this machine (agent {old}, daemon {}): stop it first", daemon.unwrap_or(0)),
             ));
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -635,15 +635,15 @@ fn cgroup2_root() -> io::Result<PathBuf> {
 /// The cgroup containers go under on a Linux host, chosen as dockerd and
 /// containerd choose theirs on cgroup v2:
 ///
-/// - In a cgroup delegated to Kiri (a systemd service with `Delegate=yes`,
+/// - In a cgroup delegated to Piri (a systemd service with `Delegate=yes`,
 ///   or one made for it that holds only the daemon and this agent): those
 ///   processes, and no others, move to its `kiri-host` leaf, so it can hand
 ///   controllers down; containers go in its `kiri`.
-/// - At the root of a cgroup namespace that holds processes (Kiri inside a
+/// - At the root of a cgroup namespace that holds processes (Piri inside a
 ///   container): they move to a `kiri-host` leaf, as Docker-in-Docker's
 ///   entrypoint does; containers go in `kiri` beside it.
 /// - Anywhere else (a login session, WSL's `init.scope`: cgroups shared
-///   with processes that are not Kiri's): nothing moves, and containers go
+///   with processes that are not Piri's): nothing moves, and containers go
 ///   in `kiri` at the top of the hierarchy, as dockerd's cgroupfs driver
 ///   puts them in `docker`. Moving every process of a shared cgroup took
 ///   WSL's own along, one level deeper on every start.
@@ -739,7 +739,7 @@ fn mount_cgroup2(root: &std::path::Path) -> io::Result<PathBuf> {
         }
         Ok(false) => {}
         Err(e) => {
-            return Err(io::Error::new(e.kind(), format!("/sys/fs/cgroup: {e}; Kiri needs cgroup v2 mounted there")));
+            return Err(io::Error::new(e.kind(), format!("/sys/fs/cgroup: {e}; Piri needs cgroup v2 mounted there")));
         }
     }
     let mut last_err = None;
@@ -755,16 +755,16 @@ fn mount_cgroup2(root: &std::path::Path) -> io::Result<PathBuf> {
     match last_err {
         Some((p, e)) => Err(io::Error::new(
             e.kind(),
-            format!("Kiri needs cgroup v2; no cgroup2 mount was found and mounting cgroup2 at {} failed: {e}", p.display()),
+            format!("Piri needs cgroup v2; no cgroup2 mount was found and mounting cgroup2 at {} failed: {e}", p.display()),
         )),
         None => Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Kiri needs cgroup v2; no cgroup2 mount was found and neither /sys/fs/cgroup/unified nor /run/kiri/cgroup was available",
+            "Piri needs cgroup v2; no cgroup2 mount was found and neither /sys/fs/cgroup/unified nor /run/kiri/cgroup was available",
         )),
     }
 }
 
-/// Whether the agent's cgroup is Kiri's own: a systemd service's (with
+/// Whether the agent's cgroup is Piri's own: a systemd service's (with
 /// `Delegate=yes`, the whole cgroup is the service's), or one holding no
 /// process but this agent and its parent, the daemon.
 fn delegated(own: &std::path::Path, pids: &[String]) -> bool {

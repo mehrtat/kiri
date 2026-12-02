@@ -178,7 +178,7 @@ pub fn plan_forwards(
     specs.into_iter().collect()
 }
 
-/// Whether the initial bytes of an HTTP request on Kiri's pipe represent a
+/// Whether the initial bytes of an HTTP request on Piri's pipe represent a
 /// container or engine lifecycle mutation that can create, start, stop, or
 /// update published ports.
 pub fn is_port_affecting_request(head: &[u8]) -> bool {

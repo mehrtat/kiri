@@ -285,7 +285,7 @@ fn bound_port(info: &Value) -> Option<u16> {
     live.as_str().or(made.as_str()).and_then(|p| p.parse().ok())
 }
 
-/// A port no program on this PC holds (another Kiri's cluster, Docker
+/// A port no program on this PC holds (another Piri's cluster, Docker
 /// Desktop's, a tunnel): nothing answers on it and it can be bound. WSL
 /// relays the engine's published ports to Windows' localhost, so a port
 /// held in WSL answers here too.
@@ -803,7 +803,7 @@ fn kubeconfig(port: u16, say: &dyn Fn(&str)) -> io::Result<bool> {
 static SYNCING: AtomicBool = AtomicBool::new(false);
 
 /// The context of a cluster that is already running, each time the window
-/// finds the engine (WSL restarted the node, or an older Kiri never wrote
+/// finds the engine (WSL restarted the node, or an older Piri never wrote
 /// it): in the background, once k3s has its kubeconfig, and rewritten if
 /// its port or certificate changed. Nothing when no node runs.
 pub(crate) fn sync_soon() {

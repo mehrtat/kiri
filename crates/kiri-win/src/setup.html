@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Kiri Setup</title>
+<title>Piri Setup</title>
 <style>
 :root{
   --bg:#0A1822; --rail:#0D1D2A; --surface:#112433; --sunk:#07121A; --line:#24404F; --line-2:#183140; --stroke:#365A6E;
@@ -264,9 +264,9 @@ main.choose .foot{position:sticky;bottom:-24px;margin-bottom:-24px;padding:14px 
 /* Values are set in the monospace face, and some are words ("optional",
    "included"): Arabic letters there come from the text face, since a
    monospace one stretches every letter to one width. Latin and digits keep it. */
-@font-face{font-family:"Kiri Arabic";src:local("Segoe UI"),local("GeezaPro");unicode-range:U+0600-06FF,U+0750-077F,U+08A0-08FF,U+FB50-FDFF,U+FE70-FEFF}
-@font-face{font-family:"Kiri Arabic";font-weight:600 900;src:local("Segoe UI Semibold"),local("Segoe UI Bold"),local("GeezaPro-Bold");unicode-range:U+0600-06FF,U+0750-077F,U+08A0-08FF,U+FB50-FDFF,U+FE70-FEFF}
-[lang|=ar]{--f-mono:"Kiri Arabic","Cascadia Mono",Consolas,monospace}
+@font-face{font-family:"Piri Arabic";src:local("Segoe UI"),local("GeezaPro");unicode-range:U+0600-06FF,U+0750-077F,U+08A0-08FF,U+FB50-FDFF,U+FE70-FEFF}
+@font-face{font-family:"Piri Arabic";font-weight:600 900;src:local("Segoe UI Semibold"),local("Segoe UI Bold"),local("GeezaPro-Bold");unicode-range:U+0600-06FF,U+0750-077F,U+08A0-08FF,U+FB50-FDFF,U+FE70-FEFF}
+[lang|=ar]{--f-mono:"Piri Arabic","Cascadia Mono",Consolas,monospace}
 </style>
 </head>
 <body>
@@ -274,7 +274,7 @@ main.choose .foot{position:sticky;bottom:-24px;margin-bottom:-24px;padding:14px 
   <aside class="rail" aria-label="Setup steps">
     <div class="brand">
       <img src="data:image/png;base64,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" width="36" height="36" alt="">
-      <span>Kiri</span>
+      <span>Piri</span>
     </div>
     <ol class="steps" id="steps"></ol>
     <p class="rail-foot" id="railFoot" hidden></p>
@@ -326,7 +326,7 @@ function rtlReady(s) {
 }
 function island(v) { return /^[\d.,\s]*$/.test(v) ? v : '\u2068' + v + '\u2069'; }
 addWords(/*STRINGS*/{});
-/* As the main window's langFor: the first of the system's languages Kiri has
+/* As the main window's langFor: the first of the system's languages Piri has
    (zh-TW, zh-HK, zh-MO and zh-Hant… read Traditional Chinese, any other Chinese
    Simplified, any Portuguese Brazilian, "in" Indonesian), else English. */
 var LANG_IDS = LANGS.map(function (l) { return l[0]; });
@@ -389,12 +389,12 @@ function trn(n, one, other, vars) { var s = isOne(n) ? one : other, v = { n: n }
   var mbN = function (b) { return Math.round(b / 1e6); };
   var mb = function (b) { return isNum(b) ? mbN(b) + ' MB' : '—'; };
   var setText = function (el, t) { t = t == null ? '' : String(t); if (el.textContent !== t) el.textContent = t; };
-  var linuxName = function (l, short) { return l === 'ubuntu' ? (short ? 'Ubuntu' : 'Ubuntu 26.04') : l === 'kiri' ? 'Kiri Linux' : 'Linux'; };
+  var linuxName = function (l, short) { return l === 'ubuntu' ? (short ? 'Ubuntu' : 'Ubuntu 26.04') : l === 'kiri' ? 'Piri Linux' : 'Linux'; };
   var STEPS = ['welcome', 'wsl', 'restart', 'choose', 'linux', 'engine', 'tools', 'ready'];
   var RAIL = { welcome: 0, wsl: 0, restart: 0, choose: 1, linux: 1, engine: 2, tools: 3, ready: 4 };
   var CHECK = '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" focusable="false"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   var CHECK_RAIL = '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" focusable="false"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-  document.title = tr("Kiri Setup");
+  document.title = tr("Piri Setup");
   document.querySelector('.rail').setAttribute('aria-label', tr("Setup steps"));
   var MONO = 'Cascadia Mono, Consolas, monospace';
   var DISP = 'Segoe UI Variable Display, Segoe UI, sans-serif';
@@ -518,14 +518,14 @@ function trn(n, one, other, vars) { var s = isOne(n) ? one : other, v = { n: n }
       case 'wsl': return { cls: '', html:
         '<div class="head"><span class="eyebrow">' + tr("Step 1 of 5") + '</span><h1 tabindex="-1">' + tr("Installing Windows Subsystem for Linux") + '</h1></div>' +
         '<section class="card" aria-label="' + tr("Progress") + '">' + PROG + TASKS + '</section>' +
-        '<p class="note">' + tr("Windows will need one restart when this finishes. Kiri will ask before restarting, so you can save your work first.") + '</p>' +
+        '<p class="note">' + tr("Windows will need one restart when this finishes. Piri will ask before restarting, so you can save your work first.") + '</p>' +
         ERR + '<div class="foot">' + CANCEL + '</div>' };
 
       case 'restart': return { cls: 'center', html:
         ART.restart + '<h1 class="l" tabindex="-1">' + tr("One restart to finish WSL") + '</h1>' +
-        '<p class="lede lg">' + tr("Windows turns on Virtual Machine Platform while it starts up. Kiri opens again by itself afterwards and carries on from step 2. Save your work first.") + '</p>' +
+        '<p class="lede lg">' + tr("Windows turns on Virtual Machine Platform while it starts up. Piri opens again by itself afterwards and carries on from step 2. Save your work first.") + '</p>' +
         ERR + '<div style="display:flex;gap:12px;margin-top:8px"><button type="button" class="btn lg" data-cmd="setup-later">' + tr("Restart later") + '</button><button type="button" class="btn primary lg" style="padding:0 24px" data-cmd="setup-restart">' + tr("Restart now") + '</button></div>' +
-        '<p class="small">' + tr("Later: Kiri waits in the tray and picks up after your next restart.") + '</p>' };
+        '<p class="small">' + tr("Later: Piri waits in the tray and picks up after your next restart.") + '</p>' };
 
       case 'choose': {
         var ex = !!s.existingUbuntu;
@@ -533,28 +533,28 @@ function trn(n, one, other, vars) { var s = isOne(n) ? one : other, v = { n: n }
         var ubSize = isNum(sz.ubuntu) ? mb(sz.ubuntu) : '—';
         var ratio = isNum(sz.kiri) && isNum(sz.ubuntu) && sz.kiri > 0 ? Math.round(sz.ubuntu / sz.kiri) : null;
         return { cls: 'choose', html:
-          '<div class="head"><h1 tabindex="-1">' + tr("Where should your containers run?") + '</h1><p class="lede md">' + tr("Kiri runs Linux containers inside WSL, in a Linux of its own. Both choices run the same containers at the same speed; they differ in size and in what else you get.") + '</p></div>' +
-          '<div class="opts" role="radiogroup" aria-label="' + tr("Linux for Kiri") + '">' +
+          '<div class="head"><h1 tabindex="-1">' + tr("Where should your containers run?") + '</h1><p class="lede md">' + tr("Piri runs Linux containers inside WSL, in a Linux of its own. Both choices run the same containers at the same speed; they differ in size and in what else you get.") + '</p></div>' +
+          '<div class="opts" role="radiogroup" aria-label="' + tr("Linux for Piri") + '">' +
             '<label class="opt"><div class="opt-art">' + ART.chooseKiri(kiriSize) + '</div><div class="opt-b">' +
-              '<div class="opt-h"><input type="radio" name="linux" value="kiri"><span class="opt-n">Kiri Linux</span><span class="badge">' + tr("Recommended") + '</span></div>' +
-              '<p class="opt-p">' + tr("A tiny Linux made only for Kiri, built from Alpine. It stays out of sight and leaves with Kiri.") + '</p>' +
+              '<div class="opt-h"><input type="radio" name="linux" value="kiri"><span class="opt-n">Piri Linux</span><span class="badge">' + tr("Recommended") + '</span></div>' +
+              '<p class="opt-p">' + tr("A tiny Linux made only for Piri, built from Alpine. It stays out of sight and leaves with Piri.") + '</p>' +
               '<dl class="facts"><div><dt>' + tr("Download") + '</dt><dd>' + tr("Included") + '</dd></div><div><dt>' + tr("On disk") + '</dt><dd>≈ 15 MB</dd></div><div><dt>' + tr("Setup time") + '</dt><dd>≈ 30 s*</dd></div><div><dt>' + tr("Linux account") + '</dt><dd>' + tr("None") + '</dd></div></dl>' +
-              '<ul class="pros"><li>' + tr("+ No Microsoft Store, no username or password") + '</li><li>' + tr("+ Removed completely when you remove Kiri") + '</li><li class="con">' + tr("– Not a Linux to use yourself") + '</li></ul>' +
+              '<ul class="pros"><li>' + tr("+ No Microsoft Store, no username or password") + '</li><li>' + tr("+ Removed completely when you remove Piri") + '</li><li class="con">' + tr("– Not a Linux to use yourself") + '</li></ul>' +
             '</div></label>' +
             '<label class="opt"><div class="opt-art">' + ART.chooseUbuntu(ex ? tr("installed") : ubSize) + '</div><div class="opt-b">' +
               '<div class="opt-h"><input type="radio" name="linux" value="ubuntu"><span class="opt-n">Ubuntu 26.04</span></div>' +
               (ex
-                ? '<p class="opt-p">' + tr("Kiri will reuse the Ubuntu already installed on this PC. Kiri runs in it, and you keep opening it as your own Linux.") + '</p>' +
+                ? '<p class="opt-p">' + tr("Piri will reuse the Ubuntu already installed on this PC. Piri runs in it, and you keep opening it as your own Linux.") + '</p>' +
                   '<dl class="facts"><div><dt>' + tr("Download") + '</dt><dd>' + tr("Nothing to download") + '</dd></div><div><dt>' + tr("On disk") + '</dt><dd>' + tr("Already there") + '</dd></div><div><dt>' + tr("Setup time") + '</dt><dd>≈ 30 s*</dd></div><div><dt>' + tr("Linux account") + '</dt><dd>' + tr("Yours") + '</dd></div></dl>' +
-                  '<ul class="pros"><li>' + tr("+ Uses the Ubuntu you already have: nothing to download") + '</li><li>' + tr("+ A complete Linux you can open from Start") + '</li><li class="con">' + tr("– Kiri shares it with your own Linux work") + '</li></ul>'
-                : '<p class="opt-p">' + tr("The full Ubuntu from Microsoft's WSL list. Kiri runs in it, and you can open it as your own Linux too.") + '</p>' +
+                  '<ul class="pros"><li>' + tr("+ Uses the Ubuntu you already have: nothing to download") + '</li><li>' + tr("+ A complete Linux you can open from Start") + '</li><li class="con">' + tr("– Piri shares it with your own Linux work") + '</li></ul>'
+                : '<p class="opt-p">' + tr("The full Ubuntu from Microsoft's WSL list. Piri runs in it, and you can open it as your own Linux too.") + '</p>' +
                   '<dl class="facts"><div><dt>' + tr("Download") + '</dt><dd>' + ubSize + '</dd></div><div><dt>' + tr("On disk") + '</dt><dd>≈ 1.6 GB*</dd></div><div><dt>' + tr("Setup time") + '</dt><dd>≈ 2–4 min*</dd></div><div><dt>' + tr("Linux account") + '</dt><dd>' + tr("Optional") + '</dd></div></dl>' +
-                  '<ul class="pros"><li>' + tr("+ A complete Linux you can open from Start") + '</li><li>' + tr("+ Already have Ubuntu? Kiri uses it: nothing to download") + '</li>' +
-                  (ratio ? '<li class="con">' + tr("– About {ratio}× the download of Kiri Linux", { ratio: ratio }) + '</li>' : '') + '</ul>') +
+                  '<ul class="pros"><li>' + tr("+ A complete Linux you can open from Start") + '</li><li>' + tr("+ Already have Ubuntu? Piri uses it: nothing to download") + '</li>' +
+                  (ratio ? '<li class="con">' + tr("– About {ratio}× the download of Piri Linux", { ratio: ratio }) + '</li>' : '') + '</ul>') +
             '</div></label>' +
           '</div>' + ERR +
           '<div class="foot"><p class="small">' + (ex ? tr("Ubuntu is already on this PC, so choosing it downloads nothing.") : (isNum(sz.ubuntu) ? tr("{size} is Ubuntu's download today.", { size: ubSize }) : '')) + ' ' + tr("* Estimates until measured on a clean PC.") + '</p>' +
-          '<button type="button" class="btn primary" data-act="choose" id="chooseBtn">' + tr("Set up with Kiri Linux") + '</button></div>' };
+          '<button type="button" class="btn primary" data-act="choose" id="chooseBtn">' + tr("Set up with Piri Linux") + '</button></div>' };
       }
 
       case 'linux':
@@ -563,44 +563,44 @@ function trn(n, one, other, vars) { var s = isOne(n) ? one : other, v = { n: n }
           return { cls: '', html:
             hero(ART.linuxUbuntu, tr("Step 2 of 5"), exu ? tr("Setting up Ubuntu 26.04") : tr("Downloading Ubuntu 26.04"), exu ? tr("Using the Ubuntu already on this PC: nothing to download.") : tr("From ubuntu.com, through Microsoft's WSL list.")) +
             '<section class="card" aria-label="' + tr("Progress") + '">' + PROG + TASKS + '</section>' +
-            '<p class="note">' + tr("No Linux username is needed now: Kiri runs inside Ubuntu on its own. Ubuntu asks for one only the first time you open it yourself. * Estimate.") + '</p>' +
-            ERR + '<div class="foot">' + (exu ? '' : '<button type="button" class="btn" data-cmd="setup-switch" data-value="kiri">' + tr("Use Kiri Linux instead") + '</button>') + CANCEL + '</div>' };
+            '<p class="note">' + tr("No Linux username is needed now: Piri runs inside Ubuntu on its own. Ubuntu asks for one only the first time you open it yourself. * Estimate.") + '</p>' +
+            ERR + '<div class="foot">' + (exu ? '' : '<button type="button" class="btn" data-cmd="setup-switch" data-value="kiri">' + tr("Use Piri Linux instead") + '</button>') + CANCEL + '</div>' };
         }
         return { cls: '', html:
-          hero(ART.linuxKiri, tr("Step 2 of 5"), tr("Setting up Kiri Linux"), tr("Nothing to download: it came inside Kiri.")) +
+          hero(ART.linuxKiri, tr("Step 2 of 5"), tr("Setting up Piri Linux"), tr("Nothing to download: it came inside Piri.")) +
           '<section class="card" aria-label="' + tr("Progress") + '">' + PROG + TASKS + LOG(false) + '</section>' +
           ERR + '<div class="foot">' + CANCEL + '</div>' };
 
       case 'engine': return { cls: '', html:
-        hero(ART.engine, tr("Step 3 of 5"), tr("Starting Kiri’s engine"), tr("The part that runs your containers, inside {linux}.", { linux: esc(linuxName(s.linux, true)) })) +
+        hero(ART.engine, tr("Step 3 of 5"), tr("Starting Piri’s engine"), tr("The part that runs your containers, inside {linux}.", { linux: esc(linuxName(s.linux, true)) })) +
         '<section class="card tight" aria-label="' + tr("Progress") + '">' + PROG + TASKS + LOG(true) + '</section>' +
         ERR + '<div class="foot">' + CANCEL + '</div>' };
 
       case 'tools': return { cls: '', html:
-        '<div class="head"><span class="eyebrow">' + tr("Step 4 of 5") + '</span><h1 tabindex="-1">' + tr("Setting up the Docker tools") + '</h1><p class="lede">' + tr("The same docker commands you know, talking to Kiri. Each file is checked against its pinned SHA-256.") + '</p></div>' +
+        '<div class="head"><span class="eyebrow">' + tr("Step 4 of 5") + '</span><h1 tabindex="-1">' + tr("Setting up the Docker tools") + '</h1><p class="lede">' + tr("The same docker commands you know, talking to Piri. Each file is checked against its pinned SHA-256.") + '</p></div>' +
         PROG + '<ul class="tools" data-slot="tools" aria-label="' + tr("Docker tools") + '"></ul>' +
-        '<section class="box"><span class="box-t" id="mkT">' + tr("Make Kiri the default for docker") + '</span>' +
+        '<section class="box"><span class="box-t" id="mkT">' + tr("Make Piri the default for docker") + '</span>' +
         '<label class="check"><input type="checkbox" id="mk" aria-describedby="mkT">' +
         (s.otherDocker
-          ? tr("docker, docker compose and docker build use Kiri in every new terminal. Another Docker was found on this PC; leave this off to keep using it as the default.")
-          : tr("docker, docker compose and docker build use Kiri in every new terminal. No other Docker was found on this PC.")) +
+          ? tr("docker, docker compose and docker build use Piri in every new terminal. Another Docker was found on this PC; leave this off to keep using it as the default.")
+          : tr("docker, docker compose and docker build use Piri in every new terminal. No other Docker was found on this PC.")) +
         '</label></section>' +
         // Another engine, and docker stays on it: which builds docker build.
         (s.otherDocker
           ? '<section class="box" data-slot="bw"><span class="box-t" id="bwT">' + tr("Builds") + '</span>' +
             '<label class="check"><input type="radio" name="bw" value="docker" aria-describedby="bwT"><span>' + tr("<b>Keep building with Docker.</b> Nothing changes: docker build builds where it does now, and the images stay in {engine}.", { engine: esc(s.otherEngine || tr("your other Docker")) }) + '</span></label>' +
-            '<label class="check"><input type="radio" name="bw" value="kiri" aria-describedby="bwT"><span>' + tr("<b>Build with Kiri.</b> docker build and docker compose build run on Kiri, and the images are in Kiri. {engine} won’t see them. You can switch any time in Settings → Builds.", { engine: esc(s.otherEngine || tr("Your other Docker")) }) + '</span></label></section>'
+            '<label class="check"><input type="radio" name="bw" value="kiri" aria-describedby="bwT"><span>' + tr("<b>Build with Piri.</b> docker build and docker compose build run on Piri, and the images are in Piri. {engine} won’t see them. You can switch any time in Settings → Builds.", { engine: esc(s.otherEngine || tr("Your other Docker")) }) + '</span></label></section>'
           : '') + ERR + '<div class="foot">' + CANCEL + '</div>' };
 
       case 'ready': return { cls: 'center', html:
-        ART.ready + '<h1 class="xl" tabindex="-1">' + tr("Kiri is ready") + '</h1>' +
+        ART.ready + '<h1 class="xl" tabindex="-1">' + tr("Piri is ready") + '</h1>' +
         '<p class="lede lg" style="max-width:540px">' + tr("Your test container said hello. Open a new terminal and try it yourself:") + '</p>' +
         '<div class="cmd"><span class="p" aria-hidden="true">$</span><code>docker run --rm alpine echo hello</code><button type="button" class="btn sm" data-act="copy" aria-live="polite">' + tr("Copy") + '</button></div>' +
-        '<label class="check inline"><input type="checkbox" id="auto">' + tr("Start Kiri when I sign in (in the tray)") + '</label>' +
-        ERR + '<button type="button" class="btn primary xl" data-cmd="setup-open">' + tr("Open Kiri") + '</button>' };
+        '<label class="check inline"><input type="checkbox" id="auto">' + tr("Start Piri when I sign in (in the tray)") + '</label>' +
+        ERR + '<button type="button" class="btn primary xl" data-cmd="setup-open">' + tr("Open Piri") + '</button>' };
 
       default: return { cls: '', html: /* welcome */
-        '<div class="hero lgx">' + ART.welcome + '<div class="hero-t"><h1 class="xl" tabindex="-1">' + tr("Welcome to Kiri") + '</h1><p class="lede lg">' + tr("Kiri runs Linux containers on Windows without Docker Desktop. It needs Windows Subsystem for Linux (WSL), Microsoft's own way to run Linux, which this PC doesn't have yet.") + '</p></div></div>' +
+        '<div class="hero lgx">' + ART.welcome + '<div class="hero-t"><h1 class="xl" tabindex="-1">' + tr("Welcome to Piri") + '</h1><p class="lede lg">' + tr("Piri runs Linux containers on Windows without Docker Desktop. It needs Windows Subsystem for Linux (WSL), Microsoft's own way to run Linux, which this PC doesn't have yet.") + '</p></div></div>' +
         '<section class="size">' + ART.download + '<div class="size-t"><span class="size-n">' + (isNum(sz.wsl) ? mb(sz.wsl) : '—') + '</span><span class="size-s">' + tr("WSL, downloaded from Microsoft") + '</span></div></section>' +
         ERR + '<div class="foot"><a href="https://learn.microsoft.com/windows/wsl/about" data-open>' + tr("What is WSL?") + '</a><span class="grow"></span>' +
         '<button type="button" class="btn" data-cmd="setup-quit">' + tr("Quit") + '</button><button type="button" class="btn primary" data-cmd="setup-install-wsl">' + tr("Install WSL") + '</button></div>' };
@@ -619,7 +619,7 @@ function trn(n, one, other, vars) { var s = isOne(n) ? one : other, v = { n: n }
       { t: tr("Windows Subsystem for Linux"), f: '', c: step === 'wsl' ? tr("Installing") + (pct ? ' · ' + pct : '') : step === 'restart' ? tr("Needs a restart") : tr("Now"), d: tr("Installed") },
       { t: step === 'choose' ? tr("Choose a Linux") : 'Linux', f: step === 'restart' ? tr("After the restart") : tr("Choose and install"),
         c: step === 'choose' ? tr("Now") : s.linux === 'ubuntu' ? ('Ubuntu · ' + (s.existingUbuntu ? '' : tr("downloading") + ' ') + pct).trim() : ln + (pct ? ' · ' + pct : ''), d: s.linux ? ln : '' },
-      { t: tr("Kiri’s engine"), f: tr("Runs your containers"), c: tr("Starting"), d: tr("Running") },
+      { t: tr("Piri’s engine"), f: tr("Runs your containers"), c: tr("Starting"), d: tr("Running") },
       { t: tr("Docker tools"), f: 'docker, Compose, buildx', c: tasks.length ? tr("{done} of {total}", { done: nDone, total: tasks.length }) : tr("Now"), d: '' },
       { t: tr("Ready"), f: tr("docker run, from any terminal"), c: '', d: '' }
     ];
@@ -632,7 +632,7 @@ function trn(n, one, other, vars) { var s = isOne(n) ? one : other, v = { n: n }
     }).join('');
     var steps = document.getElementById('steps');
     if (steps.innerHTML !== html) steps.innerHTML = html;
-    var foot = { welcome: tr("Kiri sets itself up for your Windows account only."), wsl: tr("Keep using your PC meanwhile."), choose: tr("Step 2 of 5. Nothing else on this PC changes: Kiri sets itself up for your Windows account only.") }[step];
+    var foot = { welcome: tr("Piri sets itself up for your Windows account only."), wsl: tr("Keep using your PC meanwhile."), choose: tr("Step 2 of 5. Nothing else on this PC changes: Piri sets itself up for your Windows account only.") }[step];
     var rf = document.getElementById('railFoot');
     rf.hidden = !foot; setText(rf, foot || '');
   }
@@ -778,10 +778,10 @@ function trn(n, one, other, vars) { var s = isOne(n) ? one : other, v = { n: n }
     var r = main.querySelectorAll('input[name=linux]');
     for (var i = 0; i < r.length; i++) r[i].checked = r[i].value === choice;
     var cb = document.getElementById('chooseBtn');
-    if (cb) setText(cb, choice === 'ubuntu' ? tr("Set up with Ubuntu") : tr("Set up with Kiri Linux"));
+    if (cb) setText(cb, choice === 'ubuntu' ? tr("Set up with Ubuntu") : tr("Set up with Piri Linux"));
     var mk = document.getElementById('mk'); if (mk) mk.checked = effective(s, 'makeDefault');
     var au = document.getElementById('auto'); if (au) au.checked = effective(s, 'autostart');
-    // Kiri as docker's default builds on Kiri anyway: the question is only for docker staying elsewhere.
+    // Piri as docker's default builds on Piri anyway: the question is only for docker staying elsewhere.
     var bw = q('[data-slot=bw]'); if (bw) bw.hidden = effective(s, 'makeDefault');
     var bk = effective(s, 'buildKiri'), rb = main.querySelectorAll('input[name=bw]');
     for (var j = 0; j < rb.length; j++) rb[j].checked = (rb[j].value === 'kiri') === bk;
@@ -793,7 +793,7 @@ function trn(n, one, other, vars) { var s = isOne(n) ? one : other, v = { n: n }
   onRelang = function () { render(); };
 
   /* ---------- input ---------- */
-  /* As in the Kiri window: "Copied" in a bubble above the button, which stays as it is. */
+  /* As in the Piri window: "Copied" in a bubble above the button, which stays as it is. */
   var copyTimer = 0;
   function copiedTip(el) {
     document.querySelectorAll('.copied-tip').forEach(function (x) { x.remove(); });
@@ -867,15 +867,15 @@ function trn(n, one, other, vars) { var s = isOne(n) ? one : other, v = { n: n }
     restart: { step: 'restart' },
     choose: { step: 'choose' },
     'choose-existing': { step: 'choose', existingUbuntu: true },
-    linux: { step: 'linux', linux: 'kiri', progress: { pct: 66, done: null, total: null, rate: null, eta: null, label: 'Adding Kiri Linux to WSL' },
-      tasks: [T('Unpack Kiri Linux', 'done', '9 MB · done'), T('Add it to WSL', 'active', 'working'), T('Start it', 'todo', 'next')],
-      log: ['unpacked kiri-linux (Alpine 3.24.3 + Kiri 0.1.0) to %LOCALAPPDATA%\\Kiri\\wsl', 'wsl --import kiri %LOCALAPPDATA%\\Kiri\\wsl kiri-linux.tar --version 2'] },
+    linux: { step: 'linux', linux: 'kiri', progress: { pct: 66, done: null, total: null, rate: null, eta: null, label: 'Adding Piri Linux to WSL' },
+      tasks: [T('Unpack Piri Linux', 'done', '9 MB · done'), T('Add it to WSL', 'active', 'working'), T('Start it', 'todo', 'next')],
+      log: ['unpacked kiri-linux (Alpine 3.24.3 + Piri 0.1.0) to %LOCALAPPDATA%\\Kiri\\wsl', 'wsl --import kiri %LOCALAPPDATA%\\Kiri\\wsl kiri-linux.tar --version 2'] },
     'linux-ubuntu': { step: 'linux', linux: 'ubuntu', progress: { pct: 37, done: 156000000, total: 418495746, rate: 21400000, eta: 13, label: 'Downloading' },
       tasks: [T('Download Ubuntu', 'active', '156 / 418 MB'), T('Unpack it into WSL', 'todo', '≈ 1.6 GB*'), T('Start Ubuntu', 'todo', 'next')] },
     engine: { step: 'engine', linux: 'kiri', tasks: [T('Start the engine', 'done', 'ready in 33 ms'), T('Connect Windows to it', 'done', '\\\\.\\pipe\\kiri'), T('Run a test container', 'active', 'pulling alpine')],
       log: ['kiri daemon: ready in 33 ms', '$ docker run --rm alpine echo hello', 'latest: Pulling from library/alpine'] },
-    tools: { step: 'tools', linux: 'kiri', tasks: [T('docker', 'done', '29.9.2 · checked'), T('Compose', 'done', 'v5.8.0 · checked'), T('buildx', 'done', 'v0.38.1 · checked'), T('docker build on Kiri', 'active', 'builder kiri-build')] },
-    'tools-other': { step: 'tools', linux: 'kiri', otherDocker: true, otherEngine: 'Docker Desktop', makeDefault: false, buildKiri: false, tasks: [T('docker', 'done', '29.9.2 · checked'), T('Compose', 'active', 'v5.8.0'), T('buildx', 'todo', 'v0.38.1'), T('docker build on Kiri', 'todo', 'builder kiri-build')] },
+    tools: { step: 'tools', linux: 'kiri', tasks: [T('docker', 'done', '29.9.2 · checked'), T('Compose', 'done', 'v5.8.0 · checked'), T('buildx', 'done', 'v0.38.1 · checked'), T('docker build on Piri', 'active', 'builder kiri-build')] },
+    'tools-other': { step: 'tools', linux: 'kiri', otherDocker: true, otherEngine: 'Docker Desktop', makeDefault: false, buildKiri: false, tasks: [T('docker', 'done', '29.9.2 · checked'), T('Compose', 'active', 'v5.8.0'), T('buildx', 'todo', 'v0.38.1'), T('docker build on Piri', 'todo', 'builder kiri-build')] },
     ready: { step: 'ready', linux: 'kiri' },
     error: Object.assign({}, wsl, { progress: Object.assign({}, wsl.progress, { rate: 0, eta: null }), tasks: [wsl.tasks[0], T('Download WSL', 'error', 'stopped at 224 MB'), wsl.tasks[2], wsl.tasks[3]],
       error: 'The download from Microsoft stopped: this PC seems to be offline. Check the connection and try again.' })

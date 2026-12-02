@@ -9,7 +9,7 @@
 //!
 //! The file is the daemon's (`~/.kiri/daemon.json`), because pulls, pushes
 //! and logins happen there, so these commands go through its API as
-//! `kiri machine` does. On Windows the whole command runs inside Kiri's WSL
+//! `kiri machine` does. On Windows the whole command runs inside Piri's WSL
 //! distro (crates/kiri/src/wsl.rs), with the daemon's own HOME.
 
 use std::io;
@@ -47,7 +47,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
     let args: Vec<String> = args.iter().filter(|a| *a != "--json").cloned().collect();
     let arg = |i: usize| args.get(i).map(String::as_str);
     if !client::alive() {
-        return Err(io::Error::other("kiri daemon is not running: open Kiri or run `kiri daemon`"));
+        return Err(io::Error::other("kiri daemon is not running: open Piri or run `kiri daemon`"));
     }
     let (key, check): (&str, Check) = match arg(0) {
         None => return show(&client::get("/kiri/registries")?, json),

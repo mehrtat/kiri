@@ -92,7 +92,7 @@ enum Cmd {
     About,
     /// Settings → Domains: turn `*.kiri.local` on or off (asks for the password).
     Domains(bool),
-    /// Settings → Network: link `/var/run/docker.sock` to Kiri when free (macOS).
+    /// Settings → Network: link `/var/run/docker.sock` to Piri when free (macOS).
     TakeSocket,
     /// New published ports for a container: `[{container_port, host_port, proto, host_ip}]`.
     Ports { id: String, ports: serde_json::Value },
@@ -282,7 +282,7 @@ fn engine(rx: Receiver<Cmd>, tx: Sender<Cmd>) {
                 emit(state("booting", None));
                 match ensure_daemon().and_then(|()| expect_ok(client::request("POST", "/kiri/wake", None))) {
                     Ok(()) => {
-                        // `docker build` through Kiri, if setup ran before the daemon was up.
+                        // `docker build` through Piri, if setup ran before the daemon was up.
                         std::thread::spawn(setup::ensure_builder);
                         refresh(&mut connected);
                     }
@@ -405,8 +405,8 @@ fn engine(rx: Receiver<Cmd>, tx: Sender<Cmd>) {
             }
             Ok(Cmd::TakeSocket) => spawn_op(|| {
                 match setup::docker_socket() {
-                    Ok(()) if setup::docker_sock() == crate::dockerctx::Endpoint::Kiri => {
-                        emit(notice("ok", &tr("/var/run/docker.sock now points to Kiri")));
+                    Ok(()) if setup::docker_sock() == crate::dockerctx::Endpoint::Piri => {
+                        emit(notice("ok", &tr("/var/run/docker.sock now points to Piri")));
                     }
                     Ok(()) => {
                         if let Some(note) = setup::docker_socket_note() {
@@ -523,7 +523,7 @@ pub(crate) fn reveal(path: &std::path::Path) {
     }
 }
 
-/// Kiri's folder in the home directory, ~/.kiri: the window's settings and
+/// Piri's folder in the home directory, ~/.kiri: the window's settings and
 /// files. On the Mac the engine's socket is in it too; on Linux the engine is
 /// a system service with its socket in /run/kiri. `KIRI_SOCKET` moves it, as
 /// on the Mac (the tests use that).
@@ -534,7 +534,7 @@ pub(crate) fn state_dir() -> Option<std::path::PathBuf> {
     client::socket().ok()?.parent()?.parent().map(std::path::Path::to_path_buf)
 }
 
-/// Kiri opening for the first time on this account: no settings were saved
+/// Piri opening for the first time on this account: no settings were saved
 /// before this run. Worked out on the first read, before anything is saved.
 fn fresh() -> bool {
     static FRESH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -557,7 +557,7 @@ fn prefs_path() -> Option<std::path::PathBuf> {
     Some(dir.join("ui.json"))
 }
 
-/// The settings, with the defaults for what the person hasn't picked: Kiri
+/// The settings, with the defaults for what the person hasn't picked: Piri
 /// starts dark until Settings → Appearance says otherwise.
 pub(crate) fn prefs() -> serde_json::Value {
     fresh();
@@ -594,7 +594,7 @@ pub(crate) fn xdg_config_dir(xdg: Option<&std::path::Path>, home: Option<&std::p
 pub(crate) const AUTOSTART_DESKTOP: &str = "\
 [Desktop Entry]
 Type=Application
-Name=Kiri
+Name=Piri
 GenericName=Containers
 Comment=Run and share containers
 Exec=kiri ui
@@ -666,8 +666,8 @@ fn stop_daemon_on_quit() {
 /// (crate::usb words it in English; these are its notes).
 fn usb_words(mut v: serde_json::Value) -> serde_json::Value {
     let note = match v["note"].as_str() {
-        Some("A device in Kiri is gone from the Mac until you detach it. In a container: --device /dev/ttyUSB0 (serial), /dev/input (HID) or /dev/bus/usb (raw).") => {
-            tr("A device in Kiri is gone from the Mac until you detach it. In a container: --device /dev/ttyUSB0 (serial), /dev/input (HID) or /dev/bus/usb (raw).")
+        Some("A device in Piri is gone from the Mac until you detach it. In a container: --device /dev/ttyUSB0 (serial), /dev/input (HID) or /dev/bus/usb (raw).") => {
+            tr("A device in Piri is gone from the Mac until you detach it. In a container: --device /dev/ttyUSB0 (serial), /dev/input (HID) or /dev/bus/usb (raw).")
         }
         Some("Containers run on this computer's own kernel, so they see its USB devices as they are: docker run --device with the path shown.") => {
             tr("Containers run on this computer's own kernel, so they see its USB devices as they are: docker run --device with the path shown.")
@@ -680,8 +680,8 @@ fn usb_words(mut v: serde_json::Value) -> serde_json::Value {
 
 /// Attach's and Detach's word back, in the window's language.
 fn usb_text(text: &str) -> String {
-    match text.strip_suffix(" is in Kiri") {
-        Some(name) => trf("{name} is in Kiri", &[("name", &name)]),
+    match text.strip_suffix(" is in Piri") {
+        Some(name) => trf("{name} is in Piri", &[("name", &name)]),
         None if text == "Given back to the Mac" => tr("Given back to the Mac"),
         None => text.to_owned(),
     }
@@ -786,7 +786,7 @@ fn registry_config(save: Option<serde_json::Value>) {
     emit(v.to_string());
 }
 
-/// Settings → Builds: whether `kiri build` uses Forge, Kiri's own build engine (the
+/// Settings → Builds: whether `kiri build` uses Forge, Piri's own build engine (the
 /// engine's setting, as `kiri builder use` sets it); with a value, switches
 /// it first.
 fn native_build(set: Option<bool>) {
@@ -977,7 +977,7 @@ fn watch_storage_move(tx: Sender<Cmd>) {
                     if let Some(e) = err {
                         emit(notice("error", &e));
                     } else if state == "ok" && !path.is_empty() {
-                        emit(notice("ok", &trf("Kiri's data moved to {path}", &[("path", &path)])));
+                        emit(notice("ok", &trf("Piri's data moved to {path}", &[("path", &path)])));
                     }
                     let _ = tx.send(Cmd::Refresh);
                     return;
@@ -995,7 +995,7 @@ fn watch_storage_move(tx: Sender<Cmd>) {
     }
 }
 
-/// Starts moving Kiri's data to `path` (or back to default when None).
+/// Starts moving Piri's data to `path` (or back to default when None).
 fn storage_move(path: Option<String>, fresh: bool, tx: Sender<Cmd>) {
     let mut body = serde_json::json!({"fresh": fresh});
     if let Some(p) = path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -1197,7 +1197,7 @@ fn shell_path(save: Option<serde_json::Value>) {
     if let Some(body) = save {
         if let Some(enabled) = body["enabled"].as_bool() {
             match crate::setup::set_shell_path(enabled) {
-                Ok(()) => emit(notice("ok", &if enabled { tr("Added Kiri command-line tools to shell profiles") } else { tr("Removed Kiri command-line tools from shell profiles") })),
+                Ok(()) => emit(notice("ok", &if enabled { tr("Added Piri command-line tools to shell profiles") } else { tr("Removed Piri command-line tools from shell profiles") })),
                 Err(e) => emit(notice("error", &trf("Could not update shell profiles: {error}", &[("error", &e)]))),
             }
         }
@@ -1220,14 +1220,14 @@ fn run_uninstall() {
             .stderr(std::process::Stdio::null())
             .spawn()
     }) {
-        Ok(_) => emit(notice("ok", &tr("Uninstalling Kiri…"))),
-        Err(e) => emit(notice("error", &trf("Could not uninstall Kiri: {error}", &[("error", &e)]))),
+        Ok(_) => emit(notice("ok", &tr("Uninstalling Piri…"))),
+        Err(e) => emit(notice("error", &trf("Could not uninstall Piri: {error}", &[("error", &e)]))),
     }
 }
 
 #[cfg(not(target_os = "macos"))]
 fn run_uninstall() {
-    emit(notice("error", &tr("Uninstall Kiri using your system package manager")));
+    emit(notice("error", &tr("Uninstall Piri using your system package manager")));
 }
 
 /// Reads (or saves, then reads) the VM's CPUs and memory for Settings.
@@ -1257,7 +1257,7 @@ fn resources(save: Option<serde_json::Value>) {
     }
 }
 
-/// A docker CLI from elsewhere (Docker Desktop, OrbStack, Homebrew): Kiri
+/// A docker CLI from elsewhere (Docker Desktop, OrbStack, Homebrew): Piri
 /// Lite then has nothing to download. An app opened from Finder has a short
 /// PATH, so the usual places are looked at too.
 fn other_docker_cli() -> bool {
@@ -1267,7 +1267,7 @@ fn other_docker_cli() -> bool {
     dirs.iter().any(|d| d.join("docker").is_file())
 }
 
-/// Downloads Kiri Lite's tools in the background, with progress for the page.
+/// Downloads Piri Lite's tools in the background, with progress for the page.
 fn setup_tools() {
     std::thread::spawn(|| {
         let mut last = std::time::Instant::now();
@@ -1325,7 +1325,7 @@ fn update_check(manual: bool) {
     if !manual && !crate::flavor::dev()
         && let Some(p) = crate::stale::stale_kiri()
     {
-        emit(notice("error", &trf("{path} comes first on your PATH, so terminals run it instead of this Kiri. If it's an older Kiri, remove it: rm {path}", &[("path", &p.display())])));
+        emit(notice("error", &trf("{path} comes first on your PATH, so terminals run it instead of this Piri. If it's an older Piri, remove it: rm {path}", &[("path", &p.display())])));
     }
     if let Some(v) = crate::client::request("GET", "/version", None).ok().filter(|r| r.ok()).and_then(|r| crate::client::kiri_version(&r.json()).map(str::to_owned))
         && update::newer(env!("CARGO_PKG_VERSION"), &v)
@@ -1335,7 +1335,7 @@ fn update_check(manual: bool) {
         if manual {
             emit(serde_json::json!({"type": "enginestale", "version": v}).to_string());
         } else {
-            diag::info!("the engine runs an older Kiri; restarting it", engine = v, app = env!("CARGO_PKG_VERSION"));
+            diag::info!("the engine runs an older Piri; restarting it", engine = v, app = env!("CARGO_PKG_VERSION"));
             restart_engine_now();
         }
     }
@@ -1379,7 +1379,7 @@ fn feed_check(manual: bool) {
 }
 
 fn feed_check_inner(manual: bool) {
-    // Kiri Dev is rebuilt from source, never updated from the feed, unless
+    // Piri Dev is rebuilt from source, never updated from the feed, unless
     // KIRI_UPDATE_URL names a test feed (to try the update card and What's new).
     if crate::flavor::dev() && std::env::var_os("KIRI_UPDATE_URL").is_none() {
         if manual {
@@ -1392,7 +1392,7 @@ fn feed_check_inner(manual: bool) {
     // from the feed either: it would "update" back to the release it came from.
     if env!("CARGO_PKG_VERSION").contains("-dev") {
         if manual {
-            emit(notice("ok", &trf("Kiri {version} is a test build: it doesn't update itself", &[("version", &env!("CARGO_PKG_VERSION"))])));
+            emit(notice("ok", &trf("Piri {version} is a test build: it doesn't update itself", &[("version", &env!("CARGO_PKG_VERSION"))])));
         }
         update_state("test", None, None);
         return;
@@ -1429,7 +1429,7 @@ fn feed_check_inner(manual: bool) {
         Ok(r) => {
             update_state("uptodate", None, None);
             if manual {
-                emit(notice("ok", &trf("Kiri {version} is the newest version", &[("version", &env!("CARGO_PKG_VERSION"))])));
+                emit(notice("ok", &trf("Piri {version} is the newest version", &[("version", &env!("CARGO_PKG_VERSION"))])));
             }
             announce_installed(Some(r));
         }
@@ -1454,7 +1454,7 @@ fn with_announce(r: update::Release) -> update::Release {
     r
 }
 
-/// Once after an update: what the feed announces for the Kiri now running.
+/// Once after an update: what the feed announces for the Piri now running.
 #[cfg(target_os = "macos")]
 fn announce_installed(r: Option<update::Release>) {
     announce::after_update(r);
@@ -1828,7 +1828,7 @@ fn stop_engine() -> io::Result<()> {
     }
 }
 
-/// Whether Kiri was stopped (Stop in the window): then it stays off, even
+/// Whether Piri was stopped (Stop in the window): then it stays off, even
 /// when the window opens, until Start.
 fn engine_stopped() -> bool {
     client::alive() && client::get_background("/info").is_ok_and(|i| i["KiriStopped"] == true)
@@ -1925,7 +1925,7 @@ fn toast(kind: &str, text: &str) -> String {
     s
 }
 
-/// The docker CLI, pointed at Kiri's engine whatever context is chosen, for
+/// The docker CLI, pointed at Piri's engine whatever context is chosen, for
 /// Compose in the window.
 fn compose_cli() -> io::Result<std::process::Command> {
     let docker = client::docker_cli().ok_or_else(|| io::Error::other("no docker CLI found"))?;
@@ -2419,7 +2419,7 @@ mod tests {
         let run_key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
         let exe = r"C:\Users\me\AppData\Local\Kiri\kiri-win.exe";
         let val = format!("\"{exe}\" --background");
-        let add = ["add", run_key, "/v", "Kiri", "/t", "REG_SZ", "/d", &val, "/f"];
+        let add = ["add", run_key, "/v", "Piri", "/t", "REG_SZ", "/d", &val, "/f"];
         assert_eq!(add[5], "REG_SZ");
         assert_eq!(add[7], r#""C:\Users\me\AppData\Local\Kiri\kiri-win.exe" --background"#);
         let parse = |ok: bool, stdout: &str, name: &str| {
@@ -2429,10 +2429,10 @@ mod tests {
                     && parts.next().is_some_and(|t| t.eq_ignore_ascii_case("REG_SZ"))
             })
         };
-        let out = "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\r\n    Kiri    REG_SZ    \"C:\\Users\\me\\AppData\\Local\\Kiri\\kiri-win.exe\" --background\r\n\r\n";
-        assert!(parse(true, out, "Kiri"));
-        assert!(!parse(false, out, "Kiri"));
-        assert!(!parse(true, "", "Kiri"));
+        let out = "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\r\n    Piri    REG_SZ    \"C:\\Users\\me\\AppData\\Local\\Kiri\\kiri-win.exe\" --background\r\n\r\n";
+        assert!(parse(true, out, "Piri"));
+        assert!(!parse(false, out, "Piri"));
+        assert!(!parse(true, "", "Piri"));
     }
 
     #[test]
@@ -2593,16 +2593,16 @@ fn ready_background(tx: &Sender<Cmd>, autostart: bool) {
     // window stays responsive from its first frame.
     let tx = tx.clone();
     let _ = std::thread::Builder::new().name("kiri-ready".into()).spawn(move || {
-        // Kiri Lite: fetch the docker CLI, Compose and buildx the
+        // Piri Lite: fetch the docker CLI, Compose and buildx the
         // first time, unless this Mac already has a docker CLI.
         if crate::tools::lite() && !crate::tools::installed() && !other_docker_cli() {
             setup_tools();
         }
         emit(domains_event());
         emit_docker_state();
-        // Linux: Kiri checks it can run containers for this account
+        // Linux: Piri checks it can run containers for this account
         // first; until it can, the page shows the setup checklist and
-        // nothing starts (its Open Kiri sends "onbopen").
+        // nothing starts (its Open Piri sends "onbopen").
         #[cfg(target_os = "linux")]
         {
             let checks = linux::onboarding::checks();
@@ -2760,8 +2760,8 @@ fn handle_with(
             std::thread::spawn(move || {
                 let result = if on { crate::daemon::tls::trust() } else { crate::daemon::tls::untrust() };
                 match result {
-                    Ok(()) if on => emit(notice("ok", &tr("Kiri's certificate is trusted: containers open over HTTPS"))),
-                    Ok(()) => emit(notice("ok", &tr("Kiri's certificate is no longer trusted"))),
+                    Ok(()) if on => emit(notice("ok", &tr("Piri's certificate is trusted: containers open over HTTPS"))),
+                    Ok(()) => emit(notice("ok", &tr("Piri's certificate is no longer trusted"))),
                     Err(e) if e.to_string().contains("canceled") || e.to_string().contains("cancelled") => {}
                     Err(e) => emit(notice("error", &trf("Could not change the certificate's trust: {error}", &[("error", &e)]))),
                 }
@@ -2769,7 +2769,7 @@ fn handle_with(
             });
             Ok(())
         }
-        // The USB view: the computer's devices, and which are in Kiri.
+        // The USB view: the computer's devices, and which are in Piri.
         "usb" => {
             std::thread::spawn(|| emit(usb_words(crate::usb::ui_list()).to_string()));
             Ok(())
@@ -2990,7 +2990,7 @@ fn handle_with(
             });
             Ok(())
         }
-        // Which engine plain `docker` uses: Kiri, or back to the one before.
+        // Which engine plain `docker` uses: Piri, or back to the one before.
         "usecontext" => {
             let name = msg.name;
             std::thread::spawn(move || {
@@ -3006,7 +3006,7 @@ fn handle_with(
             Ok(())
         }
         "takesocket" => tx.send(Cmd::TakeSocket),
-        // Settings → Builds: clear Kiri's builder cache (`docker builder
+        // Settings → Builds: clear Piri's builder cache (`docker builder
         // prune --all`), which Images and Volumes don't list.
         "buildprune" => {
             let tx = tx.clone();
@@ -3028,7 +3028,7 @@ fn handle_with(
             std::thread::spawn(move || {
                 if let Some(with) = with {
                     match crate::buildwith::choose(with) {
-                        // Kiri's builder made now if it wasn't yet; it takes the choice.
+                        // Piri's builder made now if it wasn't yet; it takes the choice.
                         Ok(()) => setup::ensure_builder(),
                         Err(e) => emit(notice("error", &trf("Couldn't change which builder docker build uses: {error}", &[("error", &e)]))),
                     }
@@ -3037,7 +3037,7 @@ fn handle_with(
             });
             Ok(())
         }
-        // Settings → Builds: Forge, Kiri's own build engine, for `kiri build`, on or off.
+        // Settings → Builds: Forge, Piri's own build engine, for `kiri build`, on or off.
         "nativebuild" => {
             let set = msg.value.as_bool();
             std::thread::spawn(move || native_build(set));
@@ -3209,7 +3209,7 @@ fn handle_with(
             std::thread::spawn(move || shell_path(Some(body)));
             Ok(())
         }
-        // Settings → About: Uninstall Kiri (macOS).
+        // Settings → About: Uninstall Piri (macOS).
         "uninstall" => {
             std::thread::spawn(run_uninstall);
             Ok(())
@@ -3348,7 +3348,7 @@ fn handle_with(
             });
             Ok(())
         }
-        // Only Kiri's own pages and the containers' own addresses: a page
+        // Only Piri's own pages and the containers' own addresses: a page
         // cannot open arbitrary URLs (weburl.rs, shared with Windows).
         "open" => {
             if crate::weburl::allowed(&msg.name) {
@@ -3487,7 +3487,7 @@ fn handle_with(
             Ok(())
         }
         // The Mac's checklist: Try again for one step, Skip for an optional
-        // one; Open Kiri only closes it, the engine is already reached.
+        // one; Open Piri only closes it, the engine is already reached.
         #[cfg(target_os = "macos")]
         "onbcheck" => {
             emit(macsetup::checks().to_string());
@@ -3550,7 +3550,7 @@ mod event_filter_tests {
 }
 
 /// What's new's Read more: the feed names the page, so only a runkiri.com
-/// page, one of Kiri's releases on GitHub or Kiri Forge's repository there is
+/// page, one of Piri's releases on GitHub or Piri Forge's repository there is
 /// opened.
 fn notes_url_ok(url: &str) -> bool {
     const FORGE: &str = "https://github.com/libracoder/kiri-forge";

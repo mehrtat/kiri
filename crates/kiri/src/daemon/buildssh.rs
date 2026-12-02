@@ -1,4 +1,4 @@
-//! `RUN --mount=type=ssh` in Kiri's own builder: the client's SSH agents,
+//! `RUN --mount=type=ssh` in Piri's own builder: the client's SSH agents,
 //! reached by a build step through a socket that relays to them.
 //!
 //! An agent socket forwarded into a step is a credential, so:

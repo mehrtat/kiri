@@ -1,6 +1,6 @@
 # Fix registry
 
-A log of every merged bug fix in Kiri, newest first, together with any later bug that fix caused so chains of regressions can be traced.
+A log of every merged bug fix in Piri, newest first, together with any later bug that fix caused so chains of regressions can be traced.
 
 ## Adding an entry
 
@@ -43,8 +43,8 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Caused by: -
 - Check: `crates/kiri-proto/src/lib.rs::fmt_err_chain_preserves_nested_os_errors_without_duplicates`, `crates/kiri-init/src/linux/layers.rs::layer_unpack_surfaces_enospc_os_cause_and_cleans_staging`, `crates/kiri/src/daemon/rofs.rs::nospace_guidance_preserves_os_error_and_ignores_container_tmpfs`
 
-### #1154 Linux: allow Kiri's build image mirror through `INPUT` drop firewalls and track settled bridge gateways (unreleased)
-- Fixes: #1069 (`kiri compose up --build` and BuildKit builds on Linux hosts with `ufw` or `INPUT` `DROP`/`REJECT` rules stalled 30 s per mirror dial, taking ~121 s on metadata fetches and ~30-63 s per layer wave because `INPUT` allowed only UDP/TCP 53 from `kiri+` while dropping Kiri's host image mirror TCP port `47391`, and `mirror::upload_endpoint` did not bind or mark stale a bridge gateway settled after startup)
+### #1154 Linux: allow Piri's build image mirror through `INPUT` drop firewalls and track settled bridge gateways (unreleased)
+- Fixes: #1069 (`kiri compose up --build` and BuildKit builds on Linux hosts with `ufw` or `INPUT` `DROP`/`REJECT` rules stalled 30 s per mirror dial, taking ~121 s on metadata fetches and ~30-63 s per layer wave because `INPUT` allowed only UDP/TCP 53 from `kiri+` while dropping Piri's host image mirror TCP port `47391`, and `mirror::upload_endpoint` did not bind or mark stale a bridge gateway settled after startup)
 - Caused: none known
 - Caused by: #705
 - Check: `fwdrop-ufw-build-mirror`, `crates/kiri-init/src/linux/firewall.rs::input_drop_allows_dns_and_ipv4_build_mirror_port_and_tracks_port_changes`, `crates/kiri-init/src/linux/firewall.rs::wsl_nft_docker_user_and_input_drop_forwarding_without_iptables_binary`, `crates/kiri/src/daemon/mirror.rs::upload_endpoint_follows_settled_bridge_gateway_and_serves_current_engine`
@@ -74,7 +74,7 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Check: `seccomp-i386-default`, `seccomp-i386-unconfined`, `seccomp-i386-privileged`, `crates/kiri-init/src/linux/seccomp.rs::i386_compat_matches_every_native_rule_and_x32_stays_refused`, `crates/kiri-init/src/linux/seccomp.rs::kernel_seccomp_executes_i386_elf_and_blocks_int80_escapes`
 
 ### #1149 Windows & WSL bridge: close half-closed Unix sockets, raise bridge `RLIMIT_NOFILE`, and recover cleanly on `kiri engine restart` (unreleased)
-- Fixes: #1049 (`kiri-win` omitted `CLOSE` frames after half-closed pipe connections finished with `EOF` and `kiri bridge` kept `Conn` entries, writer threads, and connected client `UnixStream` descriptors open until hitting the 10,240 soft `RLIMIT_NOFILE` limit with `os error 24`, misreported bridge descriptor exhaustion as `"Kiri's engine did not start"`, and `kiri engine restart` on Windows neither fell through past a failed bridge pipe nor prevented an async stop from racing the subsequent wake)
+- Fixes: #1049 (`kiri-win` omitted `CLOSE` frames after half-closed pipe connections finished with `EOF` and `kiri bridge` kept `Conn` entries, writer threads, and connected client `UnixStream` descriptors open until hitting the 10,240 soft `RLIMIT_NOFILE` limit with `os error 24`, misreported bridge descriptor exhaustion as `"Piri's engine did not start"`, and `kiri engine restart` on Windows neither fell through past a failed bridge pipe nor prevented an async stop from racing the subsequent wake)
 - Caused: none known
 - Caused by: -
 - Check: `crates/kiri/src/bridge.rs::half_close_keepalive_errors_upgrades_and_aborts_leak_zero_fds_or_entries`, `crates/kiri-win/src/serve.rs::half_closed_completed_replies_send_close_and_exhausted_bridge_is_retired`, `crates/kiri-win/src/refuse.rs::bridge_exhaustion_is_reported_as_bridge_failure_not_engine_start_failure`, `crates/kiri/src/engine_cli.rs::recoverable_stop_pipe_errors_fall_through_while_moving_and_unsetup_abort`
@@ -98,7 +98,7 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Check: `volume-rm-many-files-exec`, `crates/kiri-init/src/linux/rmtree.rs::async_trash_stages_atomically_closes_fds_reaps_0000_and_stops_cleanly`, `crates/kiri/src/daemon/vmlink.rs::long_call_stretches_concurrent_fast_exec_and_stats_deadlines`
 
 ### #1138 Windows setup: keep other engines' CLI plugins instead of overriding them through `cliPluginsExtraDirs` (unreleased)
-- Fixes: #1138 (`repair_windows_config`, `setup-tools.ps1`, and `kiri.ps1` appended Kiri's `cli-plugins` directory to `cliPluginsExtraDirs` in `%USERPROFILE%\.docker\config.json` and re-added it on startup, putting Kiri's `docker-compose.exe` and `docker-buildx.exe` ahead of Docker Desktop's `C:\Program Files\Docker\cli-plugins` for every context including `desktop-linux`)
+- Fixes: #1138 (`repair_windows_config`, `setup-tools.ps1`, and `kiri.ps1` appended Piri's `cli-plugins` directory to `cliPluginsExtraDirs` in `%USERPROFILE%\.docker\config.json` and re-added it on startup, putting Piri's `docker-compose.exe` and `docker-buildx.exe` ahead of Docker Desktop's `C:\Program Files\Docker\cli-plugins` for every context including `desktop-linux`)
 - Caused: none known
 - Caused by: #984
 - Check: `crates/kiri/src/dockerctx.rs::windows_cli_plugins_coexist_with_docker_desktop_and_preserve_manual_edits`, `crates/kiri/src/setup_win.rs::repairs_wiped_docker_config_and_dangling_desktop_linux_context`
@@ -110,7 +110,7 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Check: `volume-subpath-dir`, `volume-subpath-file`, `volume-subpath-nested-no-loop`, `volume-subpath-symlink-confined`, `volume-subpath-missing-fails`, `crates/kiri/src/daemon/api.rs::volume_subpath_validates_encodes_and_prevents_orphan_volumes`, `crates/kiri-init/src/linux/container.rs::volume_subpath_confines_symlinks_detects_files_and_rejects_missing`
 
 ### #1109 Skip `ipconfig.exe` probe on published port starts when `kiri-win` reported host IPs or WSL interop is off (unreleased)
-- Fixes: no issue (starting a container with `-p` on Windows stalled for 10 s because WSL's NAT `eth0` address was absent from `kiri-win`'s host IP list, causing `is_windows_host_ip` to spawn `ipconfig.exe` inside Kiri's interop-disabled WSL distro where `/init` timed out after 10 s)
+- Fixes: no issue (starting a container with `-p` on Windows stalled for 10 s because WSL's NAT `eth0` address was absent from `kiri-win`'s host IP list, causing `is_windows_host_ip` to spawn `ipconfig.exe` inside Piri's interop-disabled WSL distro where `/init` timed out after 10 s)
 - Caused: none known
 - Caused by: #857
 - Check: `crates/kiri/src/daemon/ports.rs::a_list_from_windows_answers_without_running_ipconfig`, `crates/kiri/src/daemon/ports.rs::persisted_windows_host_ips_round_trip_without_running_ipconfig`, `crates/kiri/src/daemon/ports.rs::ipconfig_runs_while_windows_has_sent_no_list`, `crates/kiri/src/daemon/ports.rs::wsl_interop_guard_skips_ipconfig_when_interop_is_disabled`
@@ -152,7 +152,7 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Check: `crates/kiri-proto/src/lib.rs::every_fire_and_forget_frame_is_known_to_take_no_reply`, `crates/kiri-init/src/linux/agent.rs::undecodable_fire_and_forget_frames_are_dropped_while_ping_stays_in_lockstep`, `crates/kiri/src/daemon/vmlink.rs::truncated_fire_and_forget_frames_do_not_desynchronise_next_ping_call`
 
 ### #1098 Images, guest kernel & machines: legacy `RootFS` load, push gzip cache, loop write/MD5, and loop partition sync (unreleased)
-- Fixes: #1064 (`docker load` rejected archives with legacy uppercase `"RootFS"` or omitted `"type"` and did not reuse verified local store layers on 0-byte placeholders), #1035 (`kiri-image` archive test fixture directory names contained `:` and failed on Windows), #1056 / #1094 (`guest/kernel/kiri.config` lacked `CONFIG_BLK_DEV_WRITE_MOUNTED=y`, causing `mount -o loop` to fail with `EBUSY`), #1074 / #1075 (`guest/kernel/kiri.config` lacked `CONFIG_CRYPTO_MD5=y` for `dm-crypt` loop-AES LMK mappings), #1070 (`Client::push` re-gzipped unchanged plain-tar layers on every push instead of checking `HEAD` from cached `(gzip_digest, gzip_size)` stamps), #977 (`/dev/loopNpM` partition block nodes did not appear or disappear dynamically in privileged Kiri machines across `losetup -P` and `losetup -d`)
+- Fixes: #1064 (`docker load` rejected archives with legacy uppercase `"RootFS"` or omitted `"type"` and did not reuse verified local store layers on 0-byte placeholders), #1035 (`kiri-image` archive test fixture directory names contained `:` and failed on Windows), #1056 / #1094 (`guest/kernel/kiri.config` lacked `CONFIG_BLK_DEV_WRITE_MOUNTED=y`, causing `mount -o loop` to fail with `EBUSY`), #1074 / #1075 (`guest/kernel/kiri.config` lacked `CONFIG_CRYPTO_MD5=y` for `dm-crypt` loop-AES LMK mappings), #1070 (`Client::push` re-gzipped unchanged plain-tar layers on every push instead of checking `HEAD` from cached `(gzip_digest, gzip_size)` stamps), #977 (`/dev/loopNpM` partition block nodes did not appear or disappear dynamically in privileged Piri machines across `losetup -P` and `losetup -d`)
 - Caused: none known
 - Caused by: -
 - Check: `load-legacy-rootfs-and-layer-reuse`, `guest-kernel-write-mounted`, `guest-kernel-loopaes-md5`, `machine-loop-partitions`, `crates/kiri-image/src/archive.rs`, `crates/kiri-image/src/compress.rs`, `crates/kiri-init/src/linux/devsync.rs`
@@ -188,7 +188,7 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Check: `tests/ui/window-script-types.js`
 
 ### #1093 Builder & daemon: proxy relay in HTTP clients, buildx plugin discovery, atomic `/etc` writes, and vsock half-close fix (unreleased)
-- Fixes: #1034 (generated per-container `/etc` files were written in place instead of atomically via `create_new` + `rename` without following symlinks), #1065 (`kiri build` BuildKit fallback missed `docker-buildx` installed under `cliPluginsExtraDirs`, system plugin directories, or Kiri's bundled `cli-plugins` folder), #1077 (`host.docker.internal`, outbound egress, and SSH agent vsock relays hung waiting for guest EOF when the host closed first on macOS `Virtualization.framework`, and `VsockStream::drop` did not call `VZVirtioSocketConnection::close` on the VM queue), #1086 (Forge, updater, tools, scanner, and `buildfetch` HTTP clients ignored Kiri's configured proxy and Windows WSL loopback proxy relay)
+- Fixes: #1034 (generated per-container `/etc` files were written in place instead of atomically via `create_new` + `rename` without following symlinks), #1065 (`kiri build` BuildKit fallback missed `docker-buildx` installed under `cliPluginsExtraDirs`, system plugin directories, or Piri's bundled `cli-plugins` folder), #1077 (`host.docker.internal`, outbound egress, and SSH agent vsock relays hung waiting for guest EOF when the host closed first on macOS `Virtualization.framework`, and `VsockStream::drop` did not call `VZVirtioSocketConnection::close` on the VM queue), #1086 (Forge, updater, tools, scanner, and `buildfetch` HTTP clients ignored Piri's configured proxy and Windows WSL loopback proxy relay)
 - Caused: none known
 - Caused by: -
 - Check: `host-internal-server-close`, `crates/kiri/src/daemon/hostetc.rs`, `crates/kiri/src/forge_mgr.rs`, `crates/kiri/src/kiribuild.rs`, `crates/kiri-vmm/src/apple.rs`
@@ -260,7 +260,7 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Check: `agent-dies-beside-stuck-start`, `pulls-of-different-images-at-once-leave-a-sound-index`, `crates/kiri/src/domains_cli.rs`, `crates/kiri-image/src/registry.rs`, `crates/kiri-win/src/wslsync.rs`
 
 ### #983 CLI: add `kiri engine start | stop | restart | status [--json]` across macOS, Linux, and Windows (unreleased)
-- Fixes: #983 Add CLI commands to start, stop and inspect the Kiri engine
+- Fixes: #983 Add CLI commands to start, stop and inspect the Piri engine
 - Caused: none known
 - Caused by: -
 - Check: `crates/kiri/src/engine_cli.rs`, `crates/kiri-win/src/refuse.rs`
@@ -309,7 +309,7 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 
 ### #982, #984 CLI & Windows: exit 0 without side effects on `--help` / `-h` and `--version` / `-V` / `-v`, enable Windows `kiri import` / `setup` / `build-with`, self-heal `~/.docker/config.json`, and allow `runkiri.com` / `canestack.com` About links (unreleased)
 - Fixes: #982 `--help` / `-h` executes commands instead of printing usage, #984 Windows 0.2.2: `kiri import` missing from Windows CLI, uninstalling Docker Desktop wipes `~/.docker/config.json`, and `kiri setup` / `kiri build-with` / `kiri --version` fail
-- Caused: #1138 (`repair_windows_config` re-appended Kiri's `cli-plugins` folder to `cliPluginsExtraDirs` in `~/.docker/config.json` even beside Docker Desktop, overriding Docker Desktop's Compose and buildx across contexts; reported in #1138)
+- Caused: #1138 (`repair_windows_config` re-appended Piri's `cli-plugins` folder to `cliPluginsExtraDirs` in `~/.docker/config.json` even beside Docker Desktop, overriding Docker Desktop's Compose and buildx across contexts; reported in #1138)
 - Caused by: -
 - Check: `crates/kiri/src/main.rs`, `crates/kiri/src/setup_win.rs`, `crates/kiri/src/dockerctx.rs`, `crates/kiri-win/src/engine.rs`
 
@@ -320,7 +320,7 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Check: `crates/kiri/src/daemon/ports.rs`, `crates/kiri-init/src/linux/dns.rs`
 
 ### #938 Windows (WSL 2): bundle `zoneinfo`, self-heal `/etc/localtime`, and prevent bind mounts from creating timezone directories (unreleased)
-- Fixes: #938 Windows: `/etc/localtime` is a directory in Kiri WSL, breaking common bind mounts
+- Fixes: #938 Windows: `/etc/localtime` is a directory in Piri WSL, breaking common bind mounts
 - Caused: none known
 - Caused by: -
 - Check: `crates/kiri/src/daemon/localtime.rs`, `crates/kiri-init/src/linux/localtime.rs`, `scripts/kiri-linux.sh`
@@ -337,8 +337,8 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Caused by: -
 - Check: `guest-kernel-ext2-vfat`
 
-### #929 macOS: hide the automatic `<` Finder entry for the Kiri NFS mount (unreleased)
-- Fixes: #929 Kiri appears as `<` in the Finder sidebar on macOS
+### #929 macOS: hide the automatic `<` Finder entry for the Piri NFS mount (unreleased)
+- Fixes: #929 Piri appears as `<` in the Finder sidebar on macOS
 - Caused: none known
 - Caused by: -
 - Check: `finder-mount-nobrowse`
@@ -361,8 +361,8 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Caused by: #877 (`Store::pin` updated `PINNED` without `BLOB_LOCK`, allowing `remove_unpinned` past its check to race with `archive::load`'s fast path)
 - Check: `crates/kiri-image/src/store.rs`, `crates/kiri-image/src/archive.rs`
 
-### #734 Builder: load images built by containerized Docker CLIs into Kiri's store (unreleased)
-- Fixes: #734 `docker build` from a `docker` CLI inside a container leaves the image out of Kiri's store
+### #734 Builder: load images built by containerized Docker CLIs into Piri's store (unreleased)
+- Fixes: #734 `docker build` from a `docker` CLI inside a container leaves the image out of Piri's store
 - Caused: #1082, `POST /grpc` capped concurrent `Control/Solve` streams at 16 (`MAX_CONCURRENT_SOLVE_STREAMS = 16`) and terminated the HTTP/2 connection with `GOAWAY` (`"the connection is draining"`) when `docker compose build` built 17 or more services in parallel
 - Caused by: -
 - Check: `crates/kiri/src/daemon/grpc.rs`
@@ -374,7 +374,7 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Check: `mac-gpg-ssh-agent-mount`, `crates/kiri/src/daemon/ports.rs`, `crates/kiri/src/daemon/api.rs`
 
 ### #816 Kubernetes: support custom k3s version, extra `k3s server` arguments, and `~/.kiri/k8s-manifests` auto-deploy manifests in `kiri k8s` (unreleased)
-- Fixes: #816 Kiri Kubernetes - support more k3s arguments
+- Fixes: #816 Piri Kubernetes - support more k3s arguments
 - Caused: none known
 - Caused by: -
 - Check: `crates/kiri/src/k8s.rs`, `crates/kiri-win/src/k8s.rs`
@@ -416,7 +416,7 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Check: `bind-nonroot-parallel`, `bind-nonroot-ro`
 
 ### #770 Windows: map WSL Compose label paths to `\\wsl.localhost\<distro>\…` and Windows drives (unreleased)
-- Fixes: #770 Windows: Compose section says "Kiri can't find this project's compose file" for every project started inside the WSL distro
+- Fixes: #770 Windows: Compose section says "Piri can't find this project's compose file" for every project started inside the WSL distro
 - Caused: none known
 - Caused by: -
 - Check: `crates/kiri/src/ui/compose.rs`, `crates/kiri/src/daemon/api.rs`
@@ -427,7 +427,7 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Caused by: -
 - Check: `restart-policy-refused`
 
-### #575 CLI: Kiri bundles Docker Compose 5.8.0 (unreleased)
+### #575 CLI: Piri bundles Docker Compose 5.8.0 (unreleased)
 - Fixes: no issue
 - Caused: none known
 - Caused by: -
@@ -452,7 +452,7 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Check: `hostnet-ports-discarded`
 
 ### #836 CLI & Daemon: discover WSL 2 integration sockets, fail fast on non-root Linux daemon, grant invoking sudo user access, and distinguish socket permission errors (unreleased)
-- Fixes: #836 Kiri isn't running. Open Kiri, or start it with `kiri daemon`
+- Fixes: #836 Piri isn't running. Open Piri, or start it with `kiri daemon`
 - Caused: none known
 - Caused by: -
 - Check: `crates/kiri/src/client.rs`, `crates/kiri/src/daemon/mod.rs`, `crates/kiri/src/docker.rs`
@@ -500,7 +500,7 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Check: `crates/kiri/src/main.rs`
 
 ### Build: serve digest-pinned local bases, relay default-bridge stub DNS, and support host-network builds (unreleased)
-- Fixes: #209 Windows: docker build hangs when a RUN step needs network (BuildKit has no usable DNS); #288 BuildKit fails to resolve digest-pinned FROM image already pulled into Kiri's image store; #330 Linux: containers have no DNS on the default bridge; Compose/BuildKit builds can't resolve a digest-pinned base; bun install gets ConnectionRefused
+- Fixes: #209 Windows: docker build hangs when a RUN step needs network (BuildKit has no usable DNS); #288 BuildKit fails to resolve digest-pinned FROM image already pulled into Piri's image store; #330 Linux: containers have no DNS on the default bridge; Compose/BuildKit builds can't resolve a digest-pinned base; bun install gets ConnectionRefused
 - Caused: none known
 - Caused by: -
 - Check: `dns-default-bridge-stub`, `build-pinned-digest`, `build-host-network-dns`
@@ -554,7 +554,7 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Check: none
 
 ### #190 Windows: ignore unrelated processes whose parent PID was recycled in the window usage tree (unreleased)
-- Fixes: #190 Windows: window usage counts unrelated processes when a recycled parent PID matches a child of Kiri
+- Fixes: #190 Windows: window usage counts unrelated processes when a recycled parent PID matches a child of Piri
 - Caused: none known
 - Caused by: -
 - Check: none
@@ -595,8 +595,8 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Caused by: -
 - Check: `import-host-mnt-container`, `import-host-mnt-binds`, `import-host-mnt-reads`
 
-### #456 Builds: include Kiri's default BuildKit builder from compose builds (unreleased)
-- Fixes: #456 Builds view misses `docker compose build` history from Kiri's `default` builder
+### #456 Builds: include Piri's default BuildKit builder from compose builds (unreleased)
+- Fixes: #456 Builds view misses `docker compose build` history from Piri's `default` builder
 - Caused: none known
 - Caused by: -
 - Check: none
@@ -619,20 +619,20 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Caused by: -
 - Check: `network-ipv6-subnet-ignored-when-disabled`
 
-### #355 Settings → Storage: move Kiri's data folder to another drive (unreleased)
+### #355 Settings → Storage: move Piri's data folder to another drive (unreleased)
 - Fixes: #355 Custom storage directory (Settings → Storage location)
 - Caused: none known
 - Caused by: -
 - Check: `tests/ui/storage-location.js`
 
 ### #577 Network: show default Docker socket owner and accurate CLI binding across macOS, Linux, Windows, and Windows setup (unreleased)
-- Fixes: #577 Settings → Network: show who owns the default Docker socket (`/var/run/docker.sock` / `\\.\pipe\docker_engine`), offer to link it when free on macOS, and show `DOCKER_HOST` hint when another engine owns it; #369 report plain `docker` CLI binding accurately when another context or `DOCKER_HOST`/`DOCKER_CONTEXT` overrides Kiri, and apply "Make Kiri the default for docker" in Windows setup
+- Fixes: #577 Settings → Network: show who owns the default Docker socket (`/var/run/docker.sock` / `\\.\pipe\docker_engine`), offer to link it when free on macOS, and show `DOCKER_HOST` hint when another engine owns it; #369 report plain `docker` CLI binding accurately when another context or `DOCKER_HOST`/`DOCKER_CONTEXT` overrides Piri, and apply "Make Piri the default for docker" in Windows setup
 - Caused: none known
 - Caused by: -
 - Check: none
 
-### #368 Settings: add Start Kiri at sign-in and Stop the engine when Kiri quits (unreleased)
-- Fixes: #368 macOS: setting to stop the engine when Kiri quits; #703 Add "Launch at startup" toggle in app settings
+### #368 Settings: add Start Piri at sign-in and Stop the engine when Piri quits (unreleased)
+- Fixes: #368 macOS: setting to stop the engine when Piri quits; #703 Add "Launch at startup" toggle in app settings
 - Caused: none known
 - Caused by: -
 - Check: none
@@ -670,7 +670,7 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Caused by: -
 - Check: none
 
-### #735 macOS: reach loopback-published ports and Kiri's resolver from `--network host` containers (unreleased)
+### #735 macOS: reach loopback-published ports and Piri's resolver from `--network host` containers (unreleased)
 - Fixes: #732 macOS: `--network host` containers have no DNS and can't reach ports published on 127.0.0.1, so a host-network BuildKit can't push to a local registry
 - Caused: none known
 - Caused by: -
@@ -683,7 +683,7 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Check: `bind-recreate`
 
 ### #722 Engine: prune unreferenced unpacked layers immediately on image removal, prune, tag overwrite and container removal (unreleased)
-- Fixes: #722 Unpacked layers in `/var/lib/kiri/layers` are not removed when images are removed or pruned, or when Kiri is quit and reopened
+- Fixes: #722 Unpacked layers in `/var/lib/kiri/layers` are not removed when images are removed or pruned, or when Piri is quit and reopened
 - Caused: none known
 - Caused by: -
 - Check: `layer-gc-rmi-df`, `layer-gc-rmi-disk`, `layer-gc-container-keeps-layer`
@@ -713,7 +713,7 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Check: `dns-user-net-srv-nodata`
 
 ### #484 Daemon: log memory-kill figures, relieve the balloon first, and attribute op stops (unreleased)
-- Fixes: #474 Daemon: log memory-kill figures and attribute Kiri-initiated stops to their operation
+- Fixes: #474 Daemon: log memory-kill figures and attribute Piri-initiated stops to their operation
 - Caused: none known
 - Caused by: -
 - Check: none
@@ -767,7 +767,7 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Check: `testcontainers-endpoints`
 
 ### #171 Linux: the window no longer goes blank on hover with WebKitGTK 2.54 (unreleased)
-- Fixes: #587 Kiri doesn't render UI
+- Fixes: #587 Piri doesn't render UI
 - Caused: none known
 - Caused by: -
 - Check: none
@@ -815,7 +815,7 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Check: `host-services-untouched`, `host-services-ssh-agent-mount`
 
 ### Engine: run containers on a hybrid cgroup tree such as stock WSL 2 (unreleased)
-- Fixes: #277 Windows: containers fail on a stock WSL2 — Kiri Linux boots a hybrid cgroup tree, so `kiri-init` exits 1
+- Fixes: #277 Windows: containers fail on a stock WSL2 — Piri Linux boots a hybrid cgroup tree, so `kiri-init` exits 1
 - Caused: none known
 - Caused by: -
 - Check: `wsl-hybrid-cgroup`
@@ -832,7 +832,7 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Caused by: -
 - Check: `import-empty-numbers`
 
-### Engine: `seccomp=unconfined` warns that Kiri's host boundary stays in place (unreleased)
+### Engine: `seccomp=unconfined` warns that Piri's host boundary stays in place (unreleased)
 - Fixes: #516 Apache Iggy can't start: the host-boundary filter blocks io_uring, and `seccomp=unconfined` / `--privileged` can't lift it
 - Caused: none known
 - Caused by: -
@@ -869,7 +869,7 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Check: none
 
 ### #430 Windows: hand docker_engine back to Docker Desktop before it starts (unreleased)
-- Fixes: #426 Windows: Docker Desktop fails to start ("Access is denied" on \.\pipe\docker_engine) while Kiri serves the pipe
+- Fixes: #426 Windows: Docker Desktop fails to start ("Access is denied" on \.\pipe\docker_engine) while Piri serves the pipe
 - Caused: none known
 - Caused by: -
 - Check: none
@@ -917,13 +917,13 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Check: `layer-same-path-retyped`
 
 ### #713 Windows: a wsl.exe that hangs after a wake is ended and docker is served on a new bridge (unreleased)
-- Fixes: #93 After long idle / Windows sleep, `docker` fails with "Kiri is stopped: press Start" and the bridge is not rebuilt; #395 Windows: leftovers from the WSL restart fix (#318)
+- Fixes: #93 After long idle / Windows sleep, `docker` fails with "Piri is stopped: press Start" and the bridge is not rebuilt; #395 Windows: leftovers from the WSL restart fix (#318)
 - Caused: none known
 - Caused by: #318 (for #395)
 - Check: none
 
 ### #709 Layers: set folder times faster on layers with many folders (unreleased)
-- Fixes: #676 Image layers: directories lose their modification time (every one shows when Kiri unpacked the layer)
+- Fixes: #676 Image layers: directories lose their modification time (every one shows when Piri unpacked the layer)
 - Caused: none known
 - Caused by: #677
 - Check: `import-dir-mtime`, `layer-dir-times-alpine`, `layer-dir-times-edges`, `layer-dir-times-cp-out`, `layer-dir-times-commit`
@@ -934,20 +934,20 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Caused by: #696
 - Check: `fwdrop-internet`, `fwdrop-user-network`, `fwdrop-rules`, `fwdrop-kept-apart`, `fwdrop-ufw-internet`, `fwdrop-ufw-reload`, `fwdrop-nft-warns`, `fwdrop-flush-rebuilt`, `fwdrop-ufw-rules`, `fwdrop-nft-advice-works`, `fwdrop-nft-warning-gone`
 
-### #700 Linux: Kiri's networks keep clear of Docker's, whichever engine starts first (unreleased)
+### #700 Linux: Piri's networks keep clear of Docker's, whichever engine starts first (unreleased)
 - Fixes: #489 Linux: default bridge takes 172.17.0.0/16 while docker0 already owns it — containers cannot reach their own gateway
 - Caused: none known
 - Caused by: -
 - Check: `taken-default-bridge-moves`, `taken-pool-network-moves`, `taken-user-subnet-refused`, `taken-stop`, `taken-by-other-bridges`, `taken-wake`, `taken-default-bridge-internet`
 
-### #704 Windows: docker brings Kiri back after WSL restarts, a wake or a dead bridge, and only a real Stop says Kiri is stopped (unreleased)
-- Fixes: #93 After long idle / Windows sleep, `docker` fails with "Kiri is stopped: press Start" and the bridge is not rebuilt
+### #704 Windows: docker brings Piri back after WSL restarts, a wake or a dead bridge, and only a real Stop says Piri is stopped (unreleased)
+- Fixes: #93 After long idle / Windows sleep, `docker` fails with "Piri is stopped: press Start" and the bridge is not rebuilt
 - Caused: none known
 - Caused by: -
 - Check: `engine-stopped-says-kiri-start`
 
 ### #677 Layers: directories keep the layer's modification time, as in Docker (unreleased)
-- Fixes: #676 Image layers: directories lose their modification time (every one shows when Kiri unpacked the layer)
+- Fixes: #676 Image layers: directories lose their modification time (every one shows when Piri unpacked the layer)
 - Caused: #709, walking each folder path from the layer root slowed first docker run on layers with 50,000 folders and kept the earlier mtime for duplicate path spellings (found benchmarking large layers)
 - Caused by: -
 - Check: `import-dir-mtime`, `layer-dir-times-alpine`, `layer-dir-times-edges`, `layer-dir-times-cp-out`, `layer-dir-times-commit`
@@ -1048,13 +1048,13 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Caused by: #621
 - Check: `kill-during-start`, `kill-stuck-start`
 
-### #644 Windows: a set-up Kiri opens its main window when WSL is slow to answer (unreleased)
-- Fixes: #427 Windows: Kiri opens on "Install WSL" when WSL is installed but slow to answer
+### #644 Windows: a set-up Piri opens its main window when WSL is slow to answer (unreleased)
+- Fixes: #427 Windows: Piri opens on "Install WSL" when WSL is installed but slow to answer
 - Caused: none known
 - Caused by: -
 - Check: none
 
-### #642 DNS: a container starts even when Kiri's listener on the network's gateway cannot be opened (unreleased)
+### #642 DNS: a container starts even when Piri's listener on the network's gateway cannot be opened (unreleased)
 - Fixes: #477 WSL 2 Linux host: user-defined bridge networks fail at gateway DNS bind (EINVAL)
 - Caused: none known
 - Caused by: -
@@ -1126,7 +1126,7 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Caused by: -
 - Check: `top-l`, `top-l-values`, `top-efl-cmd`, `top-sort`, `top-sort-k`, `top-width`, `top-title-refused`, `top-title-no-pid`
 
-### #624 DNS: a container can run its own server on port 53, and builds on Windows use Kiri's resolver (unreleased)
+### #624 DNS: a container can run its own server on port 53, and builds on Windows use Piri's resolver (unreleased)
 - Fixes: #209 Windows: docker build hangs when a RUN step needs network (BuildKit has no usable DNS)
 - Caused: none known
 - Caused by: -
@@ -1223,13 +1223,13 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Check: `machine-stop-again`, `machine-start-again`
 
 ### #588 Engine: eight Docker behaviour differences fixed (--volumes-from, --pid, docker top, exposed ports, connection close) (unreleased)
-- Fixes: #347 Engine: `--pid container:NAME` and `--pid host` are dropped without an error; #348 API: `docker top` ignores the ps arguments (`ps_args`); #423 Kiri reports a custom bridge name that it does not use; #440 Images: a damaged images.json is repaired without a warning, and the image made last drops out of the list; #450 Engine: `--volumes-from` is ignored without a word, so backups made with it are empty; #479 .NET Testcontainers 4.11.0 hangs after container-start 204 response on Kiri 0.2.1; #492 docker inspect leaves unpublished EXPOSE ports out of NetworkSettings.Ports, so Traefik's docker provider cannot find a container's port; #520 Daemon ignores `Connection: close` on Windows named pipe; Docker.DotNet / Testcontainers hang on 204 responses; #551 Engine exec inspect returns status code null for not finished commands
+- Fixes: #347 Engine: `--pid container:NAME` and `--pid host` are dropped without an error; #348 API: `docker top` ignores the ps arguments (`ps_args`); #423 Piri reports a custom bridge name that it does not use; #440 Images: a damaged images.json is repaired without a warning, and the image made last drops out of the list; #450 Engine: `--volumes-from` is ignored without a word, so backups made with it are empty; #479 .NET Testcontainers 4.11.0 hangs after container-start 204 response on Piri 0.2.1; #492 docker inspect leaves unpublished EXPOSE ports out of NetworkSettings.Ports, so Traefik's docker provider cannot find a container's port; #520 Daemon ignores `Connection: close` on Windows named pipe; Docker.DotNet / Testcontainers hang on 204 responses; #551 Engine exec inspect returns status code null for not finished commands
 - Caused: none known
 - Caused by: #242 (for #440)
 - Check: `connection-close-start`, `http10-start-closes`, `keep-alive-start-stays`, `connection-close-said`, `http10-ping-closes`, `pid-mode-inspect`, `pid-container-sees`, `pid-container-pid1`, `pid-host-sees-more`, `pid-own-default`, `pid-container-stopped`, `pid-container-unknown`, `bridge-name-refused`, `bridge-name-nothing-made`, `bridge-name-empty`, `port-exposed-null`, `port-exposed-stopped`, `volumes-from-running`, `volumes-from-ro`, `volumes-from-inspect`, `volumes-from-stopped`, `volumes-from-unknown`, `volumes-from-anon-kept`, `top-aux`, `top-aux-master`, `top-eo`, `top-eo-rss`, `top-ps-args-refused`, `ij-setup`, `ij-info-warns`, `ij-info-names-lost`, `ij-layers-kept`, `ij-layers-kept-next-start`, `ij-warning-gone`
 
 ### #584 Networks: a container can leave its first network, as with Docker (unreleased)
-- Fixes: #418 Kiri refuses to disconnect a container from its first network, and .NET Aspire (DCP) fails
+- Fixes: #418 Piri refuses to disconnect a container from its first network, and .NET Aspire (DCP) fails
 - Caused: none known
 - Caused by: -
 - Check: `leave-first-network`, `leave-first-inspect`, `leave-first-default-route`, `leave-first-dns`, `leave-first-no-eth1`, `leave-first-running-refused`, `leave-last-network`, `leave-last-reconnect`, `leave-first-network-rm`
@@ -1259,7 +1259,7 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Check: `filter-ancestor-tag`, `filter-ancestor-id`, `filter-ancestor-no-glob`
 
 ### #428 Engine: --add-host overrides host.docker.internal, as on Docker (unreleased)
-- Fixes: #425 `--add-host host.docker.internal:<ip>` is ignored: Kiri's own entry comes first in /etc/hosts
+- Fixes: #425 `--add-host host.docker.internal:<ip>` is ignored: Piri's own entry comes first in /etc/hosts
 - Caused: none known
 - Caused by: -
 - Check: `add-host-override`
@@ -1294,7 +1294,7 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Caused by: -
 - Check: none
 
-### #561 UI: First launch — a failed setup step waits in a checklist instead of closing Kiri (0.2.2)
+### #561 UI: First launch — a failed setup step waits in a checklist instead of closing Piri (0.2.2)
 - Fixes: no issue
 - Caused: none known
 - Caused by: -
@@ -1342,14 +1342,14 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Caused by: #491
 - Check: none
 
-### #505 Windows: launching Kiri at login no longer undoes a Stop (0.2.2)
-- Fixes: #394 Windows: launching Kiri at login undoes a Stop
+### #505 Windows: launching Piri at login no longer undoes a Stop (0.2.2)
+- Fixes: #394 Windows: launching Piri at login undoes a Stop
 - Caused: none known
 - Caused by: -
 - Check: none
 
 ### #491 Import: volumes, shared-network containers and digest-pinned images come across; a volume in use is not copied (0.2.2)
-- Fixes: #345 kiri import copies a volume while a running container is writing to it, and reports done; #375 kiri import: containers using --network container:<id> fail with "conflicting options: hostname and the network mode" and drop container options; #376 kiri import: volume import fails when source lacks 5 hardcoded helper images, and container import leaves empty volumes marked "Already in Kiri"; #377 kiri import: containers using digest-pinned untagged images (repo@sha256:...) fail with "No such image"
+- Fixes: #345 kiri import copies a volume while a running container is writing to it, and reports done; #375 kiri import: containers using --network container:<id> fail with "conflicting options: hostname and the network mode" and drop container options; #376 kiri import: volume import fails when source lacks 5 hardcoded helper images, and container import leaves empty volumes marked "Already in Piri"; #377 kiri import: containers using digest-pinned untagged images (repo@sha256:...) fail with "No such image"
 - Caused: #506, the volume-import helper was chosen by image name and author-set creation date rather than an official pull digest (found in a review of merges since 0.2.1)
 - Caused by: -
 - Check: none
@@ -1421,7 +1421,7 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Check: `info-system-time`
 
 ### #313 Fixes from reviewing the 0.2.2 merges: VM boot, docker rm, import and setup edge cases (0.2.2)
-- Fixes: #408 Kiri `import` command not working
+- Fixes: #408 Piri `import` command not working
 - Caused: none known
 - Caused by: #267, #306, #307, #312
 - Check: `crash-rm-frees-layer`, `created-rm-frees-layer`
@@ -1432,7 +1432,7 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Caused by: -
 - Check: `layer-hardlink-symlinks`
 
-### #390 Testcontainers' Mongo, and other exec-based containers, start on Kiri (0.2.2)
+### #390 Testcontainers' Mongo, and other exec-based containers, start on Piri (0.2.2)
 - Fixes: #387 exec start / attach answer 101 to clients that didn't ask to upgrade; Testcontainers reads no ExitCode
 - Caused: none known
 - Caused by: -
@@ -1475,7 +1475,7 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Check: none
 
 ### #318 Windows: Docker works again after WSL restarts (0.2.2)
-- Fixes: #93 After long idle / Windows sleep, `docker` fails with "Kiri is stopped: press Start" and the bridge is not rebuilt
+- Fixes: #93 After long idle / Windows sleep, `docker` fails with "Piri is stopped: press Start" and the bridge is not rebuilt
 - Caused: #395 (open; items 1 and 4 addressed in #713), four leftovers in the Windows WSL restart path: bridge stays on an old engine for a session, a dead socket waits 25 s per start, back-off errors outlast their cause, and Start's retry loop can hold the engine thread (filed after #318)
 - Caused by: -
 - Check: none
@@ -1487,7 +1487,7 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Check: `start-after-service-restart`
 
 ### #371 Security: seccomp profiles are applied, and the default filter matches Docker's (0.2.2)
-- Fixes: #130 Container security: custom seccomp profiles without weakening Kiri host isolation; #327 Default seccomp filter denies read-only adjtimex (modes=0); #48 Gaps against OrbStack: engine doesn't restart after update, docker build fails (buildkit layer not unpacked), no inotify on bind mounts, no default seccomp
+- Fixes: #130 Container security: custom seccomp profiles without weakening Piri host isolation; #327 Default seccomp filter denies read-only adjtimex (modes=0); #48 Gaps against OrbStack: engine doesn't restart after update, docker build fails (buildkit layer not unpacked), no inotify on bind mounts, no default seccomp
 - Caused: #396, adding the seccomp field to Process broke compilation of Process::for_test from #341 (found running cargo test -p kiri-init on Linux)
 - Caused by: -
 - Check: `seccomp-info`, `seccomp-custom-profile`, `seccomp-custom-rest-allowed`, `seccomp-bad-profile-refused`, `seccomp-bad-profile-says-why`, `seccomp-vsock-custom`, `seccomp-exec-profile`, `seccomp-privileged-keeps-profile`, `seccomp-profile-denying-seccomp-runs`, `seccomp-profile-killing-seccomp-runs`, `seccomp-overlapping-rules-higher-index-first`, `seccomp-profile-late-under-no-new-privileges`, `seccomp-profile-early-without-no-new-privileges`
@@ -1505,31 +1505,31 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Check: `bind-inotify`
 
 ### #321 One shared root mount per container, so docker cp never mounts it twice (0.2.2)
-- Fixes: #227 Linux: every `docker build` fails — Kiri's internal builder container cannot start (mount rootfs: Resource busy)
+- Fixes: #227 Linux: every `docker build` fails — Piri's internal builder container cannot start (mount rootfs: Resource busy)
 - Caused: none known
 - Caused by: -
 - Check: `cp-during-start-one-mount`, `cp-during-restart`, `failed-start-frees-root`, `cp-stopped-unmounts`
 
 ### #312 Containers start and commit correctly on kernels with overlayfs index on (Arch, CachyOS) (0.2.2)
-- Fixes: #227 Linux: every `docker build` fails — Kiri's internal builder container cannot start (mount rootfs: Resource busy); #246 buildx docker-container builder fails on first start: mount rootfs Resource busy (os error 16); #230 Linux: container overlay mounts leak across a daemon restart — nothing can start until manually unmounted
+- Fixes: #227 Linux: every `docker build` fails — Piri's internal builder container cannot start (mount rootfs: Resource busy); #246 buildx docker-container builder fails on first start: mount rootfs Resource busy (os error 16); #230 Linux: container overlay mounts leak across a daemon restart — nothing can start until manually unmounted
 - Caused: #313, two concurrent first mounts of a fresh container could mark its layer plain and mount with kernel defaults (found reviewing the 0.2.2 merges)
 - Caused by: -
 - Check: `commit-renamed-dir`, `cp-then-start`
 
-### #309 GET /distribution/{name}/json: image update checks (Watchtower, Arcane) work on Kiri (0.2.2)
+### #309 GET /distribution/{name}/json: image update checks (Watchtower, Arcane) work on Piri (0.2.2)
 - Fixes: #257 GET /distribution/{name}/json is missing, so image-update checks in Docker tools fail
 - Caused: none known
 - Caused by: -
 - Check: `distribution`, `distribution-missing`
 
-### #307 Opening Kiri from Finder no longer quits silently when a shell profile is a link to nothing (0.2.2)
-- Fixes: #250 macOS: launching Kiri from Finder/Dock exits silently (open returns 0), and the log records command="" instead of what failed; #457 App exits with "Permission denied (os error 13)" when ~/.zshrc / ~/.zprofile are read-only
+### #307 Opening Piri from Finder no longer quits silently when a shell profile is a link to nothing (0.2.2)
+- Fixes: #250 macOS: launching Piri from Finder/Dock exits silently (open returns 0), and the log records command="" instead of what failed; #457 App exits with "Permission denied (os error 13)" when ~/.zshrc / ~/.zprofile are read-only
 - Caused: #313, some setup steps still failed without naming the step, and unit tests wrote into ~/.kiri/logs (found reviewing the 0.2.2 merges)
 - Caused by: -
 - Check: none
 
 ### #306 kiri import: say plainly when OrbStack or Docker Desktop isn't running, and use whichever is (0.2.2)
-- Fixes: #266 kiri import --list fails on a fresh machine when the default source context does not exist; #408 Kiri `import` command not working
+- Fixes: #266 kiri import --list fails on a fresh machine when the default source context does not exist; #408 Piri `import` command not working
 - Caused: #313, kiri import --list with an item, unknown flags or --help ran a full import instead of showing usage (found reviewing the 0.2.2 merges)
 - Caused by: -
 - Check: none
@@ -1582,7 +1582,7 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Caused by: #181, #183
 - Check: `exit-126-not-executable`, `not-executable-msg`, `exit-127-missing-path`, `engine-stop`, `engine-stop-all-down`, `engine-stop-then-docker-stop`, `engine-start`, `engine-start-brings-back`, `engine-start-then-stop`, `engine-start-then-stop-none-run`, `engine-start-then-stop-refused`, `engine-start-again`, `engine-start-again-brings-back`, `ss-stop`, `ss-stop-all-down`, `ss-docker-stop-while-stopped`, `ss-start`, `ss-start-brings-back`, `ss-stop-again`, `ss-start-then-stop`, `ss-start-then-stop-none-run`, `ss-start-then-stop-refused`, `ss-restarted-start`, `ss-restarted-brings-back`, `ss-restarted-all-always`, `exit-127-missing`, `dir-msg`, `exec-dir-msg`, `no-shebang`, `missing-interpreter`, `exec-no-shebang`, `init-no-shebang`, `init-missing-interpreter`, `exit-126-exec`
 
-### #233 USB: devices Kiri waits for are listed, can be let go, and are never lost on a quick drop (0.2.1)
+### #233 USB: devices Piri waits for are listed, can be let go, and are never lost on a quick drop (0.2.1)
 - Fixes: no issue
 - Caused: none known
 - Caused by: #212
@@ -1608,7 +1608,7 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 
 ### #142 Containers: finish stopping before answering lifecycle requests (0.2.1)
 - Fixes: no issue
-- Caused: #216, making stop answer 304 when nothing is running left restarts held while Kiri was stopped uncancellable, and a stop racing a backoff restart still let the container start (found in follow-up testing)
+- Caused: #216, making stop answer 304 when nothing is running left restarts held while Piri was stopped uncancellable, and a stop racing a backoff restart still let the container start (found in follow-up testing)
 - Caused by: -
 - Check: `lifecycle-response-status`
 
@@ -1662,7 +1662,7 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 
 ### #181 Stop: the daemon stays up, so launchd stops restarting it every 10 s and Start works (0.2.1)
 - Fixes: #170 请看提交的报告
-- Caused: #234, starting held containers in a background thread without locking against Stop let Start followed quickly by Stop leave containers running while Kiri reported stopped
+- Caused: #234, starting held containers in a background thread without locking against Stop let Start followed quickly by Stop leave containers running while Piri reported stopped
 - Caused by: -
 - Check: none
 
@@ -1715,7 +1715,7 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Check: `stdio-reopen-nonroot`, `stdio-reopen-exec`, `stdio-dev-null-kept`
 
 ### #117 Windows: setup carries on after a failed engine step (0.2.0)
-- Fixes: #92 `setup.json` `done:false` leaves Kiri silently dead — no retry, engine never starts
+- Fixes: #92 `setup.json` `done:false` leaves Piri silently dead — no retry, engine never starts
 - Caused: none known
 - Caused by: -
 - Check: none
@@ -1864,7 +1864,7 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Caused by: -
 - Check: `vol-copyup-under-bind`
 
-### #34 e2e: test the engine under test, never the installed Kiri (0.1.18)
+### #34 e2e: test the engine under test, never the installed Piri (0.1.18)
 - Fixes: no issue
 - Caused: none known
 - Caused by: -
@@ -1912,7 +1912,7 @@ A log of every merged bug fix in Kiri, newest first, together with any later bug
 - Caused by: -
 - Check: `dns-default-bridge-gateway`, `dns-default-bridge-no-loopback`, `build-resolvconf`, `build-no-public-resolver`, `build-dns`
 
-### #11 Container DNS survives the Mac's VM resolver going down; a deleted Kiri hands docker build back (0.1.18)
+### #11 Container DNS survives the Mac's VM resolver going down; a deleted Piri hands docker build back (0.1.18)
 - Fixes: #27 Container DNS fails on Macs with Cisco Umbrella
 - Caused: none known
 - Caused by: -

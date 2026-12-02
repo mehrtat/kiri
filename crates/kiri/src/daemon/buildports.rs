@@ -1,4 +1,4 @@
-//! Kiri's engine as `kiri-forge worker`'s step runner, layer store and base
+//! Piri's engine as `kiri-forge worker`'s step runner, layer store and base
 //! image source, served over the framed JSON + `SCM_RIGHTS` Unix-socket RPC
 //! protocol (`crate::forge_rpc`).
 //!
@@ -270,7 +270,7 @@ impl MountedView {
     }
 }
 
-/// Kiri's engine as the builder worker's step runner, layer store and image source.
+/// Piri's engine as the builder worker's step runner, layer store and image source.
 pub struct Ports {
     engine: Arc<Engine>,
     known: Mutex<HashMap<String, Known>>,

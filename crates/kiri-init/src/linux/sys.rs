@@ -414,7 +414,7 @@ pub fn format_readonly_storage_error(kind: ReadOnlyKind, wsl: bool, host_process
             ReadOnlyKind::ReadOnly => "is mounted read-only (emergency_ro)",
         };
         format!(
-            "Kiri's WSL2 disk (ext4.vhdx) {state} after an unclean shutdown or filesystem error. \
+            "Piri's WSL2 disk (ext4.vhdx) {state} after an unclean shutdown or filesystem error. \
              To recover: 1) run `wsl --shutdown` in PowerShell; \
              2) attach the disk bare with `wsl --mount <path>\\ext4.vhdx --vhd --bare` (default `%LOCALAPPDATA%\\Kiri\\wsl\\kiri\\ext4.vhdx`); \
              3) from another Linux distro in WSL, find the device with `lsblk` and run `sudo e2fsck -f -y -D /dev/<disk>`, then `wsl --unmount`; \
@@ -423,19 +423,19 @@ pub fn format_readonly_storage_error(kind: ReadOnlyKind, wsl: bool, host_process
     } else if host_process {
         match kind {
             ReadOnlyKind::EmergencyRo => {
-                "Kiri's container storage filesystem (/var/lib/kiri) was remounted read-only by Linux (emergency_ro) after a filesystem error: check `dmesg` and run `fsck` to repair the filesystem, then restart Kiri.".to_owned()
+                "Piri's container storage filesystem (/var/lib/kiri) was remounted read-only by Linux (emergency_ro) after a filesystem error: check `dmesg` and run `fsck` to repair the filesystem, then restart Piri.".to_owned()
             }
             ReadOnlyKind::ReadOnly => {
-                "Kiri's container storage filesystem (/var/lib/kiri) is mounted read-only: check `dmesg` and mount options, or run `fsck` to repair the filesystem, then restart Kiri.".to_owned()
+                "Piri's container storage filesystem (/var/lib/kiri) is mounted read-only: check `dmesg` and mount options, or run `fsck` to repair the filesystem, then restart Piri.".to_owned()
             }
         }
     } else {
         match kind {
             ReadOnlyKind::EmergencyRo => {
-                "Kiri's container storage filesystem (/var/lib/kiri) was remounted read-only by Linux (emergency_ro) after a filesystem error: check `dmesg`, restart Kiri, or run `fsck` on the VM data disk.".to_owned()
+                "Piri's container storage filesystem (/var/lib/kiri) was remounted read-only by Linux (emergency_ro) after a filesystem error: check `dmesg`, restart Piri, or run `fsck` on the VM data disk.".to_owned()
             }
             ReadOnlyKind::ReadOnly => {
-                "Kiri's container storage filesystem (/var/lib/kiri) is mounted read-only: check `dmesg`, restart Kiri, or run `fsck` on the VM data disk.".to_owned()
+                "Piri's container storage filesystem (/var/lib/kiri) is mounted read-only: check `dmesg`, restart Piri, or run `fsck` on the VM data disk.".to_owned()
             }
         }
     }
@@ -604,7 +604,7 @@ pub fn unshare(flags: libc::c_int) -> io::Result<()> {
 /// over several lines (a key a `user:` named) never goes on, unhidden, over
 /// the lines after it.
 /// Each line break is one space; every other character stays as it is, so
-/// what Kiri hides in Logs finds the value as it is.
+/// what Piri hides in Logs finds the value as it is.
 pub fn one_line(s: &str) -> String {
     s.replace("\r\n", " ").replace(['\n', '\r'], " ")
 }

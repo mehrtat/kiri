@@ -1,4 +1,4 @@
-//! What Kiri's window costs this computer, for the status bar beside its
+//! What Piri's window costs this computer, for the status bar beside its
 //! version: memory and CPU of the window's process and the processes that
 //! draw its page (WebKit's on the Mac and Linux, WebView2's on Windows), not the
 //! engine's VM, which the status bar already shows. The Mac's window and
@@ -140,10 +140,10 @@ struct ProcRow {
 /// A candidate `C` with `ppid == P` is linked under `P` only when both `P` and
 /// `C` have known creation times and `C.start_time >= P.start_time`. That stops
 /// PID reuse from pulling an older unrelated process (and its subtree) into
-/// Kiri's usage when Windows reassigns its dead parent's PID to a Kiri child.
+/// Piri's usage when Windows reassigns its dead parent's PID to a Piri child.
 /// A candidate whose creation time cannot be read (`None`, such as an elevated
 /// or protected process that denies `PROCESS_QUERY_LIMITED_INFORMATION`) is
-/// excluded; Kiri's own children run as the same user and can always be
+/// excluded; Piri's own children run as the same user and can always be
 /// queried. `visited` guards against cycles when timestamps tie.
 #[cfg(any(windows, target_os = "linux", test))]
 fn descendants_with(root_pid: u32, links: &[(u32, u32)], mut start_time: impl FnMut(u32) -> Option<u64>) -> Vec<u32> {

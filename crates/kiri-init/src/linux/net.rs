@@ -160,7 +160,7 @@ impl Plug {
         }
     }
 
-    /// Whether the bridge has an IPv4 address: Kiri's resolver can listen
+    /// Whether the bridge has an IPv4 address: Piri's resolver can listen
     /// there, and the network offers an IPv4 gateway.
     pub fn bridge_has_ipv4(self) -> bool {
         !self.no_ipv4 && !self.no_gateway4
@@ -292,7 +292,7 @@ fn update_foreign_bridges() -> bool {
     }
 }
 
-/// Abstract Unix-domain socket name guarding Kiri's host networking (`kiri0`
+/// Abstract Unix-domain socket name guarding Piri's host networking (`kiri0`
 /// and `nft table ip/ip6 kiri`) within a Linux network namespace (#443).
 /// Abstract socket addresses are scoped per network namespace and released by
 /// the kernel automatically when the agent exits or crashes.
@@ -411,7 +411,7 @@ pub fn drain_netns_lock(fd: std::os::fd::RawFd) {
 }
 
 const NETNS_BUSY_MSG: &str =
-    "another Kiri engine is already running in this network namespace (for example in another WSL 2 distribution): stop it first";
+    "another Piri engine is already running in this network namespace (for example in another WSL 2 distribution): stop it first";
 const MAX_NETNS_LOCK_SLOTS: usize = 64;
 
 fn netns_slot_name(base: &[u8], idx: usize) -> Vec<u8> {
@@ -425,7 +425,7 @@ fn netns_slot_name(base: &[u8], idx: usize) -> Vec<u8> {
     }
 }
 
-/// Claims ownership of Kiri's bridge and firewall tables in the current Linux
+/// Claims ownership of Piri's bridge and firewall tables in the current Linux
 /// network namespace (#443). All WSL 2 distributions share one network
 /// namespace; refusing early prevents a second engine from overwriting
 /// `nft table ip kiri` or deleting `kiri0` when stopping.
@@ -481,7 +481,7 @@ fn claim_host_netns_on(
 }
 
 /// On a Linux host: claims the network namespace, enables IPv4 forwarding,
-/// detects foreign local bridges, installs Kiri's nftables table, and adapts
+/// detects foreign local bridges, installs Piri's nftables table, and adapts
 /// to any host firewall. Does not require a main-table default route at boot
 /// (policy-routed VPNs such as Tailscale or delayed interfaces work as routes
 /// appear).
@@ -506,13 +506,13 @@ pub fn firewall_events() -> Option<OwnedFd> {
 
 /// Linux host: a socket that hears of link and route changes so dynamic
 /// foreign bridges (`docker0`, `br-*`, `virbr*`) and default-route bridges
-/// stay current in Kiri's forward filters.
+/// stay current in Piri's forward filters.
 pub fn link_route_events() -> Option<OwnedFd> {
     netlink::link_route_events().inspect_err(|e| eprintln!("kiri-init: not watching host links/routes: {e}")).ok()
 }
 
 /// `firewall_events` heard of a change: reads it and brings the host's
-/// firewall, and Kiri's own tables, in line.
+/// firewall, and Piri's own tables, in line.
 pub fn firewall_changed(events: &OwnedFd) {
     netlink::drain(events);
     let foreign_changed = update_foreign_bridges();
@@ -523,7 +523,7 @@ pub fn firewall_changed(events: &OwnedFd) {
 }
 
 /// `link_route_events` heard a link or route change: updates foreign-bridge
-/// isolation and rebuilds Kiri's forward filters when the bridge set changed.
+/// isolation and rebuilds Piri's forward filters when the bridge set changed.
 pub fn link_route_changed(events: &OwnedFd) {
     netlink::drain(events);
     if update_foreign_bridges() {
@@ -543,7 +543,7 @@ fn rebuild_nat_all() {
     }
 }
 
-/// `firewall::sync`, with Kiri's own tables built again as last built when
+/// `firewall::sync`, with Piri's own tables built again as last built when
 /// it asks: a flush of the whole ruleset (`nft flush ruleset`, as
 /// nftables.service runs it) took them, and containers had no masquerade,
 /// no published ports and no forward filter keeping the LAN off their
@@ -568,12 +568,12 @@ fn through_firewall(why: firewall::Why) {
     });
 }
 
-/// What Kiri's IPv6 table was last built from (`install_nat6`), to build it
+/// What Piri's IPv6 table was last built from (`install_nat6`), to build it
 /// again after a flush.
 #[allow(clippy::type_complexity)]
 static NAT6: std::sync::Mutex<(Vec<([u8; 16], u8)>, Vec<String>)> = std::sync::Mutex::new((Vec::new(), Vec::new()));
 
-/// Rebuilds Kiri's IPv6 table from `subnets`/`bridges`, active `--internal`
+/// Rebuilds Piri's IPv6 table from `subnets`/`bridges`, active `--internal`
 /// bridges, and, in the VM, the loopback redirect and input guard for `HOST_RELAY_PORT`.
 fn refresh_nat6(subnets: &[([u8; 16], u8)], bridges: &[String]) -> io::Result<()> {
     let (redirect, dnat) = NAT
@@ -585,7 +585,7 @@ fn refresh_nat6(subnets: &[([u8; 16], u8)], bridges: &[String]) -> io::Result<()
     netlink::install_nat6(subnets, bridges, &internal, HOST_RELAY_PORT, redirect, &dnat)
 }
 
-/// What Kiri's IPv4 table was last built from, so it can be rebuilt when a
+/// What Piri's IPv4 table was last built from, so it can be rebuilt when a
 /// bridge comes or goes (the forward filter has a rule per bridge).
 struct Nat {
     uplink: i32,
@@ -693,7 +693,7 @@ pub fn egress_prefers_dns_relay(routes: &[netlink::EgressRule]) -> bool {
 }
 
 /// Updates the IPv4 CIDR rules redirected to (or exempted from) the host
-/// egress dialer and rebuilds Kiri's IPv4 nftables table.
+/// egress dialer and rebuilds Piri's IPv4 nftables table.
 pub fn set_egress_routes(routes: Vec<netlink::EgressRule>) -> io::Result<()> {
     *EGRESS_ROUTES.lock().unwrap_or_else(|e| e.into_inner()) = routes;
     refresh_nat()
@@ -705,7 +705,7 @@ fn egress_skip_subnets() -> Vec<([u8; 4], u8)> {
     egress_skip_from(up, &subs)
 }
 
-/// Builds Kiri's IPv4 table from `nat` and the bridges made so far, and
+/// Builds Piri's IPv4 table from `nat` and the bridges made so far, and
 /// keeps `nat` for `refresh_nat`. In the VM (`nat.redirect`), also installs
 /// the IPv6 `::1` loopback redirect and input guard on a best-effort basis.
 fn install_nat(nat: Nat) -> io::Result<()> {
@@ -764,7 +764,7 @@ fn install_nat(nat: Nat) -> io::Result<()> {
     r
 }
 
-/// Rebuilds Kiri's IPv4 table as last built, for the bridges there are now.
+/// Rebuilds Piri's IPv4 table as last built, for the bridges there are now.
 fn refresh_nat() -> io::Result<()> {
     let nat = NAT.lock().unwrap_or_else(|e| e.into_inner()).take();
     match nat {
@@ -877,7 +877,7 @@ pub fn publish(dnat: &[netlink::Dnat]) -> io::Result<()> {
     install_nat(Nat { uplink: index, redirect: false, dnat: dnat.to_vec(), gateway: [0; 4] })
 }
 
-/// Linux host: updates Kiri's nftables table after unpublishing a container's
+/// Linux host: updates Piri's nftables table after unpublishing a container's
 /// ports, even while `firewall::forwarding_blocked()` is true, so exiting
 /// containers never leave stale `output` DNAT rules behind when other
 /// containers remain published.
@@ -1261,7 +1261,7 @@ impl Bridges {
     }
 
     /// Creates the bridge (once) with its gateway address (and IPv6 one)
-    /// and brings it up, with its rules in Kiri's tables. All or nothing: on
+    /// and brings it up, with its rules in Piri's tables. All or nothing: on
     /// an error the bridge is gone again and not recorded, so the next
     /// container tries afresh rather than starting with half the rules.
     pub fn ensure_with(&mut self, name: &str, gateway: Option<[u8; 4]>, prefix: u8, v6: Option<Ip6>, internal: bool) -> io::Result<i32> {
@@ -1452,7 +1452,7 @@ fn ipv6_forwarding(on: bool) -> io::Result<()> {
 static MADE_BRIDGES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// Linux host, stopping: removes the bridges this agent brought up (only
-/// those: another engine's may share the network namespace) and Kiri's
+/// those: another engine's may share the network namespace) and Piri's
 /// nftables table, so nothing of the engine is left in the host's network.
 pub fn remove_host_network() {
     if !HOST_NETNS_CLAIMED.load(std::sync::atomic::Ordering::Acquire) {

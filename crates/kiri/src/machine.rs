@@ -3,7 +3,7 @@
 //! name and uid inside (and passwordless sudo), and the homes folder
 //! (`/Users` on a Mac, `/home` on Linux) at the same path as on the host.
 //! `kiri machine shell` opens a login shell in it. On Windows the commands
-//! run as root in Kiri's WSL distro (crates/kiri/src/wsl.rs), so the
+//! run as root in Piri's WSL distro (crates/kiri/src/wsl.rs), so the
 //! machine's user is root there.
 
 use std::io;
@@ -316,7 +316,7 @@ fn shell(name: &str, cmd: &[&str]) -> io::Result<()> {
     let mut c = Command::new(docker);
     // The engine the other machine commands use (client::socket(), so
     // KIRI_SOCKET too), as `kiri exec` does, not a docker context: with
-    // `--context kiri`, a second Kiri's machines (or any, once that context
+    // `--context kiri`, a second Piri's machines (or any, once that context
     // was removed or pointed elsewhere) were "No such container".
     c.env("DOCKER_HOST", format!("unix://{}", client::socket()?.display())).env_remove("DOCKER_CONTEXT");
     // SAFETY: isatty has no preconditions.

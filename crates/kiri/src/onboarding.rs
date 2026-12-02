@@ -30,7 +30,7 @@ fn kiri_bin() -> std::path::PathBuf {
 
 /// Each check's state for the page: "ok", "no" (fix it), "bad" (broken:
 /// fix it), "off" (can't tell until an earlier one passes) or "restart"
-/// (fixed, applies after signing in again). `ready` when Kiri can run
+/// (fixed, applies after signing in again). `ready` when Piri can run
 /// containers for this account; docker and builds are offered, not required
 /// (someone may keep docker on another engine on purpose).
 pub fn checks() -> serde_json::Value {
@@ -52,7 +52,7 @@ pub fn checks() -> serde_json::Value {
     let ready = installed && usable;
     // Setup is done when docker and builds pass too, or someone chose to
     // skip them (docker kept on another engine on purpose): until then
-    // the checklist stays and Open Kiri waits.
+    // the checklist stays and Open Piri waits.
     let skipped = skipped();
     let done = |k: &str, state: &str| state == "ok" || skipped.iter().any(|s| s == k);
     let complete = ready && done("docker", docker) && done("builds", builds);
@@ -135,7 +135,7 @@ pub fn fix(what: &str) -> io::Result<()> {
 fn host_access() -> io::Result<()> {
     // `sudo kiri setup`: root already, for the account that ran sudo.
     if is_root() {
-        let user = std::env::var("SUDO_USER").ok().filter(|u| !u.is_empty() && u != "root").ok_or_else(|| io::Error::other("as root, Kiri can't tell whose engine to set up: run `kiri setup` from that account (it asks for the password)"))?;
+        let user = std::env::var("SUDO_USER").ok().filter(|u| !u.is_empty() && u != "root").ok_or_else(|| io::Error::other("as root, Piri can't tell whose engine to set up: run `kiri setup` from that account (it asks for the password)"))?;
         return crate::hostaccess::run(std::slice::from_ref(&user)).map(|_| ());
     }
     pkexec_host_access(&[])
@@ -169,8 +169,8 @@ fn pkexec_host_access(flags: &[&str]) -> io::Result<()> {
     }
 }
 
-/// `docker` reaches Kiri: its current endpoint is Kiri's socket, or the
-/// standard socket that leads to it. Kiri's own `docker` (the package's
+/// `docker` reaches Piri: its current endpoint is Piri's socket, or the
+/// standard socket that leads to it. Piri's own `docker` (the package's
 /// wrapper) does unless someone chose another context.
 pub fn docker_uses_kiri() -> bool {
     let Some(docker) = crate::client::docker_cli() else { return false };
@@ -183,7 +183,7 @@ pub fn docker_uses_kiri() -> bool {
     }
 }
 
-/// Kiri's docker context (`kiri`, or a development flavor's), made if
+/// Piri's docker context (`kiri`, or a development flavor's), made if
 /// missing, as the current one.
 fn use_kiri() -> io::Result<()> {
     let docker = crate::client::docker_cli().ok_or_else(|| io::Error::other("no docker command here: install the kiri package (not kiri-lite) or docker's CLI"))?;
@@ -274,7 +274,7 @@ pub fn cli(args: &[String]) -> io::Result<()> {
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] | ["status"] => {}
         [verb @ ("skip" | "unskip"), what @ ("docker" | "builds")] => {
-            let path = settings_path().ok_or_else(|| io::Error::other("no home directory for Kiri's settings"))?;
+            let path = settings_path().ok_or_else(|| io::Error::other("no home directory for Piri's settings"))?;
             save_skipped(&path, skip(what, verb == "unskip"))?;
         }
         [what @ ("all" | "running" | "access" | "docker" | "builds")] => {
@@ -297,8 +297,8 @@ pub fn cli(args: &[String]) -> io::Result<()> {
 /// The checklist as text, each check with what to do about it.
 fn report(c: &serde_json::Value) -> String {
     let skipped: Vec<&str> = c["skipped"].as_array().into_iter().flatten().filter_map(|v| v.as_str()).collect();
-    let mut out = format!("Kiri setup for {}\n", c["user"].as_str().unwrap_or_default());
-    for (key, label) in [("engine", "engine installed"), ("running", "engine running"), ("access", "access"), ("docker", "docker uses Kiri"), ("builds", "Kiri's builder")] {
+    let mut out = format!("Piri setup for {}\n", c["user"].as_str().unwrap_or_default());
+    for (key, label) in [("engine", "engine installed"), ("running", "engine running"), ("access", "access"), ("docker", "docker uses Piri"), ("builds", "Piri's builder")] {
         let state = c["checks"][key].as_str().unwrap_or("off");
         let state = if state != "ok" && skipped.contains(&key) { "skipped" } else { state };
         let hint = match (key, state) {
@@ -313,7 +313,7 @@ fn report(c: &serde_json::Value) -> String {
     out.push_str(if c["complete"] == true {
         "Setup complete.\n"
     } else if c["ready"] == true {
-        "Kiri runs containers; the rest is optional (`kiri setup skip docker|builds` to leave one).\n"
+        "Piri runs containers; the rest is optional (`kiri setup skip docker|builds` to leave one).\n"
     } else {
         "Not done yet: kiri setup all\n"
     });
@@ -331,10 +331,10 @@ mod tests {
             "checks": {"engine": "ok", "running": "ok", "access": "restart", "docker": "no", "builds": "no"},
         });
         let r = report(&c);
-        assert!(r.starts_with("Kiri setup for sam\n"), "{r}");
+        assert!(r.starts_with("Piri setup for sam\n"), "{r}");
         assert!(r.contains("access             restart  log out and back in once"), "{r}");
-        assert!(r.contains("docker uses Kiri   no       kiri setup docker"), "{r}");
-        assert!(r.contains("Kiri's builder     skipped\n"), "{r}");
+        assert!(r.contains("docker uses Piri   no       kiri setup docker"), "{r}");
+        assert!(r.contains("Piri's builder     skipped\n"), "{r}");
         assert!(r.contains("engine running     ok\n"), "{r}");
         assert!(r.ends_with("the rest is optional (`kiri setup skip docker|builds` to leave one).\n"), "{r}");
         let none = serde_json::json!({"user": "sam", "ready": false, "complete": false, "skipped": [], "checks": {"engine": "no", "running": "no", "access": "off", "docker": "off", "builds": "off"}});

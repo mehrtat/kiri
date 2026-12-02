@@ -1,10 +1,10 @@
-//! Settings → Storage on Windows: where Kiri keeps its WSL 2 distro VHDX
+//! Settings → Storage on Windows: where Piri keeps its WSL 2 distro VHDX
 //! (`ext4.vhdx`), recorded in `%LOCALAPPDATA%\Kiri\storage.json` when changed
 //! from the default `%LOCALAPPDATA%\Kiri\wsl\<distro>`.
 //!
 //! Users who never change storage have no `storage.json` and zero behavior
 //! change. When a custom path is configured, it must hold `.kiri-storage`:
-//! if an external drive letter is unplugged or offline, Kiri refuses to
+//! if an external drive letter is unplugged or offline, Piri refuses to
 //! wipe or re-create an empty distro, surfaces `state: "unavailable"` in
 //! Settings → Storage, and offers Retry, Change…, or Reset to default.
 //!
@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 pub const FILE: &str = "storage.json";
 
 /// Written into a custom storage folder once a move completes so an offline
-/// drive or an unrelated non-empty folder is never mistaken for Kiri's data.
+/// drive or an unrelated non-empty folder is never mistaken for Piri's data.
 pub const MARKER: &str = ".kiri-storage";
 
 const MOVING: &str = ".kiri-moving";
@@ -308,7 +308,7 @@ impl Drop for PipeBlockGuard<'_> {
     }
 }
 
-/// Checks that Kiri can write at `dir`. When the chosen target directory does
+/// Checks that Piri can write at `dir`. When the chosen target directory does
 /// not exist yet (`creates_subdir == true`), `dir` may be a Windows drive root
 /// such as `C:\` whose default NTFS ACL grants non-elevated users
 /// `FILE_ADD_SUBDIRECTORY` (`CreateDirectory`) without root-level `FILE_ADD_FILE`
@@ -371,13 +371,13 @@ fn validate_target_with_near(
     }
     let target = PathBuf::from(trimmed);
     if same_path(current, &target) {
-        return Err(format!("Kiri's data is already in {}", target.display()));
+        return Err(format!("Piri's data is already in {}", target.display()));
     }
     if is_within(&target, current) {
-        return Err(format!("{} is inside Kiri's data folder {}: choose a folder outside it", target.display(), current.display()));
+        return Err(format!("{} is inside Piri's data folder {}: choose a folder outside it", target.display(), current.display()));
     }
     if is_within(current, &target) {
-        return Err(format!("Kiri's data folder {} is inside {}: choose another folder", current.display(), target.display()));
+        return Err(format!("Piri's data folder {} is inside {}: choose another folder", current.display(), target.display()));
     }
     let mut replaces = false;
     if target.symlink_metadata().is_ok() {
@@ -394,20 +394,20 @@ fn validate_target_with_near(
         if has_marker(&target) {
             replaces = others;
         } else if others {
-            return Err(format!("{} isn't empty and doesn't hold Kiri's data: choose an empty folder, or make a new one", target.display()));
+            return Err(format!("{} isn't empty and doesn't hold Piri's data: choose an empty folder, or make a new one", target.display()));
         }
     }
     let near = find_near(&target).ok_or_else(|| format!("{} isn't on any connected drive", target.display()))?;
     let fs = fs_type(near).map_err(|e| format!("{}: {e}", near.display()))?;
     if refused_fs(&fs) {
-        return Err(format!("{} is on a {fs} drive, which can't hold Kiri's WSL disk: choose a folder on an NTFS drive", target.display()));
+        return Err(format!("{} is on a {fs} drive, which can't hold Piri's WSL disk: choose a folder on an NTFS drive", target.display()));
     }
     let creates_subdir = !same_path(&target, near);
-    probe_write(near, creates_subdir).map_err(|e| format!("Kiri can't write in {}: {e}", near.display()))?;
+    probe_write(near, creates_subdir).map_err(|e| format!("Piri can't write in {}: {e}", near.display()))?;
     let needed = if copy { used_bytes + headroom(used_bytes) } else { headroom(0) };
     let free = free_bytes(near).map_err(|e| format!("{}: {e}", near.display()))?;
     if free < needed {
-        return Err(format!("{} has {} free, and Kiri's data needs {} there", near.display(), format_gb(free), format_gb(needed)));
+        return Err(format!("{} has {} free, and Piri's data needs {} there", near.display(), format_gb(free), format_gb(needed)));
     }
     Ok(Checked { needed, free, replaces })
 }
@@ -497,7 +497,7 @@ mod imp {
     }
 
     pub fn unavailable_message(missing: &Path) -> String {
-        format!("Kiri's data folder {} isn't available: connect its drive, or choose Settings → Storage → Reset to default", missing.display())
+        format!("Piri's data folder {} isn't available: connect its drive, or choose Settings → Storage → Reset to default", missing.display())
     }
 
     fn current_root() -> PathBuf {
@@ -681,7 +681,7 @@ mod imp {
         }
         let target = PathBuf::from(&target_str);
         if !GATE.begin_move() {
-            emit(notice("error", &tr("Kiri's data is moving already")));
+            emit(notice("error", &tr("Piri's data is moving already")));
             return;
         }
         if RECLAIMING.load(Ordering::SeqCst) {
@@ -695,7 +695,7 @@ mod imp {
 
         let result = (|| -> io::Result<Vec<String>> {
             // Query running containers and park the daemon (`POST /kiri/sleep`,
-            // NOT `POST /kiri/stop` which marks Kiri permanently stopped on
+            // NOT `POST /kiri/stop` which marks Piri permanently stopped on
             // both the daemon and `serve.rs`'s `on_external_stop` gate) BEFORE
             // blocking `\\.\pipe\kiri`.
             let running = if !was_stopped && !is_unavail && crate::client::alive_quick() {
@@ -717,7 +717,7 @@ mod imp {
 
             if is_unavail || fresh {
                 set_phase("switching", 0, 0);
-                // Switching to a fresh store on Kiri Linux: verify bundle before touching WSL.
+                // Switching to a fresh store on Piri Linux: verify bundle before touching WSL.
                 let tar = crate::setup::verified("kiri-linux.tar.gz")?;
                 let _ = wsl_run(&[std::ffi::OsStr::new("--unregister"), std::ffi::OsStr::new(&distro)]);
                 wsl_run(&[
@@ -766,7 +766,7 @@ mod imp {
                     m.error = None;
                 }
                 GATE.finish_move();
-                emit(notice("ok", &trf("Kiri's data moved to {path}", &[("path", &target.display().to_string())])));
+                emit(notice("ok", &trf("Piri's data moved to {path}", &[("path", &target.display().to_string())])));
                 emit_report();
                 send(Cmd::Refresh);
             }
@@ -889,19 +889,19 @@ mod imp {
     pub fn remove_old() {
         crate::win::spawn_logged("kiri-storage-rmold", || {
             if GATE.is_active() {
-                emit(notice("error", &tr("Kiri's data is moving already")));
+                emit(notice("error", &tr("Piri's data is moving already")));
                 return;
             }
             let Some(mut choice) = read() else { return };
             let Some(old) = choice.previous.clone() else { return };
             let current = current_root();
             if same_path(&old, &current) || is_within(&old, &current) || is_within(&current, &old) {
-                emit(notice("error", &format!("{} holds Kiri's data now", old.display())));
+                emit(notice("error", &format!("{} holds Piri's data now", old.display())));
                 return;
             }
             if old.exists() {
                 if !has_marker(&old) {
-                    emit(notice("error", &format!("{} doesn't look like Kiri's old data; remove it yourself if you're sure", old.display())));
+                    emit(notice("error", &format!("{} doesn't look like Piri's old data; remove it yourself if you're sure", old.display())));
                     return;
                 }
                 if let Err(e) = fs::remove_dir_all(&old) {
@@ -955,13 +955,13 @@ mod imp {
         }
     }
 
-    /// Reclaims unused space in Kiri's WSL 2 `ext4.vhdx` via `fstrim` + sparse
+    /// Reclaims unused space in Piri's WSL 2 `ext4.vhdx` via `fstrim` + sparse
     /// mode or offline VHDX compact, restarting the engine and previously
     /// running containers if offline compaction was needed.
     pub fn reclaim() {
         crate::win::spawn_logged("kiri-storage-reclaim", || {
                 if GATE.is_active() {
-                    emit(json!({"type": "storagereclaimed", "error": tr("Kiri's data is moving already")}).to_string());
+                    emit(json!({"type": "storagereclaimed", "error": tr("Piri's data is moving already")}).to_string());
                     return;
                 }
                 if RECLAIMING.swap(true, Ordering::SeqCst) {
@@ -976,7 +976,7 @@ mod imp {
                 }
                 let _guard = Guard;
                 if GATE.is_active() {
-                    emit(json!({"type": "storagereclaimed", "error": tr("Kiri's data is moving already")}).to_string());
+                    emit(json!({"type": "storagereclaimed", "error": tr("Piri's data is moving already")}).to_string());
                     return;
                 }
                 let t0 = std::time::Instant::now();
@@ -1142,7 +1142,7 @@ mod tests {
         assert!(validate_target(cur, r"relative\path", 0, true, ok_fs, plenty, writable).unwrap_err().contains("local drive path"));
         assert!(validate_target(cur, r"\\nas\share\kiri", 0, true, ok_fs, plenty, writable).unwrap_err().contains("local drive path"));
         assert!(validate_target(cur, r"c:\users\u\appdata\local\kiri\wsl\kiri", 0, true, ok_fs, plenty, writable).unwrap_err().contains("already in"));
-        assert!(validate_target(cur, r"C:\Users\u\AppData\Local\Kiri\wsl\kiri\sub", 0, true, ok_fs, plenty, writable).unwrap_err().contains("inside Kiri's data folder"));
+        assert!(validate_target(cur, r"C:\Users\u\AppData\Local\Kiri\wsl\kiri\sub", 0, true, ok_fs, plenty, writable).unwrap_err().contains("inside Piri's data folder"));
         assert!(validate_target(cur, r"C:\Users\u\AppData\Local\Kiri", 0, true, ok_fs, plenty, writable).unwrap_err().contains("is inside"));
         assert_eq!(headroom(10_000_000_000), 2_000_000_000);
         assert_eq!(reclaimable_bytes(Some(10_000_000_000), Some(10_000_000_000)), Some(0));

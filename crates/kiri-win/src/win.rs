@@ -35,7 +35,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, SendMessageTimeou
 const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
 
 /// What every script kiri-win runs gets before `-File <script>`: no
-/// profile, no prompts, and no execution policy in the way of Kiri's own
+/// profile, no prompts, and no execution policy in the way of Piri's own
 /// unsigned scripts.
 pub const PS_FILE: [&str; 5] = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"];
 
@@ -264,7 +264,7 @@ pub fn harden_dll_search() {
 pub const BUILD_ARCH: &str = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
 
 /// The PC's own processor, as Windows reports it even to a program running
-/// under emulation (an x64 Kiri on Windows on Arm): "arm64", "x64", or
+/// under emulation (an x64 Piri on Windows on Arm): "arm64", "x64", or
 /// None when Windows does not say.
 #[cfg(windows)]
 pub fn native_arch() -> Option<&'static str> {
@@ -281,10 +281,10 @@ pub fn native_arch() -> Option<&'static str> {
     }
 }
 
-/// Why this Kiri cannot set up on this PC, if it cannot: its Linux half is
+/// Why this Piri cannot set up on this PC, if it cannot: its Linux half is
 /// built for one architecture, and WSL2 runs the PC's own (an arm64
 /// kernel on Windows on Arm, with no x86-64 emulation inside its distros),
-/// and WSL's installer is per architecture too. An x64 Kiri does start on
+/// and WSL's installer is per architecture too. An x64 Piri does start on
 /// an Arm PC, under Windows' emulation, so it says which to install.
 #[cfg(windows)]
 pub fn arch_mismatch() -> Option<String> {
@@ -294,7 +294,7 @@ pub fn arch_mismatch() -> Option<String> {
 fn mismatch(build: &str, native: &str) -> Option<String> {
     (build != native).then(|| {
         let v = env!("CARGO_PKG_VERSION");
-        format!("This is Kiri for {build} PCs, and this PC is {native}: its Linux cannot run Kiri's {build} engine. Install Kiri-{v}-{}.msi instead.", if native == "arm64" { "arm64" } else { "x86_64" })
+        format!("This is Piri for {build} PCs, and this PC is {native}: its Linux cannot run Piri's {build} engine. Install Piri-{v}-{}.msi instead.", if native == "arm64" { "arm64" } else { "x86_64" })
     })
 }
 
@@ -345,7 +345,7 @@ mod tests {
         assert_eq!(super::mismatch("x64", "x64"), None);
         assert_eq!(super::mismatch("arm64", "arm64"), None);
         let m = super::mismatch("x64", "arm64").unwrap();
-        assert!(m.contains(&format!("Kiri-{}-arm64.msi", env!("CARGO_PKG_VERSION"))), "{m}");
+        assert!(m.contains(&format!("Piri-{}-arm64.msi", env!("CARGO_PKG_VERSION"))), "{m}");
         assert!(super::mismatch("arm64", "x64").unwrap().ends_with("-x86_64.msi instead."));
     }
 
@@ -433,7 +433,7 @@ pub fn free_bytes(path: &Path) -> Option<(String, u64)> {
     Some((root, free))
 }
 
-/// The drives Kiri Linux's disk may go on, each root (`D:\`) with its free
+/// The drives Piri Linux's disk may go on, each root (`D:\`) with its free
 /// bytes: fixed and NTFS or ReFS (what WSL keeps a disk on), and not on USB
 /// or an SD card, which Windows also calls fixed when it is a disk drive
 /// and which can be unplugged. Never a network or removable drive.

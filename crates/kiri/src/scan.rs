@@ -3,7 +3,7 @@
 //!
 //! Grype is downloaded on the first scan, at the pinned version and
 //! checksum (cli_pins.rs), with its vulnerability database (about 200 MB
-//! to download, 3 GB unpacked). It reads the image from Kiri's own store,
+//! to download, 3 GB unpacked). It reads the image from Piri's own store,
 //! through an OCI layout of hard links, so the VM isn't woken. Every scan
 //! is kept, under `scans/<image ID>/<unix time>` with a summary for the
 //! history list; the newest `KEEP` per image.
@@ -94,7 +94,7 @@ fn scan_times(dir: &Path) -> Vec<u64> {
     at
 }
 
-/// Grype's environment: its own database folder, no update nag, Kiri's proxy.
+/// Grype's environment: its own database folder, no update nag, Piri's proxy.
 fn command_in(root: &Path, args: &[&str]) -> Command {
     let mut c = Command::new(grype_in(root));
     c.args(args)
@@ -151,7 +151,7 @@ fn ensure_grype_in(root: &Path, progress: &mut dyn FnMut(u8)) -> io::Result<()> 
         let part = tmp.join("grype.tar.gz");
         crate::tools::download(&crate::tools::agent(), &grype_url(v), &part, progress)?;
         crate::tools::verify(&part, sum)?;
-        // busybox's tar in Kiri Linux; /bin/tar on Ubuntu, PATH / NixOS system profile on NixOS.
+        // busybox's tar in Piri Linux; /bin/tar on Ubuntu, PATH / NixOS system profile on NixOS.
         let tar = if cfg!(target_os = "macos") {
             PathBuf::from("/usr/bin/tar")
         } else {
@@ -659,9 +659,9 @@ EOF
 
         // Missing image gives a clear error.
         let missing = scan_in(&dir, "no-such-image:latest", &mut |_, _| {}).unwrap_err().to_string();
-        assert_eq!(missing, "no image no-such-image:latest in Kiri");
+        assert_eq!(missing, "no image no-such-image:latest in Piri");
         let missing_hist = history_in(&dir, "no-such-image:latest").unwrap_err().to_string();
-        assert_eq!(missing_hist, "no image no-such-image:latest in Kiri");
+        assert_eq!(missing_hist, "no image no-such-image:latest in Piri");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

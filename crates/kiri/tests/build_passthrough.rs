@@ -1,8 +1,8 @@
 //! `kiri build` with BuildKit as the builder is `docker build` exactly: the
-//! arguments as typed (less Kiri's own `--builder`/`--no-native`) and stdin
+//! arguments as typed (less Piri's own `--builder`/`--no-native`) and stdin
 //! untouched, with nothing of the build read or sent to the engine first,
 //! whichever way BuildKit was chosen (the flag, `KIRI_NATIVE_BUILD`, or the
-//! engine's setting). And when Kiri's own builder was chosen but the build
+//! engine's setting). And when Piri's own builder was chosen but the build
 //! goes to BuildKit after all, whatever was read from stdin reaches docker.
 //!
 //! The engine is a stand-in on a unix socket (`KIRI_SOCKET`) that records
@@ -175,7 +175,7 @@ fn build_argv(args: &[&str]) -> Vec<String> {
 /// `KIRI_NATIVE_BUILD`, and the engine's setting.
 fn buildkit_ways() -> Vec<(&'static str, Vec<&'static str>, Option<&'static str>, Engine)> {
     let off = Engine { native: false, build_answer: r#"{"native":"off"}"# };
-    // An engine set to Kiri's own builder: the flag and environment win over it.
+    // An engine set to Piri's own builder: the flag and environment win over it.
     let on = Engine { native: true, build_answer: r#"{"aux":{"ID":"sha256:native"}}"# };
     vec![
         ("--builder buildkit", vec!["--builder", "buildkit"], None, on),
@@ -244,7 +244,7 @@ fn with_buildkit_chosen_docker_gets_the_build_exactly_as_typed() {
     assert!(failed.is_empty(), "{} failures:\n{}", failed.len(), failed.join("\n"));
 }
 
-/// The engine was set to Kiri's own builder when asked, but answers that it
+/// The engine was set to Piri's own builder when asked, but answers that it
 /// is off (an older engine, or the setting changed): the Dockerfile read
 /// from stdin goes to docker.
 #[test]
@@ -359,7 +359,7 @@ fn run_kiri_custom(
 
 /// #1065: When `docker buildx version` fails on the `docker` CLI, `kiri build`
 /// discovers `docker-buildx` in `cliPluginsExtraDirs` (`$DOCKER_CONFIG/config.json`)
-/// and in Kiri's own bundled `Contents/Resources/bin/cli-plugins`, forwarding
+/// and in Piri's own bundled `Contents/Resources/bin/cli-plugins`, forwarding
 /// `--secret` cleanly, and prints a clear error when missing everywhere.
 #[test]
 fn fallback_discovers_buildx_in_extra_dirs_and_bundled_plugins_or_reports_clearly() {
@@ -410,7 +410,7 @@ fn fallback_discovers_buildx_in_extra_dirs_and_bundled_plugins_or_reports_clearl
     assert!(argv.contains(&"--pull".to_owned()), "{argv:?}");
     assert_eq!(std::fs::read(env.out.join("secret")).unwrap(), b"super-secret-token");
 
-    // 3. `docker-buildx` only in Kiri's own bundled `Contents/Resources/bin/cli-plugins`
+    // 3. `docker-buildx` only in Piri's own bundled `Contents/Resources/bin/cli-plugins`
     //    beside `~/.kiri/bin/docker -> .../Contents/Resources/bin/docker`, with empty
     //    `~/.docker/cli-plugins` and no `cliPluginsExtraDirs`: fallback still succeeds!
     let app_bin = env.dir.join("Kiri.app/Contents/Resources/bin");

@@ -1,8 +1,8 @@
-//! Kiri Lite's docker CLI, Compose and buildx. Kiri.app bundles them; Kiri
+//! Piri Lite's docker CLI, Compose and buildx. Kiri.app bundles them; Piri
 //! Lite downloads the same pinned versions (cli_pins.rs) on first launch
 //! into `~/Library/Application Support/Kiri/cli`, checks each against its
 //! SHA-256 before anything is put in place, and moves it there atomically.
-//! Downloads go through Kiri's proxy settings (Settings → Network).
+//! Downloads go through Piri's proxy settings (Settings → Network).
 
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use crate::cli_pins::LinuxArch;
 use crate::cli_pins::MacArch;
 
-/// Where Kiri Lite keeps the tools.
+/// Where Piri Lite keeps the tools.
 pub fn dir() -> io::Result<PathBuf> {
     Ok(kiri_image::Store::default_root()?.join("cli"))
 }
@@ -26,7 +26,7 @@ pub fn installed() -> bool {
     dir().is_ok_and(|d| FILES.iter().all(|f| d.join(f).is_file()))
 }
 
-/// Whether this is Kiri Lite: the app bundle without the bundled CLI.
+/// Whether this is Piri Lite: the app bundle without the bundled CLI.
 pub fn lite() -> bool {
     std::env::current_exe()
         .ok()
@@ -395,7 +395,7 @@ fn replace_symlink(target: &Path, link: &Path) -> io::Result<()> {
 
 /// Installs the pinned Linux `docker` CLI, `docker-compose`, and `docker-buildx`
 /// under `opts.root`, verifying every download against `cli_pins.rs` SHA-256
-/// before unpacking or placing it on disk. Returns `Ok(true)` if Kiri's CLI was
+/// before unpacking or placing it on disk. Returns `Ok(true)` if Piri's CLI was
 /// installed/linked, or `Ok(false)` when `--if-missing` found a working
 /// external `docker` CLI already on `PATH`.
 #[cfg(any(target_os = "linux", test))]

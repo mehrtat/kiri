@@ -53,7 +53,7 @@ pub(super) const ICON_PNG: &[u8] = include_bytes!("../../../../brand/icon/png/pi
 /// the sidebar section to open on.
 pub fn run(autostart: bool, view: Option<String>) -> io::Result<()> {
     // The desktop file's name, before GTK starts: on Wayland it's the window's
-    // app id, which is how the dock finds Kiri's launcher and icon.
+    // app id, which is how the dock finds Piri's launcher and icon.
     glib::set_prgname(Some("kiri"));
     gtk::init().map_err(|e| io::Error::other(format!("no display to open the window on ({e})")))?;
     let (tx, rx) = mpsc::channel();
@@ -330,7 +330,7 @@ pub(super) fn eval(js: String) {
     });
 }
 
-/// Shows the window again (from the tray's click or Open Kiri), making the
+/// Shows the window again (from the tray's click or Open Piri), making the
 /// page again if closing the window let go of it.
 pub(super) fn show() {
     glib::MainContext::default().invoke(|| {

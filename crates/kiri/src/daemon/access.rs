@@ -1147,7 +1147,7 @@ impl AclState {
 enum PeerSubject {
     HostUser(u32),
     /// Containerized client on `docker.container.sock` verified to belong to a
-    /// live Kiri container cgroup and holding `gid`, whose numeric `uid` had no
+    /// live Piri container cgroup and holding `gid`, whose numeric `uid` had no
     /// host account at connect time (#127). Retains `uid` so sweeps re-verify
     /// both group GID validity (with `DIRECTORY_MISS_GRACE`) and host user
     /// absence.
@@ -1594,7 +1594,7 @@ impl Gate {
 
     /// Checks a new connection on `docker.container.sock`: admits host group
     /// members as usual, and also admits containerized clients inside a live
-    /// Kiri container cgroup holding the access group's GID whose numeric UID
+    /// Piri container cgroup holding the access group's GID whose numeric UID
     /// has no host account (#127).
     pub fn admit_container(
         self: &Arc<Self>,

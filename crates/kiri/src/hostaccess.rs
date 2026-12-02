@@ -15,7 +15,7 @@
 //! engine, after the package was upgraded), and waits for it to answer.
 //!
 //! Exit status: 0 done; 10 done, but this system keeps no access lists, so
-//! `user` must log out and back in once before Kiri lets them in.
+//! `user` must log out and back in once before Piri lets them in.
 
 use std::io;
 use std::os::unix::net::UnixStream;
@@ -112,15 +112,15 @@ fn run_with(
     start_engine()?;
     match grant_acl(group) {
         Ok(_) => {
-            emit(&format!("{user} can use Kiri now"));
+            emit(&format!("{user} can use Piri now"));
             Ok(0)
         }
         Err(e) if crate::daemon::access::unsupported(&e) => {
-            emit(&format!("{user} can use Kiri after logging out and back in (this system keeps no access lists)"));
+            emit(&format!("{user} can use Piri after logging out and back in (this system keeps no access lists)"));
             Ok(SIGN_IN_AGAIN)
         }
         Err(e) if crate::daemon::access::acl_too_large(&e) => {
-            emit(&format!("{user} can use Kiri after logging out and back in (the {group} group has too many members for the socket access list)"));
+            emit(&format!("{user} can use Piri after logging out and back in (the {group} group has too many members for the socket access list)"));
             Ok(SIGN_IN_AGAIN)
         }
         Err(e) => Err(io::Error::other(format!("couldn't give {user} the socket: {e}"))),
@@ -184,7 +184,7 @@ fn engine(restart: bool) -> io::Result<()> {
         }
         std::thread::sleep(Duration::from_millis(200));
     }
-    Err(io::Error::other("Kiri's engine didn't start: journalctl -u kiri says why"))
+    Err(io::Error::other("Piri's engine didn't start: journalctl -u kiri says why"))
 }
 
 fn answers() -> bool {
@@ -320,7 +320,7 @@ mod tests {
         .unwrap();
         assert_eq!(status, 0);
         assert_eq!(*added.lock().unwrap(), vec![("kcanon349@corp.example".into(), "kiri".into())]);
-        assert_eq!(lines, vec!["KCanon349 is in the kiri group", "KCanon349 can use Kiri now"]);
+        assert_eq!(lines, vec!["KCanon349 is in the kiri group", "KCanon349 can use Piri now"]);
 
         for (err_no, expected_substr) in [(libc::EOPNOTSUPP, "keeps no access lists"), (libc::ENOSPC, "too many members")] {
             let mut out = Vec::<String>::new();
@@ -338,7 +338,7 @@ mod tests {
             .unwrap();
             assert_eq!(code, SIGN_IN_AGAIN);
             assert_eq!(out.len(), 1);
-            assert!(out[0].starts_with("KCanon349 can use Kiri after logging out"), "got: {}", out[0]);
+            assert!(out[0].starts_with("KCanon349 can use Piri after logging out"), "got: {}", out[0]);
             assert!(out[0].contains(expected_substr), "got: {}", out[0]);
             assert!(!out[0].contains("kcanon349@corp.example"), "must not print resolved record: {}", out[0]);
         }

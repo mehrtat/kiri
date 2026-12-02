@@ -109,7 +109,7 @@ static HUB: std::sync::OnceLock<Arc<Hub>> = std::sync::OnceLock::new();
 /// told so, rather than having its connection simply closed.
 static SETUP_PENDING: AtomicBool = AtomicBool::new(false);
 
-/// User explicitly stopped Kiri (Stop in the window or tray): mirrored at
+/// User explicitly stopped Piri (Stop in the window or tray): mirrored at
 /// `%LOCALAPPDATA%\Kiri\stopped` so `kiri-win.exe` does not respawn `wsl.exe`
 /// in the background until Start or `kiri start` (`POST /kiri/wake`).
 static STOPPED: crate::refuse::StoppedGate = crate::refuse::StoppedGate::new();
@@ -129,12 +129,12 @@ pub fn init_stopped() {
     }
 }
 
-/// Whether Kiri is stopped on the Windows side and must not spawn `wsl.exe`.
+/// Whether Piri is stopped on the Windows side and must not spawn `wsl.exe`.
 pub fn is_stopped() -> bool {
     STOPPED.is_stopped()
 }
 
-/// Marks Kiri stopped or running on the Windows side, keeping
+/// Marks Piri stopped or running on the Windows side, keeping
 /// `%LOCALAPPDATA%\Kiri\stopped` in sync, and returns the new transition
 /// generation.
 pub fn set_stopped(stopped: bool) -> u64 {
@@ -148,7 +148,7 @@ pub fn set_stopped(stopped: bool) -> u64 {
     g
 }
 
-/// Whether `seq` is still the active stop transition and Kiri remains stopped.
+/// Whether `seq` is still the active stop transition and Piri remains stopped.
 pub fn is_stop_seq_current(seq: u64) -> bool {
     STOPPED.is_stopped() && STOP_GEN.load(Ordering::SeqCst) == seq
 }
@@ -165,7 +165,7 @@ pub fn set_setup_pending(pending: bool) {
     SETUP_PENDING.store(pending, Ordering::SeqCst);
 }
 
-const SETUP_UNFINISHED: &str = "Kiri's setup isn't finished: open Kiri to finish it";
+const SETUP_UNFINISHED: &str = "Piri's setup isn't finished: open Piri to finish it";
 
 fn setup_pending() -> bool {
     SETUP_PENDING.load(Ordering::SeqCst)
@@ -207,13 +207,13 @@ fn refuse_client(pipe: &Pipe, prefetched: Option<&[u8]>, message: &str) -> bool 
 }
 
 /// Docker's own pipe. docker-py, the Go and Java SDKs, Testcontainers and
-/// IDE plugins open it without reading docker contexts, so Kiri serves it
+/// IDE plugins open it without reading docker contexts, so Piri serves it
 /// too while no other engine does.
 pub const DOCKER_ENGINE: &str = r"\\.\pipe\docker_engine";
 
 /// Processes that serve docker_engine themselves: while one runs, the pipe
-/// is theirs, and Kiri lets go of it (Docker Desktop cannot start its own
-/// while any instance of Kiri's is open).
+/// is theirs, and Piri lets go of it (Docker Desktop cannot start its own
+/// while any instance of Piri's is open).
 const OTHER_ENGINES: &[&str] = &["Docker Desktop.exe", "com.docker.backend.exe", "dockerd.exe", "Rancher Desktop.exe"];
 
 static DOCKER_ENGINE_OWNER: std::sync::LazyLock<Mutex<Option<crate::dockerctx::Endpoint>>> = std::sync::LazyLock::new(|| Mutex::new(None));
@@ -356,7 +356,7 @@ fn docker_engine(hub: &Arc<Hub>) {
                 continue;
             }
         };
-        set_docker_engine_owner(crate::dockerctx::Endpoint::Kiri);
+        set_docker_engine_owner(crate::dockerctx::Endpoint::Piri);
         say(format!("serving {DOCKER_ENGINE} as well (no other engine has it)"));
         if !is_stopped() {
             crate::relay::ensure_started();
@@ -377,9 +377,9 @@ fn docker_engine(hub: &Arc<Hub>) {
     }
 }
 
-/// How often Kiri looks for another engine while it serves docker_engine.
+/// How often Piri looks for another engine while it serves docker_engine.
 /// Docker Desktop's backend creates the pipe about 0.4 s after Docker
-/// Desktop starts, and gives up if an instance of Kiri's is open then.
+/// Desktop starts, and gives up if an instance of Piri's is open then.
 const ENGINE_CHECK: Duration = Duration::from_millis(100);
 /// How many fast ticks between PID-reuse scans (200 ms, within Docker
 /// Desktop's ~0.4 s pipe-creation window).
@@ -1253,7 +1253,7 @@ where
             }
             Err(e) => log(&format!("{name} connect: {e}")),
         }
-        // Every instance in use: wait for a client to go, as for Kiri's pipe.
+        // Every instance in use: wait for a client to go, as for Piri's pipe.
         pipe = loop {
             if lock.lock().unwrap_or_else(PoisonError::into_inner).stop {
                 break 'serve;
@@ -1562,7 +1562,7 @@ impl Hub {
     fn stop(&self) -> bool {
         let Some(b) = self.current.lock().unwrap_or_else(PoisonError::into_inner).take() else { return false };
         b.retired.store(true, Ordering::SeqCst);
-        b.kill("Kiri stopped");
+        b.kill("Piri stopped");
         true
     }
 
@@ -1575,13 +1575,13 @@ impl Hub {
             return Err(io::Error::new(io::ErrorKind::NotConnected, crate::refuse::STOPPED));
         }
         let cfg = self.cfg.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        // Until setup has made Kiri's Linux there is nothing to bridge to.
+        // Until setup has made Piri's Linux there is nothing to bridge to.
         if cfg.distro.is_none() {
-            return Err(io::Error::new(io::ErrorKind::NotConnected, "Kiri is not set up yet"));
+            return Err(io::Error::new(io::ErrorKind::NotConnected, "Piri is not set up yet"));
         }
         // Never boot WSL while storage is moving or its custom drive is offline.
         if crate::storage::moving() {
-            return Err(io::Error::new(io::ErrorKind::NotConnected, "Kiri is moving its data"));
+            return Err(io::Error::new(io::ErrorKind::NotConnected, "Piri is moving its data"));
         }
         if let Some(missing) = crate::storage::unavailable() {
             return Err(io::Error::new(io::ErrorKind::NotConnected, crate::storage::unavailable_message(&missing)));
@@ -1876,7 +1876,7 @@ impl Bridge {
                 return Answer::Gone;
             }
             if self.started.elapsed() > limits.hello {
-                return Answer::No(format!("wsl.exe was started {} s ago and Kiri's Linux has not answered", self.started.elapsed().as_secs()));
+                return Answer::No(format!("wsl.exe was started {} s ago and Piri's Linux has not answered", self.started.elapsed().as_secs()));
             }
             thread::sleep(Duration::from_millis(5));
         }
@@ -1893,7 +1893,7 @@ impl Bridge {
                 return Answer::Gone;
             }
             if began.elapsed() > limits.ping {
-                return Answer::No(format!("its wsl.exe runs, but Kiri's Linux did not answer in {} s", limits.ping.as_secs()));
+                return Answer::No(format!("its wsl.exe runs, but Piri's Linux did not answer in {} s", limits.ping.as_secs()));
             }
             thread::sleep(Duration::from_millis(2));
         }
@@ -1949,7 +1949,7 @@ fn serve_shared(hub: &Hub, pipe: Arc<Pipe>) {
     let flush = FlushOnDrop(pipe);
     let pipe = &flush.0;
     if crate::storage::moving() {
-        if refuse_new(pipe, "Kiri is moving its data to another folder: try again when Settings → Storage says it's done") {
+        if refuse_new(pipe, "Piri is moving its data to another folder: try again when Settings → Storage says it's done") {
             linger(pipe);
         }
         return;
@@ -1971,7 +1971,7 @@ fn serve_shared(hub: &Hub, pipe: Arc<Pipe>) {
         first.truncate(n);
         match STOPPED.inspect_request(&first, stopped_marker().as_deref()) {
             crate::refuse::GateDecision::Wake => {
-                log("pipe: POST /kiri/wake received while stopped; waking Kiri");
+                log("pipe: POST /kiri/wake received while stopped; waking Piri");
                 STOP_GEN.fetch_add(1, Ordering::SeqCst);
                 *hub.silent.lock().unwrap_or_else(PoisonError::into_inner) = None;
                 let _ = hub.retire();
@@ -2044,7 +2044,7 @@ fn serve_shared(hub: &Hub, pipe: Arc<Pipe>) {
                     }
                 } else {
                     log(&format!("bridge: {e}"));
-                    refuse_client(pipe, prefetched.as_deref(), &message(Some(&format!("WSL did not start Kiri's Linux ({e})"))))
+                    refuse_client(pipe, prefetched.as_deref(), &message(Some(&format!("WSL did not start Piri's Linux ({e})"))))
                 };
                 if answered {
                     linger(pipe);
@@ -2085,7 +2085,7 @@ fn serve_shared(hub: &Hub, pipe: Arc<Pipe>) {
             silent += 1;
             dying_since = Instant::now();
             if silent >= SILENT_MOST {
-                let why = format!("WSL is not answering (wsl.exe ran {silent} times, {} s in all, and Kiri's Linux said nothing)", began.elapsed().as_secs());
+                let why = format!("WSL is not answering (wsl.exe ran {silent} times, {} s in all, and Piri's Linux said nothing)", began.elapsed().as_secs());
                 // Logged once for the clients that waited together.
                 let mut told = hub.silent.lock().unwrap_or_else(PoisonError::into_inner);
                 if !told.as_ref().is_some_and(|(at, _)| at.elapsed() < hub.limits.told_hold) {
@@ -2131,7 +2131,7 @@ fn serve_shared(hub: &Hub, pipe: Arc<Pipe>) {
         }
         if gave_up(dying_since.elapsed()) {
             log(&format!("bridge: kept stopping as soon as it started, for {} s; told the docker client", BRIDGE_WAIT.as_secs()));
-            if refuse_client(pipe, prefetched.as_deref(), &message(Some("Kiri's Linux in WSL kept stopping as the command came in"))) {
+            if refuse_client(pipe, prefetched.as_deref(), &message(Some("Piri's Linux in WSL kept stopping as the command came in"))) {
                 linger(pipe);
             }
             return;
@@ -2527,7 +2527,7 @@ mod tests {
         (Arc::new(Hub::new(cfg, Box::new(move |_| Ok(next(n.fetch_add(1, Ordering::SeqCst)))), limits())), started)
     }
 
-    /// One docker client's request through `hub`, as over Kiri's pipe:
+    /// One docker client's request through `hub`, as over Piri's pipe:
     /// what it read back, and how long that took. Panics after 20 s
     /// without an end, where the client once waited for good.
     fn request(hub: &Arc<Hub>) -> (String, Duration) {
@@ -2724,7 +2724,7 @@ mod tests {
     }
 
     /// Another engine can create the pipe as its first instance soon after
-    /// it starts, though a client of Kiri's is connected and never closes.
+    /// it starts, though a client of Piri's is connected and never closes.
     #[test]
     fn hands_the_pipe_back_with_a_client_connected() {
         let name = format!(r"\\.\pipe\kiri-test-handover-{}", std::process::id());
@@ -3733,7 +3733,7 @@ mod tests {
     ///    is reported as a WSL bridge failure (not "engine did not start") and
     ///    marked dead so the next request spawns a fresh bridge.
     /// 3. `STOP_GEN` prevents an earlier `POST /kiri/stop` sequence from
-    ///    re-stopping Kiri after a subsequent `POST /kiri/wake` (`kiri engine restart`).
+    ///    re-stopping Piri after a subsequent `POST /kiri/wake` (`kiri engine restart`).
     #[test]
     fn half_closed_completed_replies_send_close_and_exhausted_bridge_is_retired() {
         let (output, mut out) = std::io::pipe().unwrap();
@@ -3827,7 +3827,7 @@ mod tests {
             let mut reply = Vec::new();
             let _ = (&client).read_to_end(&mut reply);
             let text = String::from_utf8_lossy(&reply);
-            assert!(text.contains("Kiri's WSL bridge failed"), "{text}");
+            assert!(text.contains("Piri's WSL bridge failed"), "{text}");
             assert!(!text.contains("engine did not start"), "{text}");
         }
         assert!(first_check.dead.load(Ordering::SeqCst), "exhausted bridge must be marked dead");

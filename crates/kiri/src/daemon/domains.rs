@@ -344,8 +344,8 @@ pub fn reset_offline() -> Result<serde_json::Value, String> {
     reset_offline_at(&path, |k| env_port(k.var()))
 }
 
-/// Whether this engine has router ports of its own: Kiri Dev starts its
-/// routers only then, leaving 80 and 443 to the installed Kiri.
+/// Whether this engine has router ports of its own: Piri Dev starts its
+/// routers only then, leaving 80 and 443 to the installed Piri.
 pub fn own_ports() -> bool {
     env_port(Kind::Http.var()).is_some() || settings_path().is_some_and(|p| p.exists())
 }
@@ -360,7 +360,7 @@ pub fn report() -> serde_json::Value {
         v[kind.key()] = serde_json::json!({
             "port": r.as_ref().map_or(kind.port(), |r| r.port),
             "default": kind.default(),
-            // Off: no router (its port was taken at start, or Kiri Dev
+            // Off: no router (its port was taken at start, or Piri Dev
             // without ports of its own). Running but not serving: it
             // stepped aside for a container.
             "running": r.is_some(),
@@ -436,9 +436,9 @@ fn move_routers(engine: &Arc<Engine>, http: u16, https: u16) -> Result<(), Strin
 }
 
 /// The routers' ports with nothing saved, as the daemon starts them: the
-/// environment's, else 80 and 443; `None` for a test copy (Kiri Dev, Kiri
+/// environment's, else 80 and 443; `None` for a test copy (Piri Dev, Piri
 /// Repro...) without KIRI_HTTP_PORT, which starts none and so never takes
-/// 80 and 443 from the installed Kiri.
+/// 80 and 443 from the installed Piri.
 fn default_ports(dev: bool, env: impl Fn(Kind) -> Option<u16>) -> Option<(u16, u16)> {
     if dev && env(Kind::Http).is_none() {
         return None;
@@ -533,7 +533,7 @@ fn route(client: &mut impl ReadWrite, engine: &Engine, scheme: &str) -> io::Resu
             String::new()
         };
         let body = format!(
-            "<!doctype html><meta charset=utf-8><title>Kiri</title><body style=\"font:15px -apple-system,sans-serif;margin:40px\">\
+            "<!doctype html><meta charset=utf-8><title>Piri</title><body style=\"font:15px -apple-system,sans-serif;margin:40px\">\
              <h1>No running container for {}</h1>{running}",
             escape(&host),
         );
@@ -544,7 +544,7 @@ fn route(client: &mut impl ReadWrite, engine: &Engine, scheme: &str) -> io::Resu
     match engine.relay_to(target.ip, port) {
         Ok(g) => Ok(Some((head, g))),
         Err(e) => {
-            respond(client, 502, "Bad Gateway", &format!("Kiri could not reach the container: {}", escape(&e.to_string())))?;
+            respond(client, 502, "Bad Gateway", &format!("Piri could not reach the container: {}", escape(&e.to_string())))?;
             Ok(None)
         }
     }
@@ -775,9 +775,9 @@ fn escape(s: &str) -> String {
 mod tests {
     use super::{candidates, choose, default_ports, Kind, Target};
 
-    /// Back to the start: Kiri's routers return to 80 and 443 (or the
+    /// Back to the start: Piri's routers return to 80 and 443 (or the
     /// environment's ports); a test copy's stop, unless the environment
-    /// gives it ports, so it never takes 80 and 443 from Kiri.
+    /// gives it ports, so it never takes 80 and 443 from Piri.
     #[test]
     fn reset_puts_back_the_ports_a_start_would_use() {
         let none = |_: Kind| None;

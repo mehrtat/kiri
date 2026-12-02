@@ -1,4 +1,4 @@
-//! Wire protocol between the Kiri host and the guest agent.
+//! Wire protocol between the Piri host and the guest agent.
 //!
 //! Every frame is `len: u32 LE | kind: u16 LE | payload`, where `len` counts
 //! `kind` plus `payload`. Encoding writes into a caller-owned buffer and
@@ -110,7 +110,7 @@ pub struct ProtocolMismatch {
 
 impl core::fmt::Display for ProtocolMismatch {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "the VM agent speaks protocol {}, this Kiri speaks {PROTOCOL}: quit Kiri and open it again", self.agent)
+        write!(f, "the VM agent speaks protocol {}, this Piri speaks {PROTOCOL}: quit Piri and open it again", self.agent)
     }
 }
 
@@ -818,7 +818,7 @@ pub mod net_opts {
     /// `nogw4=1`: the bridge has no IPv4 address (`gateway_mode_ipv4=isolated`
     /// on an internal network), so the host isn't on the network. The
     /// container keeps its own address; it has no default route anyway, and
-    /// asks Kiri's resolver at 127.0.0.11, as nothing listens on the gateway.
+    /// asks Piri's resolver at 127.0.0.11, as nothing listens on the gateway.
     pub const NO_GATEWAY4: &str = "nogw4";
     /// `noicc=1`: the network has `com.docker.network.bridge.enable_icc=false`:
     /// the container's bridge port is isolated, so it reaches no other

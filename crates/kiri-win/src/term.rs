@@ -1,7 +1,7 @@
 //! The built-in terminal's shells on Windows: each tab or pane is a shell
 //! on its own ConPTY (Windows' pseudo console), in the user's folder, with
-//! Kiri's tools first on the PATH. PowerShell 7, Windows PowerShell, cmd,
-//! and each WSL distro except Kiri's own. What goes to and from the page is
+//! Piri's tools first on the PATH. PowerShell 7, Windows PowerShell, cmd,
+//! and each WSL distro except Piri's own. What goes to and from the page is
 //! in termwire.rs, shared with the Mac and Linux (crates/kiri/src/ui/term.rs).
 
 use std::collections::HashMap;
@@ -330,7 +330,7 @@ fn host_shells() -> Vec<Shell> {
 /// The shells this PC has, the first one the default.
 fn shells() -> Vec<Shell> {
     let mut list = host_shells();
-    // Kiri's own distro runs the engine; Docker Desktop's aren't for logging into.
+    // Piri's own distro runs the engine; Docker Desktop's aren't for logging into.
     for d in crate::setup::distros().unwrap_or_default() {
         let lower = d.to_ascii_lowercase();
         if !lower.starts_with("kiri") && !lower.starts_with("docker-desktop") && d.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) {
@@ -352,7 +352,7 @@ fn command_line(id: &str) -> String {
     }
 }
 
-/// This process's environment with Kiri's tools first on the PATH, as a
+/// This process's environment with Piri's tools first on the PATH, as a
 /// CreateProcessW block: `name=value` UTF-16 strings, sorted, each ending
 /// in a NUL, and one more NUL at the end.
 fn environment() -> Vec<u16> {
@@ -651,7 +651,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "runs the real docker login (Kiri's docker.exe), which reaches Docker's sign-in service"]
+    #[ignore = "runs the real docker login (Piri's docker.exe), which reaches Docker's sign-in service"]
     fn live_docker_login_shows_its_device_code_on_a_captured_console() {
         let docker = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join(r"Kiri\bin\docker.exe");
         let dir = std::env::temp_dir().join(format!("kiri-weblogin-{}", std::process::id()));

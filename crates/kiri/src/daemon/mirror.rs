@@ -1,11 +1,11 @@
-//! Kiri's images as a registry, for its BuildKit: `FROM myapp:dev` (an
+//! Piri's images as a registry, for its BuildKit: `FROM myapp:dev` (an
 //! image built or loaded here, never pushed) works as it does with Docker.
 //!
 //! A read-only registry API on 127.0.0.1, which containers reach at
 //! host.docker.internal. buildkitd.toml names it as a mirror of every
-//! registry Kiri has images from; a mirror that answers 404 is skipped, so
+//! registry Piri has images from; a mirror that answers 404 is skipped, so
 //! anything not here comes from the registry itself. A tag a registry
-//! published is not answered here even when Kiri holds it: the registry,
+//! published is not answered here even when Piri holds it: the registry,
 //! not this machine, knows which platforms it has (see `lookup`).
 //! Paths carry a secret
 //! (`/v2/<token>/<registry>/<repo>/…`), so other local users can't read
@@ -137,7 +137,7 @@ pub fn start(engine: &Arc<Engine>) {
     }
 }
 
-/// buildkitd.toml lines: this mirror for every registry Kiri has images
+/// buildkitd.toml lines: this mirror for every registry Piri has images
 /// from (Docker Hub always), over plain HTTP.
 #[cfg(target_os = "linux")]
 fn mirror_host(networks: &super::network::Networks) -> String {
@@ -206,7 +206,7 @@ struct Table {
 }
 
 /// The table for `registry`, made if it isn't there yet: BuildKit refuses a
-/// buildkitd.toml that names one twice, and Kiri's own mirror, daemon.json's
+/// buildkitd.toml that names one twice, and Piri's own mirror, daemon.json's
 /// mirrors and its insecure hosts may all cover the same one.
 fn table<'a>(tables: &'a mut Vec<(String, Table)>, registry: &str) -> &'a mut Table {
     let i = match tables.iter().position(|(r, _)| r == registry) {
@@ -369,7 +369,7 @@ pub fn config_for(engine: &Engine, c: &kiri_image::RegistryConfig, names: &[Stri
 
 /// daemon.json's part of buildkitd.toml, so a build reaches each registry
 /// the way a pull does. Its Docker Hub mirrors (the usable ones:
-/// `RegistryConfig::mirror_allowed`) come after Kiri's own mirror, which
+/// `RegistryConfig::mirror_allowed`) come after Piri's own mirror, which
 /// serves images built or loaded here and answers 404 for everything else.
 ///
 /// BuildKit (util/resolver) reads `http` and `insecure` together: both set
@@ -849,7 +849,7 @@ fn handle_load<R: BufRead, W: Write>(
     };
     let base = format!("/v2/load/{}/image", slot.nonce);
 
-    // HEAD /blobs/<digest>: dedup check for blobs already in Kiri's store.
+    // HEAD /blobs/<digest>: dedup check for blobs already in Piri's store.
     if method == "HEAD" && let Some(digest) = sub.strip_prefix("blobs/") {
         let Ok(hex) = kiri_image::store::digest_hex(digest) else {
             head(w, "400 Bad Request", "", 0)?;
@@ -1013,7 +1013,7 @@ fn handle_load<R: BufRead, W: Write>(
         return w.flush();
     }
 
-    // PUT /manifests/<ref>: commit image(s) into Kiri's store.
+    // PUT /manifests/<ref>: commit image(s) into Piri's store.
     if method == "PUT" && let Some(reference) = sub.strip_prefix("manifests/") && !reference.contains('/') {
         send_continue(w)?;
         let mut body = Vec::new();
@@ -1185,7 +1185,7 @@ fn stored_manifest(store: &kiri_image::Store, digest: &str) -> Option<(Vec<u8>, 
     })
 }
 
-/// An image's manifest as Kiri serves it, and its digest.
+/// An image's manifest as Piri serves it, and its digest.
 fn manifest(store: &kiri_image::Store, i: &Image) -> Option<(Vec<u8>, String)> {
     let config_size = std::fs::metadata(store.blob_path(&i.config_digest).ok()?).ok()?.len();
     let m = json!({
@@ -1216,7 +1216,7 @@ fn parse(path: &str, token: &str) -> Option<(String, String, bool, String)> {
 /// registry has (built, loaded, committed: its digest is its config's), which
 /// is the one thing a build cannot get anywhere else. An image a registry
 /// published is left to that registry, which knows every platform of the tag;
-/// answering with the one platform Kiri pulled would hide the rest.
+/// answering with the one platform Piri pulled would hide the rest.
 fn serve_tag(i: &Image) -> bool {
     i.repo_digest().is_none()
 }
@@ -1244,7 +1244,7 @@ fn lookup(store: &kiri_image::Store, path: &str, token: &str) -> Option<Found> {
             // Serve the exact raw manifest or multi-arch index bytes saved
             // during `docker pull` when an image in this repository owns that
             // digest, so digest-pinned builds (`FROM repo:tag@sha256:…` or
-            // `FROM repo@sha256:…`) verify cleanly from Kiri's store (#288, #330).
+            // `FROM repo@sha256:…`) verify cleanly from Piri's store (#288, #330).
             if raw_pin.is_some()
                 && let Some((b, mt)) = stored_manifest(store, &reference)
             {
@@ -1256,7 +1256,7 @@ fn lookup(store: &kiri_image::Store, path: &str, token: &str) -> Option<Found> {
                 .map(|(b, d)| Found::Manifest(b, OCI_MANIFEST.to_owned(), d));
         }
         let wanted = Reference::parse(&format!("{registry}/{repo}:{reference}")).ok()?.short();
-        // A tag a registry published is the registry's to answer: Kiri holds
+        // A tag a registry published is the registry's to answer: Piri holds
         // the one platform it pulled, and serving that says the tag has no
         // other, so a build for another platform takes these binaries and
         // fails on them (issue #57). 404 here makes the builder skip this

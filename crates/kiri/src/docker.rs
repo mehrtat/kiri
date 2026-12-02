@@ -1,5 +1,5 @@
 //! `kiri ps`, `kiri run`, `kiri compose up`…: Docker's own commands, run
-//! by the docker CLI against Kiri's daemon, whatever docker context is
+//! by the docker CLI against Piri's daemon, whatever docker context is
 //! selected. `kiri run -d --name web nginx` is `docker --context kiri run
 //! -d --name web nginx`.
 
@@ -18,7 +18,7 @@ pub const COMMANDS: &[&str] = &[
     "run", "save", "search", "start", "stats", "stop", "system", "tag", "top", "unpause", "update", "version", "volume", "wait",
 ];
 
-/// `kiri update` is two commands. Alone or with `--check` it updates Kiri;
+/// `kiri update` is two commands. Alone or with `--check` it updates Piri;
 /// with anything else it is Docker's `update`, which always names a
 /// container (`kiri update --memory 256m web`).
 #[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
@@ -37,7 +37,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
     Err(command(args)?.exec())
 }
 
-/// `docker <args>` against Kiri's daemon, as [`run`] runs it.
+/// `docker <args>` against Piri's daemon, as [`run`] runs it.
 #[cfg(unix)]
 pub fn command(args: &[String]) -> io::Result<std::process::Command> {
     let first = args.first().map(String::as_str);
@@ -66,7 +66,7 @@ pub fn command(args: &[String]) -> io::Result<std::process::Command> {
         }
         c
     } else {
-        let docker = docker.ok_or_else(|| io::Error::other("no docker CLI found; open Kiri once to set it up"))?;
+        let docker = docker.ok_or_else(|| io::Error::other("no docker CLI found; open Piri once to set it up"))?;
         let mut c = std::process::Command::new(docker);
         c.args(args);
         c
@@ -74,7 +74,7 @@ pub fn command(args: &[String]) -> io::Result<std::process::Command> {
     cmd.env("DOCKER_HOST", format!("unix://{}", socket.display())).env_remove("DOCKER_CONTEXT");
     // With DOCKER_HOST and no context, buildx would pick the endpoint's own
     // docker-driver builder, which needs BuildKit inside the engine: name
-    // Kiri's, if buildx knows it (the window sets it up) and the person
+    // Piri's, if buildx knows it (the window sets it up) and the person
     // hasn't picked one.
     if std::env::var_os("BUILDX_BUILDER").is_none()
         && !has_builder_arg(args)
@@ -88,7 +88,7 @@ pub fn command(args: &[String]) -> io::Result<std::process::Command> {
     Ok(cmd)
 }
 
-/// On Windows: Kiri's docker.exe, beside this kiri.exe in
+/// On Windows: Piri's docker.exe, beside this kiri.exe in
 /// %LOCALAPPDATA%\Kiri\bin (else one on PATH), with the `kiri` context
 /// setup made, which reaches the engine in WSL through kiri-win's pipe.
 /// Exits with docker's exit code.
@@ -112,7 +112,7 @@ pub fn run_with_stdin(args: &[String], stdin_bytes: Option<&[u8]>) -> io::Result
     }
     let mut child = cmd
         .spawn()
-        .map_err(|e| io::Error::other(format!("could not run docker.exe ({e}); open Kiri once to set it up")))?;
+        .map_err(|e| io::Error::other(format!("could not run docker.exe ({e}); open Piri once to set it up")))?;
     if let (Some(bytes), Some(mut child_in)) = (stdin_bytes, child.stdin.take()) {
         let _ = child_in.write_all(bytes);
     }
@@ -126,8 +126,8 @@ pub fn run_with_stdin(args: &[String], stdin_bytes: Option<&[u8]>) -> io::Result
 /// builder: the engine's classic API serves it in the same BuildKit, but
 /// the CLI stops at BuildKit's options ("unknown flag") and clones a Git
 /// context here, by its own rules and through this machine's names. With
-/// the plugin but without Kiri's builder, buildx picks the engine's own
-/// docker-driver builder, which Kiri does not serve: every build fails.
+/// the plugin but without Piri's builder, buildx picks the engine's own
+/// docker-driver builder, which Piri does not serve: every build fails.
 #[cfg(unix)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StandaloneInvoke {
@@ -177,7 +177,7 @@ pub fn buildkit_missing_for(needs: Option<&str>, explicit_builder: bool) -> Opti
     let docker = client::docker_cli();
     let backend = resolve_buildx(docker.as_deref());
     if docker.is_none() && backend.is_none() {
-        return Some("no docker CLI or docker-buildx plugin found; open Kiri once (or run `kiri setup`) to set it up".into());
+        return Some("no docker CLI or docker-buildx plugin found; open Piri once (or run `kiri setup`) to set it up".into());
     }
     let builder = explicit_builder
         || std::env::var_os("BUILDX_BUILDER").is_some()
@@ -353,7 +353,7 @@ fn extra_bundled_plugin_dirs() -> Vec<std::path::PathBuf> {
             out.push(dir.join("../libexec/kiri/cli-plugins"));
         }
         // The package's own folders, unless the caller named the system's: a
-        // test (or a person) that does must not find the installed Kiri's.
+        // test (or a person) that does must not find the installed Piri's.
         if std::env::var_os("KIRI_CLI_PLUGIN_SYSTEM_DIRS").is_none() {
             for p in ["/usr/local/lib/kiri/cli/cli-plugins", "/usr/libexec/kiri/cli-plugins", "/usr/lib/kiri/cli-plugins"] {
                 out.push(std::path::PathBuf::from(p));
@@ -406,7 +406,7 @@ fn buildkit_gap(docker: &std::path::Path, buildx: bool, builder: bool, needs: Op
     let (b, c) = (crate::builds::BUILDER.get(), crate::flavor::CONTEXT.get());
     if buildx && !builder {
         return Some(format!(
-            "buildx has no builder `{b}` (`kiri setup` makes it; by hand: docker context create {c} --docker host=unix://<Kiri's socket>, then docker buildx create --name {b} --driver docker-container --driver-opt default-load=true {c})"
+            "buildx has no builder `{b}` (`kiri setup` makes it; by hand: docker context create {c} --docker host=unix://<Piri's socket>, then docker buildx create --name {b} --driver docker-container --driver-opt default-load=true {c})"
         ));
     }
     match needs {

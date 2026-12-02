@@ -1,5 +1,5 @@
 //! What the Mac's `setup`, `update` and `import` do for the window, as Linux
-//! does it: the package manager installs and updates Kiri, the engine is a
+//! does it: the package manager installs and updates Piri, the engine is a
 //! system service, and there is no OrbStack to import from.
 
 /// Why the window can't reach the engine, and what to do about it.
@@ -7,10 +7,10 @@ pub fn engine_down() -> std::io::Error {
     let socket = std::path::Path::new(crate::client::SERVICE_SOCKET);
     std::io::Error::other(match std::os::unix::net::UnixStream::connect(socket) {
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-            "This session can't reach Kiri yet: log out and back in once, so your account's new kiri group applies"
+            "This session can't reach Piri yet: log out and back in once, so your account's new kiri group applies"
         }
-        _ if socket.exists() => "Kiri's engine isn't answering: sudo systemctl restart kiri",
-        _ => "Kiri's engine isn't running: sudo systemctl enable --now kiri",
+        _ if socket.exists() => "Piri's engine isn't answering: sudo systemctl restart kiri",
+        _ => "Piri's engine isn't running: sudo systemctl enable --now kiri",
     })
 }
 
@@ -22,7 +22,7 @@ pub mod setup {
         Ok(())
     }
 
-    /// `docker build` through Kiri's BuildKit builder, as on the Mac (needs
+    /// `docker build` through Piri's BuildKit builder, as on the Mac (needs
     /// the docker-buildx package, which the .deb pulls in).
     pub use crate::builds::ensure_builder;
 
@@ -34,7 +34,7 @@ pub mod setup {
         Ok(())
     }
 
-    /// Where Kiri's daemon listens on Linux (`KIRI_SOCKET` or `/run/kiri/docker.sock`).
+    /// Where Piri's daemon listens on Linux (`KIRI_SOCKET` or `/run/kiri/docker.sock`).
     pub fn socket_path() -> std::path::PathBuf {
         std::env::var_os("KIRI_SOCKET").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from(crate::client::SERVICE_SOCKET))
     }
@@ -60,7 +60,7 @@ pub mod setup {
         None
     }
 
-    /// Whether `docker` resolves to Kiri's packaged wrapper while no context
+    /// Whether `docker` resolves to Piri's packaged wrapper while no context
     /// is stored in config.json (`DOCKER_HOST` / `DOCKER_CONTEXT` handled first).
     fn wrapper_active() -> bool {
         let Some(docker) = crate::client::docker_cli() else { return false };
@@ -78,7 +78,7 @@ pub mod setup {
         cfg.get("currentContext").and_then(|v| v.as_str()).is_none()
     }
 
-    /// What plain `docker` uses on Linux, factoring in Kiri's wrapper script.
+    /// What plain `docker` uses on Linux, factoring in Piri's wrapper script.
     pub fn current_cli(endpoint: &crate::dockerctx::Endpoint) -> crate::dockerctx::Cli {
         let ours = format!("unix://{}", socket_path().display());
         let mut cli = crate::dockerctx::current_cli(crate::flavor::CONTEXT.get(), &[&ours], endpoint);
@@ -88,7 +88,7 @@ pub mod setup {
         cli
     }
 
-    /// Which engine plain `docker` uses: Kiri's context (created if missing),
+    /// Which engine plain `docker` uses: Piri's context (created if missing),
     /// "default", or another existing context, preserving logins and plugins.
     pub fn use_context(name: &str) -> io::Result<()> {
         let dir = crate::dockerctx::docker_dir().ok_or_else(|| io::Error::other("HOME is not set"))?;
@@ -121,7 +121,7 @@ pub mod update {
     use std::path::PathBuf;
     use std::sync::atomic::AtomicBool;
 
-    const BY_APT: &str = "on Linux, Kiri updates with your other packages (apt or dnf)";
+    const BY_APT: &str = "on Linux, Piri updates with your other packages (apt or dnf)";
 
     #[derive(serde::Serialize)]
     pub struct Release {

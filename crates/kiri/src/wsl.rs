@@ -1,7 +1,7 @@
 //! `kiri k8s`, `kiri machine`, `kiri diag`, `kiri usb`, `kiri domains`,
 //! `kiri registry`, `kiri scan` and `kiri storage` on Windows (and the
 //! engine's half of `kiri doctor`, doctor.rs): the engine's own
-//! commands, run by the Linux `kiri` in the WSL distro Kiri's engine lives
+//! commands, run by the Linux `kiri` in the WSL distro Piri's engine lives
 //! in, as the engine runs (root, with its HOME), so it finds the daemon's
 //! socket and store. `kiri diag report [--out PATH]` writes the report file
 //! directly to the Windows filesystem (rather than inside the WSL Linux
@@ -18,7 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// The commands passed to the engine in WSL.
 pub const COMMANDS: &[&str] = &["k8s", "machine", "diag", "usb", "domains", "registry", "scan", "storage"];
 
-/// In Kiri Linux, kiri-start wakes the engine if it isn't up (`domains` skips
+/// In Piri Linux, kiri-start wakes the engine if it isn't up (`domains` skips
 /// waking so `kiri domains` reports when stopped and `set`/`reset` edit
 /// saved ports offline, #744); in a distro of the user's own, systemd or
 /// wsl.conf runs it.
@@ -183,7 +183,7 @@ fn diag_report(rest: &[String]) -> io::Result<bool> {
         Some(p) => p,
         None => default_windows_report_out()?,
     };
-    let distro = distro().ok_or_else(|| io::Error::other("Kiri isn't set up yet. Open Kiri from the Start menu first"))?;
+    let distro = distro().ok_or_else(|| io::Error::other("Piri isn't set up yet. Open Piri from the Start menu first"))?;
     let system = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
     let mut cmd = Command::new(system.join("System32").join("wsl.exe"));
     cmd.args(["-d", &distro, "-u", "root", "-e", "sh", "-c", REPORT_SCRIPT, "kiri"]);
@@ -200,7 +200,7 @@ fn diag_report(rest: &[String]) -> io::Result<bool> {
     }
     let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
     if text.trim().is_empty() {
-        text = format!("Kiri diagnostics report\nVersion: {}\n", env!("CARGO_PKG_VERSION"));
+        text = format!("Piri diagnostics report\nVersion: {}\n", env!("CARGO_PKG_VERSION"));
     }
     text.push_str(&windows_ui_log_section());
     let text = redact_windows_home(&text);
@@ -295,13 +295,13 @@ pub(crate) fn post_over_stream(mut stream: impl Read + Write, endpoint: &str) ->
     let mut r = BufReader::new(stream);
     let mut status_line = String::new();
     if r.read_line(&mut status_line)? == 0 {
-        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "Kiri closed the connection without answering"));
+        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "Piri closed the connection without answering"));
     }
     let status: u16 = status_line
         .split_whitespace()
         .nth(1)
         .and_then(|s| s.parse().ok())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Kiri is not answering"))?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Piri is not answering"))?;
     let mut content_len: Option<usize> = None;
     let mut chunked = false;
     let mut line = String::new();
@@ -369,13 +369,13 @@ pub(crate) fn get_json_over_stream(mut stream: impl Read + Write, endpoint: &str
     let mut r = BufReader::new(stream);
     let mut status_line = String::new();
     if r.read_line(&mut status_line)? == 0 {
-        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "Kiri closed the connection without answering"));
+        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "Piri closed the connection without answering"));
     }
     let status: u16 = status_line
         .split_whitespace()
         .nth(1)
         .and_then(|s| s.parse().ok())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Kiri is not answering"))?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Piri is not answering"))?;
     let mut content_len: Option<usize> = None;
     let mut chunked = false;
     let mut line = String::new();
@@ -514,7 +514,7 @@ pub(crate) fn help_for(args: &[String]) -> Option<&'static str> {
         return None;
     }
     match cmd {
-        "start" => Some("usage: kiri start                 start Kiri after a Stop (the window's Start)"),
+        "start" => Some("usage: kiri start                 start Piri after a Stop (the window's Start)"),
         "k8s" if sub.first().map(String::as_str) == Some("set") => Some(
             "usage: kiri k8s set [--lan on|off] [--tls-san NAME,…] [--port N] [--version TAG|default] [--k3s-arg ARG]… [--clear-k3s-args]",
         ),
@@ -954,7 +954,7 @@ pub(crate) fn clean_cd_dir(cwd: &Path) -> Option<String> {
     None
 }
 
-/// Runs `kiri <args>` inside Kiri's WSL distro with optional Windows `--cd`,
+/// Runs `kiri <args>` inside Piri's WSL distro with optional Windows `--cd`,
 /// forwarded `WSLENV` variables, extra env pairs, and optional stdin bytes,
 /// returning WSL's exit code instead of exiting immediately.
 pub(crate) fn run_status(
@@ -969,7 +969,7 @@ pub(crate) fn run_status(
         println!("{help}");
         return Ok(0);
     }
-    let distro = distro().ok_or_else(|| io::Error::other("Kiri isn't set up yet. Open Kiri from the Start menu first"))?;
+    let distro = distro().ok_or_else(|| io::Error::other("Piri isn't set up yet. Open Piri from the Start menu first"))?;
     let system = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
     let mut cmd = Command::new(system.join("System32").join("wsl.exe"));
     if let Some(dir) = cwd.and_then(clean_cd_dir) {
@@ -1044,7 +1044,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
             match res {
                 Ok(()) => {
                     clear_stopped_marker();
-                    println!("Kiri is started");
+                    println!("Piri is started");
                     return Ok(());
                 }
                 Err(e) if !matches!(e.kind(), io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe) => {
@@ -1055,7 +1055,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
         }
         clear_stopped_marker();
     }
-    let distro = distro().ok_or_else(|| io::Error::other("Kiri isn't set up yet. Open Kiri from the Start menu first"))?;
+    let distro = distro().ok_or_else(|| io::Error::other("Piri isn't set up yet. Open Piri from the Start menu first"))?;
     // wsl.exe from System32, never one found in the current folder.
     let system = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
     let status = Command::new(system.join("System32").join("wsl.exe"))
@@ -1072,9 +1072,9 @@ pub(crate) fn distro() -> Option<String> {
     v["distro"].as_str().map(str::to_owned)
 }
 
-/// `kiri machine shell NAME [-- CMD...]` on Windows: Kiri's docker.exe runs
+/// `kiri machine shell NAME [-- CMD...]` on Windows: Piri's docker.exe runs
 /// the exec, with the console as its terminal, as `kiri exec` does
-/// (crates/kiri/src/docker.rs). Kiri's WSL distro has no docker CLI, so the
+/// (crates/kiri/src/docker.rs). Piri's WSL distro has no docker CLI, so the
 /// Linux `kiri` could not open it there. The machine was made by root in
 /// WSL, so the shell is root's, in /root.
 fn machine_shell(name: &str, rest: &[String]) -> io::Result<()> {
@@ -1150,11 +1150,11 @@ mod tests {
         wake_over_stream(&mut old).unwrap();
 
         // 503 surfaces the daemon/pipe JSON message.
-        let body = r#"{"message":"Kiri's setup isn't finished: open Kiri to finish it"}"#;
+        let body = r#"{"message":"Piri's setup isn't finished: open Piri to finish it"}"#;
         let reply = format!("HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
         let mut refused = MockPipe::new(reply.as_bytes());
         let err = wake_over_stream(&mut refused).unwrap_err();
-        assert_eq!(err.to_string(), "Kiri's setup isn't finished: open Kiri to finish it");
+        assert_eq!(err.to_string(), "Piri's setup isn't finished: open Piri to finish it");
 
         // Closed pipe without response returns UnexpectedEof so caller can fall back.
         let mut eof = MockPipe::new(b"");
@@ -1203,10 +1203,10 @@ mod tests {
             "--clear-k3s-args",
         ]);
         assert_eq!(
-            wsl_command_args("Kiri", &args),
+            wsl_command_args("Piri", &args),
             s(&[
                 "-d",
-                "Kiri",
+                "Piri",
                 "-u",
                 "root",
                 "-e",

@@ -20,7 +20,7 @@ mod builds;
 // for Windows).
 #[cfg(unix)]
 mod appwatch;
-// Which builder plain `docker build` uses: Docker's or Kiri's.
+// Which builder plain `docker build` uses: Docker's or Piri's.
 #[cfg(any(unix, windows))]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod buildwith;
@@ -30,7 +30,7 @@ mod kiribuild;
 // connection at a time.
 #[cfg(unix)]
 mod sshfwd;
-// `kiri builder`: which builder `kiri build` uses (Kiri's own or BuildKit).
+// `kiri builder`: which builder `kiri build` uses (Piri's own or BuildKit).
 #[cfg(any(unix, windows))]
 mod builderswitch;
 // Linux only, but its tests run anywhere with unix sockets.
@@ -68,7 +68,7 @@ mod dockerctx;
 // `kiri doctor`: whether this installation works (Windows: docker here, the engine in WSL).
 #[cfg(any(unix, windows))]
 mod doctor;
-// `kiri engine`: start, stop, restart and inspect Kiri's engine (#983).
+// `kiri engine`: start, stop, restart and inspect Piri's engine (#983).
 #[cfg(any(unix, windows))]
 mod engine_cli;
 // `kiri domains`: the container-domain routers' ports (Windows: in WSL).
@@ -140,10 +140,10 @@ mod tools;
 mod update;
 
 const USAGE_LINES: &[&str] = &[
-    "usage: kiri COMMAND          docker's commands, on Kiri: kiri run, ps, exec,",
+    "usage: kiri COMMAND          docker's commands, on Piri: kiri run, ps, exec,",
     "                             logs, stop, rm, images, pull, build, compose…",
-    "       kiri start                 start Kiri after a Stop (the window's Start)",
-    "       kiri engine start | stop | restart | status [--json]   start, stop, restart or inspect Kiri's engine",
+    "       kiri start                 start Piri after a Stop (the window's Start)",
+    "       kiri engine start | stop | restart | status [--json]   start, stop, restart or inspect Piri's engine",
     #[cfg(unix)]
     "       kiri daemon",
     #[cfg(target_os = "linux")]
@@ -153,7 +153,7 @@ const USAGE_LINES: &[&str] = &[
     #[cfg(target_os = "macos")]
     "       kiri setup [--use] [--no-agent] [--no-profiles] | kiri setup --uninstall",
     #[cfg(windows)]
-    "       kiri setup [--use]         ensure Kiri's docker context and CLI plugins in ~/.docker",
+    "       kiri setup [--use]         ensure Piri's docker context and CLI plugins in ~/.docker",
     #[cfg(any(unix, windows))]
     "       kiri build-with [docker|kiri|status]   which builder docker build uses",
     #[cfg(any(unix, windows))]
@@ -171,10 +171,10 @@ const USAGE_LINES: &[&str] = &[
     "       kiri setup [all|running|access|docker|builds|skip X|unskip X]   the first-run checklist",
     "       kiri scan [--json] [--history] <image>   known vulnerabilities in an image, found by Grype",
     #[cfg(target_os = "macos")]
-    "       kiri update [--check] [--forge] [-y|--yes]   update Kiri or Forge (with a container: docker's update)",
+    "       kiri update [--check] [--forge] [-y|--yes]   update Piri or Forge (with a container: docker's update)",
     #[cfg(any(target_os = "linux", windows))]
-    "       kiri update --check | --forge [-y|--yes]   check for a newer Kiri or update Forge (with a container: docker's update)",
-    "       kiri doctor [--json]       whether Kiri works here, and what to run when a part doesn't",
+    "       kiri update --check | --forge [-y|--yes]   check for a newer Piri or update Forge (with a container: docker's update)",
+    "       kiri doctor [--json]       whether Piri works here, and what to run when a part doesn't",
     "       kiri diag logs [-f] [--ui|--engine|--cli] [--errors] [-n N]",
     "       kiri diag report [--out PATH] [--send]   (a file to send us, tokens taken out)",
     "       kiri PORT [NAME]           share a local port on the internet (same as kiri share PORT)",
@@ -203,9 +203,9 @@ fn usage() -> String {
 }
 
 #[cfg(any(windows, test))]
-const WINDOWS_DAEMON_ERROR: &str = "on Windows, Kiri's engine runs in WSL without `kiri daemon`: run `kiri start` or open Kiri";
+const WINDOWS_DAEMON_ERROR: &str = "on Windows, Piri's engine runs in WSL without `kiri daemon`: run `kiri start` or open Piri";
 
-const START_USAGE: &str = "usage: kiri start                 start Kiri after a Stop (the window's Start)";
+const START_USAGE: &str = "usage: kiri start                 start Piri after a Stop (the window's Start)";
 #[cfg(unix)]
 const DAEMON_USAGE: &str = "usage: kiri daemon";
 #[cfg(unix)]
@@ -684,7 +684,7 @@ fn window(args: &[String]) -> std::io::Result<()> {
     use std::os::unix::process::CommandExt;
     if !std::path::Path::new(WINDOW).exists() {
         return Err(std::io::Error::other(
-            "this Kiri has no window. It comes with the kiri package for x86-64 (Debian, Ubuntu, Fedora); \
+            "this Piri has no window. It comes with the kiri package for x86-64 (Debian, Ubuntu, Fedora); \
              kiri-lite and the ARM packages are the engine and CLI only",
         ));
     }
@@ -710,7 +710,7 @@ fn engine_version_check() {
     let Some(engine) = client::request("GET", "/version", None).ok().filter(|r| r.ok()).and_then(|r| client::kiri_version(&r.json()).map(str::to_owned)) else { return };
     if engine != me && engine != "0.0.0" {
         let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "kiri".into());
-        eprintln!("kiri: this kiri ({exe}) is {me}, but the engine runs {engine}. Restart the engine to use one version (Kiri → Restart engine), or remove the older kiri.");
+        eprintln!("kiri: this kiri ({exe}) is {me}, but the engine runs {engine}. Restart the engine to use one version (Piri → Restart engine), or remove the older kiri.");
     }
 }
 
@@ -850,7 +850,7 @@ mod tests {
         }
         // `kiri version` (without leading dash) remains Docker's `version` passthrough.
         assert!(matches!(Command::parse(&["version".to_owned()]), Some(Command::Docker(_))));
-        // `kiri start --help` / `-h` dispatches to Kiri's Start, while `kiri start web --help` stays Docker's.
+        // `kiri start --help` / `-h` dispatches to Piri's Start, while `kiri start web --help` stays Docker's.
         assert!(matches!(Command::parse(&["start".to_owned(), "--help".to_owned()]), Some(Command::Start(_))));
         assert!(matches!(Command::parse(&["start".to_owned(), "-h".to_owned()]), Some(Command::Start(_))));
         assert!(matches!(Command::parse(&["engine".to_owned(), "status".to_owned()]), Some(Command::Engine(_))));
@@ -900,7 +900,7 @@ mod tests {
         }
         assert_eq!(
             super::WINDOWS_DAEMON_ERROR,
-            "on Windows, Kiri's engine runs in WSL without `kiri daemon`: run `kiri start` or open Kiri"
+            "on Windows, Piri's engine runs in WSL without `kiri daemon`: run `kiri start` or open Piri"
         );
     }
 
@@ -960,7 +960,7 @@ mod tests {
             assert_eq!(String::from_utf8_lossy(&out.stdout), format!("kiri {}\n", env!("CARGO_PKG_VERSION")));
         }
 
-        // Every Kiri subcommand prints usage to stdout and exits 0 on `--help` and `-h` with zero side effects.
+        // Every Piri subcommand prints usage to stdout and exits 0 on `--help` and `-h` with zero side effects.
         let mut subcommands: Vec<&[&str]> = vec![
             &["daemon"],
             &["start"],

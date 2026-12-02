@@ -1,18 +1,18 @@
 //! Putting the engine this app installed into its WSL distro: the binaries,
-//! and in Kiri Linux its start script and wsl.conf (whose boot command
+//! and in Piri Linux its start script and wsl.conf (whose boot command
 //! starts the engine whenever WSL boots the distro). The script is built
 //! here and run by crates/kiri-win/src/update.rs; tested on any host.
 
 use std::path::Path;
 use std::sync::{Mutex, TryLockError};
 
-/// Kiri Linux's own files, as this version has them.
+/// Piri Linux's own files, as this version has them.
 const KIRI_START: &str = include_str!("../../../contrib/wsl/kiri-linux/kiri-start");
 const WSL_CONF: &str = include_str!("../../../contrib/wsl/kiri-linux/wsl.conf");
 
 /// The script, run in WSL as root, that makes the engine in /usr/local/bin
 /// (where both distros keep it: kiri-start, install.sh) the one in the
-/// Windows folder `from`, and in Kiri Linux (`kiri_linux`) its kiri-start
+/// Windows folder `from`, and in Piri Linux (`kiri_linux`) its kiri-start
 /// this version's and /etc/wsl.conf's `[boot] command` this version's
 /// (the rest of that file is left as it is). Only what differs is copied,
 /// each file replaced whole through a temp file of its own (two copies at
@@ -70,7 +70,7 @@ const BOOT_AWK: &str = "function key(l) { if (NR == 1) sub(/^\u{feff}/, \"\", l)
      END { flush(); if (!done) { if (NR) print \"\"; print \"[boot]\"; print want } }";
 
 /// Moving an engine older than this app over to this app's, at most once
-/// per run of kiri-win. After an update, Kiri Linux's boot command (or the
+/// per run of kiri-win. After an update, Piri Linux's boot command (or the
 /// bridge) starts the engine in WSL before kiri-win can copy the new one in,
 /// so finding it answering says nothing about its version: that is asked
 /// once it answers. A restart that fails is not tried again in this run
@@ -159,8 +159,8 @@ pub fn wsl_text(bytes: &[u8]) -> String {
     text.trim_start_matches('\u{feff}').replace('\0', "")
 }
 
-/// Whether `distro` is an existing user WSL distro that also runs Kiri's
-/// engine (`setup.json` `"distro"` other than Kiri's dedicated `kiri` appliance).
+/// Whether `distro` is an existing user WSL distro that also runs Piri's
+/// engine (`setup.json` `"distro"` other than Piri's dedicated `kiri` appliance).
 pub fn is_user_engine_distro(distro: &str, engine_distro: Option<&str>) -> bool {
     valid_distro_name(distro)
         && !distro.eq_ignore_ascii_case("kiri")
@@ -169,7 +169,7 @@ pub fn is_user_engine_distro(distro: &str, engine_distro: Option<&str>) -> bool 
 }
 
 /// Parses `wsl.exe --list --quiet` output into user distros eligible for WSL
-/// integration, filtering out Kiri's internal `kiri` appliance, `docker-desktop`,
+/// integration, filtering out Piri's internal `kiri` appliance, `docker-desktop`,
 /// `docker-desktop-data` (`docker-desktop*`), empty lines and BOMs. An existing
 /// user distro chosen to run the engine (`engine_distro != "kiri"`) is kept so
 /// Settings -> Resources -> WSL integration can wire up its default user,
@@ -215,7 +215,7 @@ pub fn encode_enabled_distros(distros: &[String]) -> Vec<u8> {
     serde_json::to_vec_pretty(&serde_json::json!({ "distros": distros })).unwrap_or_default()
 }
 
-/// Why Kiri's WSL 2 storage filesystem (`/` or `/var/lib/kiri`) is read-only.
+/// Why Piri's WSL 2 storage filesystem (`/` or `/var/lib/kiri`) is read-only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WslReadOnly {
     /// Linux ext4 aborted its journal (`errors=remount-ro`) and added `emergency_ro`.
@@ -288,7 +288,7 @@ fn mount_for_target(proc_mounts: &str, target: &str) -> Option<WslReadOnly> {
     best.and_then(|(_, kind)| kind)
 }
 
-/// Checks `/proc/mounts` text from Kiri's WSL distro for `/` or `/var/lib/kiri`
+/// Checks `/proc/mounts` text from Piri's WSL distro for `/` or `/var/lib/kiri`
 /// mounted read-only (`ro` or ext4 `emergency_ro`, #768).
 pub fn parse_wsl_readonly_mounts(proc_mounts: &str) -> Option<WslReadOnly> {
     match (mount_for_target(proc_mounts, "/"), mount_for_target(proc_mounts, "/var/lib/kiri")) {
@@ -308,7 +308,7 @@ pub fn wsl_readonly_message(kind: WslReadOnly, vhdx_path: Option<&Path>) -> Stri
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| r"<path>\ext4.vhdx".to_owned());
     format!(
-        "Kiri's WSL2 disk (ext4.vhdx) {state} after an unclean shutdown or filesystem error. \
+        "Piri's WSL2 disk (ext4.vhdx) {state} after an unclean shutdown or filesystem error. \
          To recover: 1) run `wsl --shutdown` in PowerShell; \
          2) attach the disk bare with `wsl --mount \"{vhdx}\" --vhd --bare`; \
          3) from another Linux distro in WSL, find the device with `lsblk` and run `sudo e2fsck -f -y -D /dev/<disk>`, then `wsl --unmount`; \
@@ -328,7 +328,7 @@ const PASSWD_AWK: &str = "def != \"\" && $1 == def && $3 != 0 && $4 ~ /^[0-9]+$/
     $3 >= 1000 && $3 < 65534 && $4 ~ /^[0-9]+$/ && !ufirst { ufirst = $1 \":\" $3 \":\" $4 \":\" $6 } \
     END { if (!found) { if (u1000) print u1000; else if (ufirst) print ufirst } }";
 
-/// The script, run as root inside `distro`, that enables Kiri's WSL integration:
+/// The script, run as root inside `distro`, that enables Piri's WSL integration:
 /// 1. Mounts `distro`'s `/` onto `/mnt/wsl/kiri/roots/<distro>`.
 /// 2. Determines the socket GID (`docker` group GID if `docker` exists in
 ///    `/etc/group`, otherwise the default non-root user's primary GID in
@@ -350,7 +350,7 @@ pub fn wsl_enable_script(distro: &str, root: &str) -> String {
     let host_prefix = sh_quote(root);
     let ctx_meta = serde_json::json!({
         "Name": "kiri",
-        "Metadata": { "Description": "Kiri" },
+        "Metadata": { "Description": "Piri" },
         "Endpoints": {
             "docker": {
                 "Host": format!("unix://{root}/mnt/wsl/kiri/sockets/{distro}/docker.sock"),
@@ -407,7 +407,7 @@ pub fn wsl_enable_script(distro: &str, root: &str) -> String {
     )
 }
 
-/// The script, run as root inside `distro`, that tears down Kiri's WSL
+/// The script, run as root inside `distro`, that tears down Piri's WSL
 /// integration when `distro` is disabled: removes `/var/run/docker.sock` if it
 /// points into `/mnt/wsl/kiri/`, unmounts `/mnt/wsl/kiri/roots/<distro>`, and
 /// removes `/mnt/wsl/kiri/sockets/<distro>/docker.sock`.
@@ -460,7 +460,7 @@ pub fn wsl_engine_enable_script(root: &str) -> String {
     let host_prefix = sh_quote(root);
     let ctx_meta = serde_json::json!({
         "Name": "kiri",
-        "Metadata": { "Description": "Kiri" },
+        "Metadata": { "Description": "Piri" },
         "Endpoints": {
             "docker": {
                 "Host": format!("unix://{root}/run/kiri/docker.sock"),
@@ -538,7 +538,7 @@ pub fn wsl_engine_enable_script(root: &str) -> String {
 
 /// Tears down WSL integration in a user WSL distro that runs the engine (#1125):
 /// removes `/var/run/docker.sock` (and `/run/docker.sock`) when linked to
-/// `/run/kiri/docker.sock`, and removes managed Kiri CLI symlinks unless the
+/// `/run/kiri/docker.sock`, and removes managed Piri CLI symlinks unless the
 /// CLI was installed explicitly with `install.sh --with-docker-cli`.
 pub fn wsl_engine_disable_script(root: &str) -> String {
     let sock_target = sh_quote(&format!("{root}/run/kiri/docker.sock"));
@@ -588,7 +588,7 @@ mod tests {
         std::fs::write(root.join("usr/local/bin/kiri"), "old kiri").unwrap();
         std::fs::write(root.join("usr/local/bin/kiri-init"), "init").unwrap();
         std::fs::write(root.join("usr/local/bin/kiri-start"), "old start").unwrap();
-        // An older Kiri Linux's, and a user's own line.
+        // An older Piri Linux's, and a user's own line.
         std::fs::write(root.join("etc/wsl.conf"), "[boot]\nsystemd = false\n\n[user]\ndefault = root\n[automount]\noptions = metadata\n").unwrap();
         std::fs::write(tools.join("wslpath"), "#!/bin/sh\n[ \"$1\" = -a ] && shift\necho \"$1\"\n").unwrap();
         std::fs::set_permissions(tools.join("wslpath"), std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -669,7 +669,7 @@ mod tests {
         assert_eq!(run(Some("[user]\ndefault = root\n")), format!("[user]\ndefault = root\n\n[boot]\n{want}\n"));
         // Saved with CRLF, and a header with a comment: still the one [boot].
         assert_eq!(run(Some("[boot]\r\nsystemd = false\r\ncommand = /old\r\n[user]\r\ndefault = root\r\n")), format!("[boot]\r\nsystemd = false\r\n{want}\n[user]\r\ndefault = root\r\n"));
-        assert_eq!(run(Some("[boot] # Kiri's\ncommand=/old # mine\n")), format!("[boot] # Kiri's\n{want}\n"));
+        assert_eq!(run(Some("[boot] # Piri's\ncommand=/old # mine\n")), format!("[boot] # Piri's\n{want}\n"));
         // A commented-out command is left, and one added.
         assert_eq!(run(Some("[boot]\n# command = /off\n")), format!("[boot]\n# command = /off\n{want}\n"));
         // Case-insensitive [Boot]/Command, UTF-8 BOM, and ';' comments.
@@ -726,7 +726,7 @@ mod tests {
             .unwrap();
         assert_eq!(out.status.code(), Some(2));
         let err = String::from_utf8_lossy(&out.stderr);
-        assert!(err.contains("Kiri's WSL2 disk (ext4.vhdx) was remounted read-only by Linux (emergency_ro)"), "{err}");
+        assert!(err.contains("Piri's WSL2 disk (ext4.vhdx) was remounted read-only by Linux (emergency_ro)"), "{err}");
         assert!(err.contains("wsl --shutdown") && err.contains("wsl --mount") && err.contains("e2fsck -f -y -D"), "{err}");
         assert!(err.contains("Settings -> Storage"), "{err}");
         assert!(!err.contains(r"'\''") && !err.contains('\x1b'), "unescaped quotes or control chars leaked: {err:?}");
@@ -1010,7 +1010,7 @@ mod tests {
             .output()
             .unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "Kiri runs in WSL on /run/kiri/docker.sock");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "Piri runs in WSL on /run/kiri/docker.sock");
 
         let strip_comments = |s: &str| -> Vec<String> {
             s.lines()

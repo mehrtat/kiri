@@ -1,6 +1,6 @@
 # Features
 
-What Kiri supports today, through the `kiri` Docker context.
+What Piri supports today, through the `kiri` Docker context.
 
 ## Platforms
 
@@ -37,20 +37,20 @@ Apple silicon and Intel Macs (macOS 14+), Windows 10 and 11 (x86-64 and Arm, thr
   keeps a port local), `--add-host`, `host.docker.internal` (on a Mac it
   reaches the Mac's own 127.0.0.1 and ::1; for untrusted workloads such as
   CI jobs, `KIRI_HOST_LOOPBACK=off` in the daemon's environment turns that
-  off, and only Kiri's build mirror stays reachable there),
+  off, and only Piri's build mirror stays reachable there),
   `--network container:<name>` (Compose `network_mode: service:x`; as with
   Docker, if that container restarts, the ones sharing its network keep the
   old, now empty namespace until they are restarted too), IPAM (`--subnet`,
   `--gateway`, `--ip-range`, `--aux-address`), `--ip`, `--mac-address`,
   `--dns`, `--dns-search`, `--dns-option`, `--domainname`, `--link`,
   `--ipv6` (Compose `enable_ipv6`: an IPv6 subnet beside the IPv4 one, from
-  `--subnet` or a /64 of Kiri's own under fd00::/8; the default bridge stays
+  `--subnet` or a /64 of Piri's own under fd00::/8; the default bridge stays
   IPv4-only, as Docker's does), and
   `http://<name>.kiri.local` once you turn it on (the app asks on first open;
   Settings → Domains changes it), or `http://<name>.kiri.localhost` with no
   setup. Compose services answer at `<service>.<project>.kiri.local`, and a
   `dev.kiri.domain=api.myapp` label picks a container's own names; HTTPS too
-  (`https://<name>.kiri.local`), with Kiri's own certificate authority in
+  (`https://<name>.kiri.local`), with Piri's own certificate authority in
   `~/.kiri/tls`, whose name constraints allow only `*.kiri.local` and
   `*.kiri.localhost` (Settings → Domains → HTTPS asks macOS to trust it).
   The routers' ports from the terminal: `kiri domains` shows them,
@@ -66,7 +66,7 @@ Apple silicon and Intel Macs (macOS 14+), Windows 10 and 11 (x86-64 and Arm, thr
 - **Images**: `pull` (with `docker login` credentials), `push`, `tag`,
   `save`, `load`, `history`, `search`, `image prune`, `system df`;
   **amd64 images run through Rosetta**, `--platform` honoured
-- **Private registries**: Kiri's own `~/.kiri/daemon.json` takes Docker's
+- **Private registries**: Piri's own `~/.kiri/daemon.json` takes Docker's
   `insecure-registries` (hosts such as `registry.lan:5000`, or networks
   such as `10.0.0.0/8`, reached with a self-signed certificate or plain
   HTTP: HTTPS without checking the certificate first, then HTTP) and
@@ -79,7 +79,7 @@ Apple silicon and Intel Macs (macOS 14+), Windows 10 and 11 (x86-64 and Arm, thr
   name resolves to, and a registry on this machine (`localhost` or a
   loopback address; not a name under `.localhost`) is tried over HTTPS
   without a certificate check, then HTTP, as in Docker. Where
-  Kiri is stricter than Docker: a network covers registries named by an
+  Piri is stricter than Docker: a network covers registries named by an
   address in it (`10.1.2.3:5000`), not host names that resolve into it
   (list those by name), and must be a private range or a small one (a
   /16 or longer for IPv4, /48 for IPv6); a plain-HTTP (`http://`) mirror
@@ -93,11 +93,11 @@ Apple silicon and Intel Macs (macOS 14+), Windows 10 and 11 (x86-64 and Arm, thr
   networks, so a network reaches `docker build` for a registry once an
   image from it has been pulled (until then such a `FROM` fails rather
   than going unchecked): pull from a new registry in a listed network once,
-  or list it by name. The lists, like Kiri's other settings, are changed
+  or list it by name. The lists, like Piri's other settings, are changed
   from this machine (the window, `kiri registry` or the file). Containers
-  can't change Kiri's settings through the engine's API, even with its
+  can't change Piri's settings through the engine's API, even with its
   socket. As with Docker, a container you give writable host folders can
-  change your files there, Kiri's settings among them, and a container
+  change your files there, Piri's settings among them, and a container
   that can create containers with `--privileged`, `--pid=host`,
   `SYS_ADMIN`, `--device` or a mount of the host's root is as good as root
   on this machine. A daemon.json larger than
@@ -107,11 +107,11 @@ Apple silicon and Intel Macs (macOS 14+), Windows 10 and 11 (x86-64 and Arm, thr
   daemon.json is never read or changed. A registry with a self-signed
   certificate is reached only once it is listed, as with Docker
 - **Builds**: `docker build` / `buildx build` through BuildKit running in a
-  Kiri container (buildx's docker-container driver), stopped when idle;
+  Piri container (buildx's docker-container driver), stopped when idle;
   `--platform` for one platform at a time; on Apple silicon, amd64 build
   steps run through Rosetta too
-  - **Forge, Kiri's own build engine** (`kiri build`): builds the image
-    inside Kiri's engine, reading the folder in place, with no BuildKit.
+  - **Forge, Piri's own build engine** (`kiri build`): builds the image
+    inside Piri's engine, reading the folder in place, with no BuildKit.
     Forge is a library of its own,
     [kiri-forge](https://github.com/libracoder/kiri-forge). A build it can't
     do yet goes to BuildKit, with a line saying why. It is **off by
@@ -124,7 +124,7 @@ Apple silicon and Intel Macs (macOS 14+), Windows 10 and 11 (x86-64 and Arm, thr
     `--builder buildkit` or `KIRI_NATIVE_BUILD=0` picks BuildKit even when
     it is on. `kiri builder` shows which one builds. Plain `docker build`
     is unchanged: `kiri build-with docker|kiri` only chooses which engine's
-    BuildKit `docker build` runs on (another engine's, or Kiri's), and
+    BuildKit `docker build` runs on (another engine's, or Piri's), and
     never turns on Forge. Its limits, each an error that names
     it: a Dockerfile is read and planned first in a separate process with
     no network, no file access and at most 1 GiB of memory and 5 minutes;
@@ -136,7 +136,7 @@ Apple silicon and Intel Macs (macOS 14+), Windows 10 and 11 (x86-64 and Arm, thr
 - **Vulnerability scanning**: `kiri scan <image>` (or an image's Security
   tab in the window) finds known CVEs in an image with Grype, on Mac,
   Windows and Linux — also what every build's page shows. Nothing leaves
-  your machine: Grype reads the image through an OCI layout of Kiri's own
+  your machine: Grype reads the image through an OCI layout of Piri's own
   store, and the first scan downloads Grype and its database (about
   230 MB, 3 GB unpacked), kept for every scan after. The last 20 scans of
   an image are kept, with `--history` and `--json`, and finding
@@ -160,11 +160,11 @@ Apple silicon and Intel Macs (macOS 14+), Windows 10 and 11 (x86-64 and Arm, thr
   container has its own page with details, live logs (find, level filter),
   a command line (and "Open in Terminal" for a full shell) and its files
   (preview, Save to Downloads, Show in Finder); Settings for fonts, text
-  size, starting at sign-in, stopping the engine when Kiri quits, the VM's
+  size, starting at sign-in, stopping the engine when Piri quits, the VM's
   CPUs, memory, swap and disk image size (`~/.kiri/vm.json`, used from the VM's
   next start; `KIRI_CPUS`, `KIRI_MEMORY_MIB`, `KIRI_SWAP_MIB` and `KIRI_DISK_GB`
   override it; the disk grows online on boot and never shrinks) and local names
-- **Menu bar**: Kiri stays in the menu bar (or the tray on Windows and Linux)
+- **Menu bar**: Piri stays in the menu bar (or the tray on Windows and Linux)
   when its window closes, with the VM's state, running containers (click one
   to open it) and Start/Stop (`kiri engine start | stop | restart | status [--json]`
   controls and inspects the engine from the terminal without waking a sleeping VM);
@@ -181,8 +181,8 @@ Apple silicon and Intel Macs (macOS 14+), Windows 10 and 11 (x86-64 and Arm, thr
   LaunchAgent, build builder, and linking Compose and buildx into
   `~/.docker/cli-plugins` only when no plugin of that name is already
   installed, leaving other engines' plugins untouched and removing any earlier
-  Kiri entry from `cliPluginsExtraDirs`; `kiri setup --uninstall` removes
-  Kiri's plugin links) and the window; `kiri update` installs new
+  Piri entry from `cliPluginsExtraDirs`; `kiri setup --uninstall` removes
+  Piri's plugin links) and the window; `kiri update` installs new
   releases after checking their SHA-256 and signature
 - **Linux hosts**: the same `kiri` with no VM — the agent runs on the host's
   kernel (`cargo xtask linux`, `contrib/linux/kiri.service`); arm64 and
@@ -212,47 +212,47 @@ Kubernetes LoadBalancer services are published on `localhost`, and
 
 The app and DMGs are signed with a Developer ID and notarized. Releases and
 the update feeds are at `https://download.runkiri.com`, and every file and
-feed names its architecture: `Kiri-<version>-arm64.dmg`, `Kiri-<version>-arm64.tar.gz`
+feed names its architecture: `Piri-<version>-arm64.dmg`, `Piri-<version>-arm64.tar.gz`
 and `latest-mac-arm64.json` for Apple silicon (`-x86_64` for Intel Macs),
-`Kiri-<version>-x86_64.msi` / `-arm64.msi` with `latest-windows-x86_64.json` /
+`Piri-<version>-x86_64.msi` / `-arm64.msi` with `latest-windows-x86_64.json` /
 `latest-windows-arm64.json` for Windows. Each app reads only its own feed, and
-each platform is published on its own. Two DMGs: `Kiri-<version>-arm64.dmg`
-bundles the docker CLI, Compose and buildx; `Kiri-Lite-<version>-arm64.dmg`
+each platform is published on its own. Two DMGs: `Piri-<version>-arm64.dmg`
+bundles the docker CLI, Compose and buildx; `Piri-Lite-<version>-arm64.dmg`
 (`cargo xtask app-lite`) leaves them out and downloads the same pinned
 versions on first launch (`crates/kiri/src/cli_pins.rs`, checked by SHA-256)
 unless the Mac already has a docker CLI.
 
 ## Company certificates
 
-Kiri trusts the root certificates of the operating system and the Mozilla set that Kiri bundles. This applies to pulls, pushes, `docker login`, the update check, CLI and grype downloads, and Kiri Share. A registry signed by a company root certificate works when the system trusts that certificate.
+Piri trusts the root certificates of the operating system and the Mozilla set that Piri bundles. This applies to pulls, pushes, `docker login`, the update check, CLI and grype downloads, and Piri Share. A registry signed by a company root certificate works when the system trusts that certificate.
 
-- **macOS**: Kiri reads the trust settings of the user, admin and system keychains. Mark the root certificate as trusted, for example: `sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain ca.pem`
-- **Linux**: Kiri reads the system CA bundle, for example in `/etc/ssl/certs`.
-- **Windows**: pulls run in the engine in WSL 2, away from the Windows certificate store, so the Kiri window copies the store into the engine: the root certificates of the current user (which include the machine's and those Group Policy adds) that the bundled set lacks, and the certificates in the Disallowed store (as well as bundled roots disabled for Server Authentication). It sends them when the engine starts and every minute while Kiri runs, and the engine keeps them for its next start. Kiri Share uses the Windows certificate store of the current user. Trust the company root certificate in Windows, for example `certutil -user -addstore Root ca.cer`; pulls trust it within a minute.
+- **macOS**: Piri reads the trust settings of the user, admin and system keychains. Mark the root certificate as trusted, for example: `sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain ca.pem`
+- **Linux**: Piri reads the system CA bundle, for example in `/etc/ssl/certs`.
+- **Windows**: pulls run in the engine in WSL 2, away from the Windows certificate store, so the Piri window copies the store into the engine: the root certificates of the current user (which include the machine's and those Group Policy adds) that the bundled set lacks, and the certificates in the Disallowed store (as well as bundled roots disabled for Server Authentication). It sends them when the engine starts and every minute while Piri runs, and the engine keeps them for its next start. Piri Share uses the Windows certificate store of the current user. Trust the company root certificate in Windows, for example `certutil -user -addstore Root ca.cer`; pulls trust it within a minute.
 
 A root certificate that an administrator distrusts stays distrusted, even though the bundled Mozilla set has it:
 
 - **macOS**: "Never Trust" in the user or admin trust settings. Settings in the system domain are not read.
-- **Windows**: the certificates in the Disallowed store (and bundled roots disabled for Server Authentication in `ROOT`), for Kiri Share and for pulls in the engine (only the engine in WSL accepts Windows roots, and only from Kiri on Windows; a native Linux engine, containers, and other WSL distros are refused). A re-issued copy of a distrusted self-issued root, with the same subject and public key, is distrusted too; a distrusted cross-certificate leaves the self-signed root it shares a key with trusted.
+- **Windows**: the certificates in the Disallowed store (and bundled roots disabled for Server Authentication in `ROOT`), for Piri Share and for pulls in the engine (only the engine in WSL accepts Windows roots, and only from Piri on Windows; a native Linux engine, containers, and other WSL distros are refused). A re-issued copy of a distrusted self-issued root, with the same subject and public key, is distrusted too; a distrusted cross-certificate leaves the self-signed root it shares a key with trusted.
 - **Linux**: there is no list of distrusted certificates to read. A Mozilla root certificate that you remove from the system bundle (for example with `!` in `/etc/ca-certificates.conf`) is still trusted through the bundled set.
 
-Kiri does not check online revocation (CRL or OCSP).
+Piri does not check online revocation (CRL or OCSP).
 
-NOTE: If `SSL_CERT_FILE` or `SSL_CERT_DIR` is set, Kiri reads the root certificates there instead of the system store, as OpenSSL does. The bundled Mozilla set stays in use, so these variables add root certificates and cannot limit trust to a private CA only. Kiri writes a warning when this occurs, and a company CA trusted in the keychain or system store is then not trusted.
+NOTE: If `SSL_CERT_FILE` or `SSL_CERT_DIR` is set, Piri reads the root certificates there instead of the system store, as OpenSSL does. The bundled Mozilla set stays in use, so these variables add root certificates and cannot limit trust to a private CA only. Piri writes a warning when this occurs, and a company CA trusted in the keychain or system store is then not trusted.
 
-If the system store causes a problem, set `KIRI_TLS_ROOTS=webpki`. Kiri then trusts only the bundled Mozilla set, as before: nothing is read from the system, so the roots an administrator distrusted are trusted again too. The Kiri app and the daemon do not read your shell environment; set the variable for them and restart Kiri:
+If the system store causes a problem, set `KIRI_TLS_ROOTS=webpki`. Piri then trusts only the bundled Mozilla set, as before: nothing is read from the system, so the roots an administrator distrusted are trusted again too. The Piri app and the daemon do not read your shell environment; set the variable for them and restart Piri:
 
 - **macOS**: `launchctl setenv KIRI_TLS_ROOTS webpki`
 - **Linux**: `sudo systemctl edit kiri`, add `Environment=KIRI_TLS_ROOTS=webpki` under `[Service]`, then `sudo systemctl restart kiri`.
 
-To trust a private certificate authority at a Kiri Share edge only, set `KIRI_SHARE_CA` to a PEM file of extra root certificates. Kiri adds them to the trusted roots for that edge only; a file that does not parse is an error, not a silent skip.
+To trust a private certificate authority at a Piri Share edge only, set `KIRI_SHARE_CA` to a PEM file of extra root certificates. Piri adds them to the trusted roots for that edge only; a file that does not parse is an error, not a silent skip.
 
 ## Known issues
 
 - **Mac: an attached USB device leaves your containers while the Mac
   sleeps.** macOS takes USB devices off the bus when it sleeps, so a device
-  such as `/dev/ttyACM0` is gone from containers until the Mac wakes. Kiri
-  then attaches it again by itself. Kiri doesn't keep the Mac awake for a
+  such as `/dev/ttyACM0` is gone from containers until the Mac wakes. Piri
+  then attaches it again by itself. Piri doesn't keep the Mac awake for a
   device, since that would drain a laptop's battery. For a long job that
   runs unattended (flashing boards, logging a serial port), keep the Mac
   awake while it runs: `caffeinate -s` in a terminal (on power), or turn on
@@ -262,18 +262,18 @@ To trust a private certificate authority at a Kiri Share edge only, set `KIRI_SH
 - **`docker build --add-host name:host-gateway` with BuildKit fails** with
   `host-gateway is not supported by the docker-container driver`. buildx
   refuses `host-gateway` for every builder except Docker's built-in one, and
-  Kiri's builder is a docker-container builder, so the build stops before
-  Kiri sees it. Docker's own docker-container builders do the same. Until
-  Kiri has a built-in builder (planned), use the address itself
+  Piri's builder is a docker-container builder, so the build stops before
+  Piri sees it. Docker's own docker-container builders do the same. Until
+  Piri has a built-in builder (planned), use the address itself
   (`--add-host name:172.18.0.1` on Windows and Linux, the default bridge's
-  gateway; `198.19.248.254` on a Mac) or `DOCKER_BUILDKIT=0`, where Kiri
+  gateway; `198.19.248.254` on a Mac) or `DOCKER_BUILDKIT=0`, where Piri
   maps `host-gateway` itself.
 
 - **`docker build --platform linux/amd64,linux/arm64` fails** with
   `docker exporter does not currently support exporting manifest lists`:
-  Kiri's builder loads one platform into Kiri per build. Build each
+  Piri's builder loads one platform into Piri per build. Build each
   platform with its own `--platform`, or write all of them to an OCI
-  archive with `-o type=oci,dest=image.tar` (Kiri's `docker load` does not
+  archive with `-o type=oci,dest=image.tar` (Piri's `docker load` does not
   read OCI archives).
 
 - **A build that cannot reach a registry says `not found`.** When BuildKit
@@ -281,7 +281,7 @@ To trust a private certificate authority at a Kiri Share edge only, set `KIRI_SH
   image from a registry fails with `failed to resolve source metadata for
   docker.io/library/alpine:3.15: docker.io/library/alpine:3.15: not found`,
   even if `docker pull` already fetched that tag or digest
-  (`FROM alpine:3.13@sha256:...`). Kiri's builder asks Kiri's image mirror
+  (`FROM alpine:3.13@sha256:...`). Piri's builder asks Piri's image mirror
   first; the mirror serves only images no registry has (built, loaded,
   committed, or tagged into another repository) and answers 404 for
   registry tags and digests so BuildKit resolves them from the registry.
@@ -292,7 +292,7 @@ To trust a private certificate authority at a Kiri Share edge only, set `KIRI_SH
   check from a container there:
   `docker run --rm alpine nslookup registry-1.docker.io`.
 
-- **`type=cifs` (SMB) volumes don't mount yet.** Kiri's guest kernel has no
+- **`type=cifs` (SMB) volumes don't mount yet.** Piri's guest kernel has no
   CIFS client, so a local-driver volume with `driver_opts: {type: cifs}`
   fails the same way NFS-backed volumes did before NFS support landed.
   SMB support is a separate change.
@@ -313,5 +313,5 @@ To trust a private certificate authority at a Kiri Share edge only, set `KIRI_SH
   restarts the window with an isolated cache in `~/.kiri/cache/ui` without
   deleting your files (`kiri doctor` notes the active bypass). Run
   `fc-cache -rf` (or move `~/.cache/fontconfig` aside) to rebuild your user
-  fontconfig cache for all desktop apps; Kiri retires the bypass automatically
+  fontconfig cache for all desktop apps; Piri retires the bypass automatically
   once the cache changes.

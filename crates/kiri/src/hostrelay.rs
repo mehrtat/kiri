@@ -1,4 +1,4 @@
-//! `kiri hostrelay`: lets Kiri's engine and containers in WSL2 reach services
+//! `kiri hostrelay`: lets Piri's engine and containers in WSL2 reach services
 //! on Windows' own loopback (`127.0.0.1` / `[::1]`): both Windows loopback
 //! proxies (`127.0.0.1:7892`, where most Windows proxy apps listen) and
 //! `host.docker.internal` / `host.kiri.internal` (`192.168.65.254`). In
