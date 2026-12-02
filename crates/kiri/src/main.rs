@@ -460,7 +460,7 @@ fn main() -> ExitCode {
         #[cfg(windows)]
         return exit_cli(builderswitch::run_forge_windows_as(forge_args, Some(prog)), Some("forge"));
     }
-    let args: Vec<String> = raw_args.into_iter().skip(1).collect();
+    let args: Vec<String> = raw_args.iter().skip(1).cloned().collect();
     let parsed = Command::parse(&args);
     match parsed {
         Some(Command::Help) => {
