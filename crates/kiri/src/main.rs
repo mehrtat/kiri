@@ -64,6 +64,9 @@ mod dockerctx;
 // `kiri doctor`: whether this installation works (Windows: docker here, the engine in WSL).
 #[cfg(any(unix, windows))]
 mod doctor;
+// `kiri mcp`: Kiri as an MCP server for coding agents, on stdio or HTTP.
+#[cfg(any(unix, windows))]
+mod mcp;
 // `kiri engine`: start, stop, restart and inspect Kiri's engine (#983).
 #[cfg(any(unix, windows))]
 mod engine_cli;
@@ -169,6 +172,8 @@ const USAGE_LINES: &[&str] = &[
     #[cfg(any(target_os = "linux", windows))]
     "       kiri update --check | --forge [-y|--yes]   check for a newer Kiri or update Forge (with a container: docker's update)",
     "       kiri doctor [--json]       whether Kiri works here, and what to run when a part doesn't",
+    #[cfg(any(unix, windows))]
+    "       kiri mcp [--read-only | --http ADDR | token]   Kiri as an MCP server for coding agents (stdio; also over ssh)",
     "       kiri diag logs [-f] [--ui|--engine|--cli] [--errors] [-n N]",
     "       kiri diag report [--out PATH] [--send]   (a file to send us, tokens taken out)",
     "       kiri PORT [NAME]           share a local port on the internet (same as kiri share PORT)",
@@ -273,6 +278,8 @@ enum Command<'a> {
     Domains(&'a [String]),
     #[cfg(any(unix, windows))]
     Doctor(&'a [String]),
+    #[cfg(any(unix, windows))]
+    Mcp(&'a [String]),
     #[cfg(unix)]
     Storage(&'a [String]),
     #[cfg(unix)]
@@ -353,6 +360,8 @@ impl<'a> Command<'a> {
             Some("domains") => Some(Command::Domains(&args[1..])),
             #[cfg(any(unix, windows))]
             Some("doctor") => Some(Command::Doctor(&args[1..])),
+            #[cfg(any(unix, windows))]
+            Some("mcp") => Some(Command::Mcp(&args[1..])),
             #[cfg(unix)]
             Some("storage") => Some(Command::Storage(&args[1..])),
             #[cfg(unix)]
@@ -574,6 +583,8 @@ fn main() -> ExitCode {
         Some(Command::Domains(rest)) => domains_cli::run(rest),
         #[cfg(any(unix, windows))]
         Some(Command::Doctor(rest)) => doctor::run(rest),
+        #[cfg(any(unix, windows))]
+        Some(Command::Mcp(rest)) => mcp::run(rest),
         #[cfg(unix)]
         Some(Command::Storage(rest)) => storage_cli::run(rest),
         #[cfg(unix)]
@@ -723,7 +734,7 @@ mod tests {
     fn usage_lists_only_commands_for_this_os() {
         let help = usage();
         let cmds = advertised_subcommands(&help);
-        for common in ["COMMAND", "start", "engine", "doctor", "domains", "storage", "registry", "scan", "diag", "PORT", "share", "k8s", "usb", "machine"] {
+        for common in ["COMMAND", "start", "engine", "doctor", "mcp", "domains", "storage", "registry", "scan", "diag", "PORT", "share", "k8s", "usb", "machine"] {
             assert!(cmds.contains(&common), "help missing `{common}`:\n{help}");
         }
         assert!(help.contains("kiri storage [status | reclaim]"), "help missing `kiri storage`:\n{help}");
