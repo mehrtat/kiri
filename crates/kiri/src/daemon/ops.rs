@@ -31,6 +31,7 @@ pub fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixS
         ("POST", "/containers/prune") => reply(w, container_prune(req, engine), 200),
         ("POST", "/images/prune") => reply(w, image_prune(req, engine), 200),
         ("GET", "/images/search") => reply(w, search(req), 200),
+        ("GET", "/kiri/hub/tags") => reply(w, hub_tags(req), 200),
         ("POST", "/commit") => reply(w, commit(req, engine), 201),
         _ => {
             if let Some(rest) = p.strip_prefix("/containers/") {
@@ -699,6 +700,18 @@ fn history(engine: &Engine, name: &str) -> Result<Value, Error> {
     Ok(Value::Array(rows))
 }
 
+/// A Docker Hub repository's tags, `latest` and the newest first, for the
+/// Windows window, which has no way to Hub of its own: from Hub's API, or
+/// through Hub's mirrors where that is refused (Iran).
+fn hub_tags(req: &Request) -> Result<Value, Error> {
+    let repo = req.query("repo").unwrap_or_default();
+    if repo.is_empty() || repo.starts_with('-') || repo.contains("..") || !repo.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-/".contains(&b)) {
+        return Err(Error::BadRequest("not a Docker Hub repository name".into()));
+    }
+    let tags = kiri_image::Client::new().hub_tags(repo, 100).map_err(|e| Error::BadRequest(format!("tags failed: {e}")))?;
+    Ok(json!(tags))
+}
+
 fn search(req: &Request) -> Result<Value, Error> {
     let term = req.query("term").unwrap_or_default();
     let limit = req.query("limit").and_then(|l| l.parse().ok()).unwrap_or(25);
@@ -1172,5 +1185,22 @@ mod stats_tests {
                 "periods": 4, "throttled_periods": 2, "throttled_time": 1_000_000,
             })
         );
+    }
+}
+
+#[cfg(test)]
+mod hub_tags_tests {
+    use super::{Error, Request};
+
+    /// The window sends the repository name it was given: nothing but a
+    /// Docker Hub repository name goes on to a URL or a mirror.
+    #[test]
+    fn hub_tags_takes_only_a_repository_name() {
+        for bad in ["", "-o/x", "a/../b", "a b", "a?x=1", "ghcr.io/o r", "a;b", "a\nb"] {
+            let req = Request::internal("GET", "/kiri/hub/tags", &[("repo", bad)], Vec::new());
+            assert!(matches!(super::hub_tags(&req), Err(Error::BadRequest(_))), "{bad:?}");
+        }
+        let missing = Request::internal("GET", "/kiri/hub/tags", &[], Vec::new());
+        assert!(matches!(super::hub_tags(&missing), Err(Error::BadRequest(_))));
     }
 }
