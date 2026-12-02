@@ -380,6 +380,15 @@ t missing-msg "executable file not found" $D run --rm alpine no-such-binary
 code exit-126-not-executable 126 $D run --rm alpine /etc/passwd
 t not-executable-msg 'exec: "/etc/passwd": permission denied' $D run --rm alpine /etc/passwd
 code exit-127-missing-path 127 $D run --rm alpine /no/such/file
+# A command not found and a user that names no entry fail the start itself,
+# as Docker's do: an error from the start request, and nothing written
+# by the program, so a client that prints both does not say it twice (#1121).
+t missing-start-error "Error response from daemon" $D run --rm alpine no-such-binary
+t missing-said-once "said 1" bash -c "echo said \$($D run --rm alpine no-such-binary 2>&1 | grep -c 'executable file not found')"
+t run-user-unknown "Error response from daemon: unable to find user nosuchuser: no matching entries in passwd file" $D run --rm -u nosuchuser alpine true
+t run-user-unknown-said-once "said 1" bash -c "echo said \$($D run --rm -u nosuchuser alpine true 2>&1 | grep -c nosuchuser)"
+# Under --init, tini starts the program, and Docker's start goes on.
+code init-missing-127 127 $D run --rm --init alpine no-such-binary
 t stderr "to-err" $D run --rm alpine sh -c 'echo to-err >&2'
 t big-output "100000" bash -c "$D run --rm alpine sh -c 'seq 1 100000' | tail -1"
 t output-bytes "5488895" bash -c "$D run --rm alpine sh -c 'seq 1 800000' | wc -c | tr -d ' '"
@@ -489,6 +498,20 @@ $D create --name cgns-p --cgroupns private alpine true >/dev/null
 $D create --name cgns-h --cgroupns host alpine true >/dev/null
 t cgroupns-mode-inspect "private private host" bash -c "$D inspect -f '{{.HostConfig.CgroupnsMode}}' cgns-d cgns-p cgns-h | paste -sd' ' -"
 $D rm -f cgns-d cgns-p cgns-h >/dev/null 2>&1
+# `--ipc` and `--uts`: default IpcMode is "private" and UTSMode is "", while
+# explicit modes ("private", "shareable", "host", "none", "container:<id>",
+# and `--uts host`) are kept in inspect and applied to the container (#1066).
+$D rm -f ipc-d ipc-p ipc-s ipc-h ipc-n ipc-j uts-h >/dev/null 2>&1
+$D create --name ipc-d alpine true >/dev/null
+$D create --name ipc-p --ipc private alpine true >/dev/null
+$D run -d --name ipc-s --ipc shareable alpine sleep 60 >/dev/null
+$D create --name ipc-h --ipc host alpine true >/dev/null
+$D create --name ipc-n --ipc none alpine true >/dev/null
+$D create --name ipc-j --ipc container:ipc-s alpine true >/dev/null
+$D create --name uts-h --uts host alpine true >/dev/null
+t ipc-mode-inspect "private: private: shareable: host: none: container:$($D inspect -f '{{.Id}}' ipc-s): private:host" bash -c "$D inspect -f '{{.HostConfig.IpcMode}}:{{.HostConfig.UTSMode}}' ipc-d ipc-p ipc-s ipc-h ipc-n ipc-j uts-h | paste -sd' ' -"
+t ipc-mode-shareable "shared no-shm" bash -c "$D exec ipc-s sh -c 'echo shared > /dev/shm/kiri-ipc' && got=\$($D run --rm --ipc container:ipc-s alpine cat /dev/shm/kiri-ipc) && noshm=\$($D run --rm --ipc none alpine sh -c 'test -e /dev/shm && echo has-shm || echo no-shm') && echo \"\$got \$noshm\""
+$D rm -f ipc-d ipc-p ipc-s ipc-h ipc-n ipc-j uts-h >/dev/null 2>&1
 t cgroupns-mode-invalid "invalid cgroup namespace mode: bogus" curl -s --unix-socket "$SOCK" -H 'Content-Type: application/json' -d '{"Image":"alpine","Cmd":["true"],"HostConfig":{"CgroupnsMode":"bogus"}}' http://d/v1.47/containers/create
 t cgroupns-private-default "0::/" $D run --rm alpine cat /proc/1/cgroup
 t cgroupns-host-view "host-ok" bash -c "a=\$($D run --rm --cgroupns host alpine sh -c 'printf \"%s %s\" \"\$(readlink /proc/1/ns/cgroup)\" \"\$(cat /proc/1/cgroup)\"'); b=\$($D run --rm --cgroupns host alpine readlink /proc/1/ns/cgroup); p=\$($D run --rm --cgroupns private alpine readlink /proc/1/ns/cgroup); ns=\${a%% *}; cg=\${a#* }; [ -n \"\$ns\" ] && [ \"\$ns\" = \"\$b\" ] && [ \"\$ns\" != \"\$p\" ] && [ \"\$cg\" != '0::/' ] && case \"\$cg\" in 0::/*) echo host-ok ;; *) echo \"bad:\$a\" ;; esac || echo \"ns=\$a b=\$b p=\$p\""
@@ -543,6 +566,13 @@ t exec "nginx version" $D exec web nginx -v
 code exec-exit 3 $D exec web sh -c 'exit 3'
 t exec-env "e-val" $D exec -e E=e-val web sh -c 'echo $E'
 t exec-user "nginx" $D exec -u nginx web id -un
+# An exec whose user names no entry is refused when it is made, as Docker
+# refuses it; a command not found is the exec's own, on its stream, and
+# exits 127 (#1121).
+t exec-user-unknown "Error response from daemon: unable to find user nosuchuser: no matching entries in passwd file" $D exec -u nosuchuser web true
+code exec-user-unknown-exit 1 $D exec -u nosuchuser web true
+t exec-user-unknown-said-once "said 1" bash -c "echo said \$($D exec -u nosuchuser web true 2>&1 | grep -c nosuchuser)"
+code exec-missing-127 127 $D exec web no-such-binary
 t exec-workdir "/etc" $D exec -w /etc web pwd
 t exec-workdir-leaked-fd "started 0" bash -c "s=0; for n in \$(seq 3 25); do $D exec -w /proc/self/fd/\$n web true >/dev/null 2>&1 && s=\$((s+1)); done; echo started \$s"
 t exec-stdin "into exec" bash -c "echo 'into exec' | $D exec -i web cat"
@@ -563,6 +593,33 @@ t ps-limit-latest "latest=ps-new recent=ps-new ps-old." bash -c "$D run --name p
   echo \"latest=\$latest recent=\$(printf '%s' \"\$recent\" | tr '\\n' ' ').\";
   $D rm -f ps-old ps-new >/dev/null 2>&1"
 code exec-stopped 1 $D exec web true
+# An exec created before `docker stop` is listed in ExecIDs while the container
+# runs and dropped when the container stops, never running after `docker start` (#1104).
+t exec-dropped-on-stop "listed=yes stopped=404 restarted=404 inspect=404" bash -c "
+  $D rm -f exdrop >/dev/null 2>&1 || true
+  $D run -d --name exdrop alpine sleep 300 >/dev/null
+  sq=$(printf %q "$SOCK")
+  id=\$(curl -sf --unix-socket \"\$sq\" -H 'Content-Type: application/json' \
+    -d '{\"Cmd\":[\"sh\",\"-c\",\"echo ran-after-restart\"],\"AttachStdout\":true}' \
+    'http://d/v1.47/containers/exdrop/exec' | sed -n 's/.*\"Id\":\"\([^\"]*\)\".*/\1/p')
+  listed=no
+  if [ -n \"\$id\" ] && curl -sf --unix-socket \"\$sq\" 'http://d/v1.47/containers/exdrop/json' | grep -qF \"\\\"ExecIDs\\\":[\\\"\$id\\\"]\"; then
+    listed=yes
+  fi
+  $D stop -t 0 exdrop >/dev/null
+  s1=\$(curl -s -w '\n%{http_code}' --unix-socket \"\$sq\" -H 'Content-Type: application/json' -d '{\"Detach\":false,\"Tty\":false}' \"http://d/v1.47/exec/\$id/start\")
+  stopped=bad
+  case \"\$s1\" in *'No such exec instance'*404) stopped=404 ;; esac
+  $D start exdrop >/dev/null
+  s2=\$(curl -s -w '\n%{http_code}' --unix-socket \"\$sq\" -H 'Content-Type: application/json' -d '{\"Detach\":false,\"Tty\":false}' \"http://d/v1.47/exec/\$id/start\")
+  restarted=bad
+  case \"\$s2\" in *ran-after-restart*) restarted=ran ;; *'No such exec instance'*404) restarted=404 ;; esac
+  s3=\$(curl -s -w '\n%{http_code}' --unix-socket \"\$sq\" \"http://d/v1.47/exec/\$id/json\")
+  inspect=bad
+  case \"\$s3\" in *'No such exec instance'*404) inspect=404 ;; esac
+  $D rm -f exdrop >/dev/null 2>&1
+  echo \"listed=\$listed stopped=\$stopped restarted=\$restarted inspect=\$inspect\"
+"
 t start "web" $D start web
 t restarted-running "true" $D inspect -f '{{.State.Running}}' web
 t restart "web" $D restart web
@@ -828,7 +885,9 @@ $D rm -f noiccweb noiccjoin >/dev/null; $D network rm noicc >/dev/null
 # com.docker.network.bridge.host_binding_ipv4 default host bind IP (#985).
 t publish-bridge-default-host-ip "ok" python3 "$(cd "$(dirname "$0")" && pwd)/lib/publish-bridge-default-host-ip.py" "$D"
 # Fixed addresses (--ip, Compose ipv4_address) and MAC addresses.
-$D run -d --name fixed --network ipamnet --ip 10.231.0.10 --mac-address 02:42:0a:e7:00:0a nginx:alpine >/dev/null
+# net.ipv4.icmp_ratelimit=0 keeps the DNS refusal checks below from exhausting
+# the kernel's per-peer ICMP "port unreachable" token bucket on this target.
+$D run -d --name fixed --network ipamnet --ip 10.231.0.10 --mac-address 02:42:0a:e7:00:0a --sysctl net.ipv4.icmp_ratelimit=0 nginx:alpine >/dev/null
 t static-ip "10.231.0.10" $D inspect -f '{{.NetworkSettings.Networks.ipamnet.IPAddress}}' fixed
 t static-ipamconfig "10.231.0.10" $D inspect -f '{{.NetworkSettings.Networks.ipamnet.IPAMConfig.IPv4Address}}' fixed
 t static-prefix "24" $D inspect -f '{{.NetworkSettings.Networks.ipamnet.IPPrefixLen}}' fixed
@@ -881,10 +940,10 @@ t dns-user-net-fourth-server-unused "none" $D run --rm --network ipamnet --dns 1
 t dns-user-net-ipv6-server-skipped "example.com" $D run --rm --network ipamnet --dns 2001:db8::53 --dns 9.9.9.9 alpine getent hosts example.com
 t dns-user-net-ipv6-ahead-of-three-ipv4 "example.com" $D run --rm --network ipamnet --dns 2001:db8::53 --dns 10.231.0.10 --dns 10.231.0.10 --dns 9.9.9.9 alpine getent hosts example.com
 t dns-user-net-ipv6-only-names "10.231.0.10" $D run --rm --network ipamnet --dns 2001:db8::53 alpine nslookup fixed
-# Timing, asked with one dig query each (dig does not re-ask, as nslookup does)
-# in a fresh container, so the kernel's limit on "port unreachable" replies is
-# not reached: three refusing servers answer SERVFAIL at once, and three silent
-# ones within the 4 s each is given (12 s in all, as with Docker).
+# Timing, asked with one dig query each (dig does not re-ask, as nslookup does;
+# `fixed` sets net.ipv4.icmp_ratelimit=0 so prior rows cannot throttle its
+# "port unreachable" replies): three refusing servers answer SERVFAIL at once,
+# and three silent ones within the 4 s each is given (12 s in all, as with Docker).
 $D rm -f kiri-e2e-dig-seed >/dev/null 2>&1
 $D run --name kiri-e2e-dig-seed alpine apk add --no-cache bind-tools >/dev/null 2>&1 && $D commit kiri-e2e-dig-seed kiri-e2e-dig >/dev/null && $D rm -f kiri-e2e-dig-seed >/dev/null
 # #715: gRPC looks up `_grpclb._tcp.<name>` before the name's A records.
@@ -984,6 +1043,10 @@ t port-exposed-stopped '{}' bash -c "$D stop -t 1 pubx >/dev/null; $D inspect -f
 t inspect-exposed-udp '{"132/sctp":{},"53/tcp":{},"53/udp":{},"5353/udp":{}} {"132/sctp":null,"53/tcp":null,"53/udp":null,"5353/udp":null}' bash -c "$D create --name pubudp-base alpine true >/dev/null && $D commit -c 'EXPOSE 53/udp 132/sctp' pubudp-base kiri-exp-udp:1 >/dev/null && $D run -d --name pubudp --expose 53 --expose 5353/udp kiri-exp-udp:1 sleep 60 >/dev/null && out=\$($D inspect -f '{{json .Config.ExposedPorts}} {{json .NetworkSettings.Ports}}' pubudp); $D rm -f pubudp pubudp-base >/dev/null 2>&1; $D rmi kiri-exp-udp:1 >/dev/null 2>&1; echo \"\$out\""
 $D rm -f pub pub2 puball pub6 pubx >/dev/null
 code port-closed-after-stop 7 curl -s -m 2 http://localhost:18180
+# Spawning kiri-forge worker while a container publishes a host port must not
+# inherit that listening socket (#1089): recreating the container on the same
+# host port binds cleanly and serves traffic.
+t publish-recreate-after-forge-build "Welcome to nginx" bash -c "fdir=\$([ $(printf %q "$SOCK") = /run/kiri/docker.sock ] && echo /var/lib/kiri/build || echo $(printf %q "$(dirname "$(dirname "$SOCK")")/build")); $D rm -f pub-forge >/dev/null 2>&1; $D run -d --name pub-forge -p 127.0.0.1:18185:80 nginx:alpine >/dev/null && for _ in \$(seq 50); do curl -s -m 1 -o /dev/null http://127.0.0.1:18185 && break; sleep 0.2; done && d=\$(mktemp -d) && printf 'FROM %s\nRUN true\n' $(printf %q "$KIRI_REG/alpine:latest") > \"\$d/Dockerfile\" && { if [ -x $(printf %q "$KIRI") ]; then pkill -f \"\$fdir/[f]orge.sock\" >/dev/null 2>&1 || true; $(printf %q "$KIRI") build -q --builder forge -t kiri-test/forge-fd \"\$d\" >/dev/null 2>&1; else false; fi || { if [ -n \"\${NO_BUILDX:-}\" ]; then $D build -q -t kiri-test/forge-fd \"\$d\" >/dev/null 2>&1; else BUILDX_BUILDER=$BX $D build -q -t kiri-test/forge-fd \"\$d\" >/dev/null 2>&1; fi; } || true; } && rm -rf \"\$d\" && $D rmi kiri-test/forge-fd >/dev/null 2>&1; $D rm -f pub-forge >/dev/null && $D run -d --name pub-forge -p 127.0.0.1:18185:80 nginx:alpine >/dev/null && for _ in \$(seq 50); do curl -s -m 2 http://127.0.0.1:18185 | grep -q 'Welcome to nginx' && { echo 'Welcome to nginx'; break; }; sleep 0.2; done; $D rm -f pub-forge >/dev/null 2>&1"
 
 section "host.docker.internal"
 # In the VM, host.docker.internal is relayed to the Mac's 127.0.0.1. On a
@@ -1004,6 +1067,51 @@ else
   t host-internal "Directory listing" $D run --rm alpine wget -qO- http://host.docker.internal:18999/
   t host-gateway "Directory listing" $D run --rm --add-host mac:host-gateway alpine wget -qO- http://mac:18999/
   t host-internal-hostnet "Directory listing" $D run --rm --network host alpine wget -qO- http://host.docker.internal:18999/
+  # #1077: When a host server sends an EOF-delimited response (no Content-Length)
+  # and closes first while the container client keeps its write half open, every
+  # connection must see clean EOF promptly without leaking daemon fds or threads.
+  python3 -c '
+import socket
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("'"$HTTP_BIND"'", 18996))
+s.listen(32)
+for _ in range(20):
+    c, _ = s.accept()
+    try:
+        c.recv(1024)
+        c.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\npong\n")
+    finally:
+        c.close()
+s.close()
+' >/dev/null 2>&1 &
+  HCLOSE_PID=$!
+  sleep 0.3
+  t host-internal-server-close "20-ok" bash -c '
+    dpid=$(lsof -t "'"$SOCK"'" 2>/dev/null | head -1)
+    before=0
+    [ -n "$dpid" ] && before=$(lsof -p "$dpid" 2>/dev/null | wc -l | tr -d " ")
+    out=$(perl -e "alarm 15; exec @ARGV" '"$D"' run --rm alpine sh -c '\''
+      n=0
+      for i in $(seq 20); do
+        r=$(wget -qO- -T 3 http://host.docker.internal:18996/) || exit 1
+        [ "$r" = pong ] || exit 1
+        n=$((n + 1))
+      done
+      echo "${n}-ok"
+    '\'') || { echo "failed: $out"; exit 1; }
+    if [ -n "$dpid" ] && [ "$before" -gt 0 ]; then
+      sleep 0.3
+      after=$(lsof -p "$dpid" 2>/dev/null | wc -l | tr -d " ")
+      if [ $((after - before)) -gt 12 ]; then
+        echo "fd-leak before=$before after=$after"
+        exit 1
+      fi
+    fi
+    echo "$out"
+  '
+  kill "$HCLOSE_PID" 2>/dev/null || true
+  wait "$HCLOSE_PID" 2>/dev/null || true
 fi
 # A port published on 127.0.0.1 or on every address is in the host's own
 # network, as Docker binds it: a --network host container reaches it at
@@ -1205,6 +1313,73 @@ t vol-ls "tvol" $D volume ls
 t vol-inspect "/var/lib/kiri/volumes/tvol/_data" $D volume inspect -f '{{.Mountpoint}}' tvol
 t vol-copyup "index.html" $D run --rm -v thtml:/usr/share/nginx/html nginx:alpine ls /usr/share/nginx/html
 t vol-nocopy-empty "0" $D run --rm --mount type=volume,source=tempty,target=/usr/share/nginx/html,volume-nocopy nginx:alpine sh -c 'ls /usr/share/nginx/html | wc -l'
+# `volume-subpath` (`VolumeOptions.Subpath`) mounts only the requested directory
+# or file inside a volume without copying image files into the volume root,
+# prevents nested filesystem loops, confines symlinks inside the volume root,
+# and fails when the subpath does not exist (#1123).
+$D rm -f vsub-cp >/dev/null 2>&1 || true
+$D volume rm vsub-spt >/dev/null 2>&1 || true
+$D volume create vsub-spt >/dev/null
+$D run --rm -v vsub-spt:/d alpine sh -c '
+  mkdir -p /d/sub /d/etc &&
+  echo SUB > /d/sub/f &&
+  echo "key=val" > /d/sub/sub.conf &&
+  echo ROOT > /d/rootfile &&
+  echo VOL_PASSWD > /d/etc/passwd &&
+  ln -s /etc/passwd /d/escape_abs &&
+  ln -s ../../../../etc /d/escape_rel &&
+  ln -s /etc/os-release /d/escape_vm
+' >/dev/null
+t volume-subpath-dir "ls=[f,sub.conf] cat=SUB cp-out=SUB cp-in=CPVAL root-untouched=1" bash -c "
+  items=\$($D run --rm --mount type=volume,src=vsub-spt,dst=/x,volume-subpath=sub alpine sh -c 'ls /x | sort | paste -sd, -')
+  val=\$($D run --rm --mount type=volume,src=vsub-spt,dst=/x,volume-subpath=sub alpine cat /x/f)
+  $D create --name vsub-cp --mount type=volume,src=vsub-spt,dst=/etc/apk,volume-subpath=sub alpine true >/dev/null
+  cpo=\$($D cp vsub-cp:/etc/apk/f - | tar -xO)
+  tmp=\$(mktemp -d); echo CPVAL > \"\$tmp/cp.txt\"
+  $D cp \"\$tmp/cp.txt\" vsub-cp:/etc/apk/cp.txt
+  rm -rf \"\$tmp\"; $D rm -f vsub-cp >/dev/null
+  cpi=\$($D run --rm -v vsub-spt:/d alpine cat /d/sub/cp.txt)
+  untouched=\$($D run --rm -v vsub-spt:/d alpine sh -c '[ ! -e /d/repositories ] && [ ! -e /d/cp.txt ] && rm -f /d/sub/cp.txt && echo 1 || echo 0')
+  echo \"ls=[\$items] cat=\$val cp-out=\$cpo cp-in=\$cpi root-untouched=\$untouched\"
+"
+t volume-subpath-file "before=key=val after=key=updated" bash -c "
+  b=\$($D run --rm --mount type=volume,src=vsub-spt,dst=/etc/sub.conf,volume-subpath=sub/sub.conf alpine sh -c 'cat /etc/sub.conf; echo key=updated > /etc/sub.conf')
+  a=\$($D run --rm -v vsub-spt:/d alpine cat /d/sub/sub.conf)
+  echo \"before=\$b after=\$a\"
+"
+t volume-subpath-nested-no-loop "rc=0 err=[] sub=SUB" bash -c "
+  err=\$(mktemp)
+  $D run --rm -v vsub-spt:/d --mount type=volume,src=vsub-spt,dst=/d/mounted_sub,volume-subpath=sub alpine find /d >/dev/null 2>\"\$err\"
+  rc=\$?
+  emsg=\$(cat \"\$err\"); rm -f \"\$err\"
+  sub=\$($D run --rm -v vsub-spt:/d --mount type=volume,src=vsub-spt,dst=/d/mounted_sub,volume-subpath=sub alpine cat /d/mounted_sub/f)
+  echo \"rc=\$rc err=[\$emsg] sub=\$sub\"
+"
+t volume-subpath-symlink-confined "abs=VOL_PASSWD rel=VOL_PASSWD vm=blocked" bash -c "
+  a=\$($D run --rm --mount type=volume,src=vsub-spt,dst=/p,volume-subpath=escape_abs alpine cat /p)
+  r=\$($D run --rm --mount type=volume,src=vsub-spt,dst=/e,volume-subpath=escape_rel alpine cat /e/passwd)
+  if $D run --rm --mount type=volume,src=vsub-spt,dst=/leak,volume-subpath=escape_vm alpine cat /leak >/dev/null 2>&1; then
+    v=leaked
+  else
+    v=blocked
+  fi
+  echo \"abs=\$a rel=\$r vm=\$v\"
+"
+t volume-subpath-missing-fails "missing=failed created=0 traversal=failed" bash -c "
+  if $D run --rm --mount type=volume,src=vsub-spt,dst=/x,volume-subpath=does-not-exist alpine ls /x >/dev/null 2>&1; then
+    m=ok
+  else
+    m=failed
+  fi
+  c=\$($D run --rm -v vsub-spt:/d alpine sh -c '[ -e /d/does-not-exist ] && echo 1 || echo 0')
+  if $D run --rm --mount type=volume,src=vsub-spt,dst=/x,volume-subpath=../escape alpine ls /x >/dev/null 2>&1; then
+    trv=ok
+  else
+    trv=failed
+  fi
+  echo \"missing=\$m created=\$c traversal=\$trv\"
+"
+$D volume rm vsub-spt >/dev/null 2>&1 || true
 # A new volume takes the image directory's owner, mode and files, as Docker
 # does; redis runs as user redis and must be able to write /data.
 t vol-copyup-owner "same:redis:redis 755" bash -c "i=\$($D run --rm redis:7-alpine stat -c '%U:%G %a' /data); v=\$($D run --rm -v towner:/data redis:7-alpine stat -c '%U:%G %a' /data); [ \"\$i\" = \"\$v\" ] && echo same:\$v || echo image \$i volume \$v"
@@ -1275,6 +1450,22 @@ t vol-rm-force-missing "rm=1 rm_f=0 404 204" bash -c "
   s_f=\$(curl -s -o /dev/null -w '%{http_code}' --unix-socket $(printf %q "$SOCK") -X DELETE 'http://d/volumes/vforce-missing?force=1')
   echo \"rm=\$rm_no rm_f=\$rm_f \$s_no \$s_f\"
 "
+# Removing a volume with tens of thousands of files keeps `docker exec` on
+# sibling containers responsive and allows immediate same-name recreation (#1113).
+t volume-rm-many-files-exec "alive fresh ok running" bash -c "
+  $D rm -f vrm-sib vrm-fill >/dev/null 2>&1 || true
+  $D volume rm -f vrm-many >/dev/null 2>&1 || true
+  $D run -d --name vrm-sib alpine sleep 120 >/dev/null
+  $D run --name vrm-fill -v vrm-many:/data alpine sh -c 'd=0; while [ \$d -lt 50 ]; do mkdir /data/d\$d && (cd /data/d\$d && seq 1 1000 | xargs touch); d=\$((d+1)); done; sync' >/dev/null
+  $D rm vrm-fill >/dev/null
+  $D volume rm vrm-many >/dev/null
+  ex=\$($D exec vrm-sib echo alive)
+  re=\$($D run --rm -v vrm-many:/data alpine sh -c 'echo fresh > /data/ok && echo \$(cat /data/ok) \$(ls -A /data)')
+  st=\$($D inspect -f '{{.State.Status}}' vrm-sib)
+  $D rm -f vrm-sib >/dev/null 2>&1 || true
+  $D volume rm -f vrm-many >/dev/null 2>&1 || true
+  echo \"\$ex \$re \$st\"
+"
 t tmpfs "size=10240k" $D run --rm --tmpfs /scratch:size=10m alpine sh -c 'mount | grep scratch'
 t tmpfs-mount "tmpfs on /t" $D run --rm --mount type=tmpfs,target=/t alpine sh -c 'mount | grep " /t "'
 # `--volumes-from` lends another container's volumes and binds at the same
@@ -1304,6 +1495,57 @@ $D rm -f -v hcm hcm2 >/dev/null 2>&1; $D volume rm thcm thcmro >/dev/null 2>&1
 # The macOS guest kernel builds in the NFSv3/v4 client (#494) and dm-crypt/LUKS
 # device-mapper (#755) in guest/kernel/kiri.config.
 only mac t guest-kernel-nfs-dmcrypt "nfs dm" $D run --rm --privileged alpine sh -c 'grep -qw nfs /proc/filesystems && grep -qw device-mapper /proc/devices && test -c /dev/mapper/control && echo "nfs dm"'
+# dm-crypt's loop-AES LMK IV generator uses the kernel md5 shash (#1074).
+only mac t guest-kernel-loopaes-md5 "md5" $D run --rm --privileged alpine sh -c 'grep -qw md5 /proc/crypto && echo md5'
+# An NFSv4 volume whose server goes through the VM's host/egress relay must not
+# block the agent loop during mount(2) (#1085): kiri-relay forwards the guest
+# kernel's ONC RPCs independently while container_child performs the mount.
+only mac t nfs-volume-host-relay "relayed" python3 -c '
+import socket, struct, subprocess, sys, threading, time
+D = sys.argv[1].split()
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+s.listen(4)
+port = s.getsockname()[1]
+procs, stop = [], threading.Event()
+def serve():
+    s.settimeout(0.2)
+    def rx(c, n):
+        b = bytearray()
+        while len(b) < n:
+            d = c.recv(n - len(b))
+            if not d: return None
+            b.extend(d)
+        return bytes(b)
+    while not stop.is_set():
+        try: c, _ = s.accept()
+        except Exception: continue
+        c.settimeout(1.0)
+        while not stop.is_set():
+            try: rm = rx(c, 4)
+            except Exception: break
+            if not rm: break
+            msg = rx(c, struct.unpack(">I", rm)[0] & 0x7fffffff)
+            if not msg or len(msg) < 24: break
+            xid, _, _, _, _, proc = struct.unpack(">6I", msg[:24])
+            procs.append(proc)
+            rep = struct.pack(">8I", xid, 1, 0, 0, 0, 2, 3, 3)
+            c.sendall(struct.pack(">I", 0x80000000 | len(rep)) + rep)
+        c.close()
+    s.close()
+t = threading.Thread(target=serve, daemon=True)
+t.start()
+subprocess.run(D + ["volume", "rm", "-f", "tnfsrelay"], capture_output=True)
+subprocess.run(D + ["volume", "create", "--driver", "local", "--opt", "type=nfs", "--opt", f"o=addr=198.19.248.254,port={port},ro,nfsvers=4,soft,timeo=100,retrans=3", "--opt", "device=:/export", "tnfsrelay"], check=True, capture_output=True)
+t0 = time.monotonic()
+r = subprocess.run(D + ["run", "--rm", "-v", "tnfsrelay:/mnt", "alpine", "true"], capture_output=True, text=True)
+dt = time.monotonic() - t0
+stop.set()
+t.join(timeout=1)
+subprocess.run(D + ["volume", "rm", "-f", "tnfsrelay"], capture_output=True)
+ok = len(procs) >= 1 and "protocol not supported" in r.stderr.lower() and dt < 5.0
+print("relayed" if ok else f"procs={procs} dt={dt:.2f}s err={r.stderr.strip()}")
+' "$D"
 t anon-from-image "volume:/var/lib/postgresql/data" bash -c "$D run -d --name pgv -e POSTGRES_PASSWORD=x postgres:17-alpine >/dev/null; $D inspect -f '{{range .Mounts}}{{.Type}}:{{.Destination}}{{end}}' pgv"
 # Waits for the entrypoint's "init process complete" and then a working query,
 # not for pg_isready: on first start Postgres runs a temporary server to
@@ -1413,6 +1655,7 @@ t health-start-interval "healthy" $D inspect -f '{{.State.Health.Status}}' hc-st
 t health-filter-unhealthy "hc-bad" $D ps --filter health=unhealthy --format '{{.Names}}'
 t health-filter-healthy "hc-ok" $D ps --filter health=healthy --format '{{.Names}}'
 $D rm -f hc-ok hc-bad hc-slow hc-start >/dev/null
+t health-start-interval-capped "healthy" bash -c "t0=\$(perl -MTime::HiRes=time -e 'printf \"%.3f\", time'); $D run -d --name hc-cap --health-cmd true --health-interval 2s --health-start-period 2s alpine sleep 120 >/dev/null && for _ in \$(seq 38); do [ \"\$($D inspect -f '{{.State.Health.Status}}' hc-cap)\" = healthy ] && break; sleep 0.1; done; st=\$($D inspect -f '{{.State.Health.Status}}' hc-cap); $D rm -f hc-cap >/dev/null 2>&1; perl -MTime::HiRes=time -e 'exit((time - \$ARGV[0]) < 4.0 ? 0 : 1)' \"\$t0\" && echo \"\$st\" || echo \"too-slow:\$st\""
 HC=$(mktemp -d); mkdir -p "$HC/app" "$HC/shared"
 # FROM a registry-qualified alpine: BuildKit asks the registry for a FROM
 # image's metadata even when the engine has it, and plain alpine is Docker Hub.
@@ -1704,6 +1947,7 @@ t tag-same-id "same" bash -c "[ \"\$($D images -q alpine:latest)\" = \"\$($D ima
 t save "manifest.json" bash -c "$D save -o $IMD/a.tar kiri-test/alp:v1 && tar -tf $IMD/a.tar"
 t rmi-tag-only "Untagged" $D rmi kiri-test/alp:v1
 t alpine-still-there "alpine" $D images --format '{{.Repository}}'
+t image-index-docker-io "Untagged: kiri-test/idx-hub:v1" bash -c "[ \"\$($D image inspect -f '{{.Id}}' index.docker.io/library/alpine:latest)\" = \"\$($D image inspect -f '{{.Id}}' alpine:latest)\" ] && $D tag index.docker.io/library/alpine:latest index.docker.io/kiri-test/idx-hub:v1 && [ \"\$($D image inspect -f '{{index .RepoTags 0}}' index.docker.io/kiri-test/idx-hub:v1)\" = 'kiri-test/idx-hub:v1' ] && $D rmi index.docker.io/kiri-test/idx-hub:v1"
 t load "Loaded image: kiri-test/alp:v1" $D load -i "$IMD/a.tar"
 t load-runs "3." $D run --rm kiri-test/alp:v1 cat /etc/alpine-release
 t load-stdin "Loaded image" bash -c "$D rmi kiri-test/alp:v1 >/dev/null; $D load < $IMD/a.tar"
@@ -1820,6 +2064,26 @@ only mac t guest-kernel-ext2-vfat "fs=ext2,ext3,ext4,vfat ext2=hello-ext2 vfat=h
   umount /mnt/vf && losetup -d \"\$l2\"
   echo \"fs=\$fs ext2=\$e2 vfat=\$vf\"
 '"
+# A block device mounts while it is open for writing, and opens for writing
+# while mounted, as on distro kernels. mount -o loop from util-linux 2.39
+# (Ubuntu 24.04, Debian 13) holds the loop device open read-write while it
+# mounts it, so it failed with EBUSY (#1056); the fd is held by hand here, as
+# newer util-linux no longer does.
+only mac t guest-kernel-write-mounted "mount-held=ok write=hello-loop rw-open=ok" bash -c "$D run --rm --privileged alpine sh -c '
+  set -e
+  apk add -q --no-cache e2fsprogs util-linux
+  truncate -s 8M /tmp/w.img
+  mkfs.ext4 -q -F /tmp/w.img
+  mkdir -p /mnt/w
+  l=\$(losetup -f --show /tmp/w.img)
+  held=\$( (exec 3<>\"\$l\"; mount \"\$l\" /mnt/w 2>/dev/null) && echo ok || echo busy)
+  mountpoint -q /mnt/w || mount \"\$l\" /mnt/w
+  echo hello-loop > /mnt/w/ok
+  w=\$(cat /mnt/w/ok)
+  rw=\$( (exec 3<>\"\$l\") 2>/dev/null && echo ok || echo busy)
+  umount /mnt/w && losetup -d \"\$l\"
+  echo \"mount-held=\$held write=\$w rw-open=\$rw\"
+'"
 # Images of 59 to 125 layers start, with their top and lowest layers in the
 # container (#253: from 60 the overlay's options did not fit in a page). The
 # 125-layer one is also the next check's.
@@ -1861,9 +2125,87 @@ $D rmi $LT:retype2 >/dev/null 2>&1
 li special $LT:special
 t layer-special-files "character special file 1:3 1000000000 block special file 7:0 1000000000 fifo 0:0 1000000000 regular file 0:0 0 directory 0:0 0 symbolic link 0:0 0" \
   $D run --rm $LT:special sh -c 'stat -c "%F %t:%T %Y" /spec/null /spec/blk /spec/fifo /spec/zero /zdir /zlink | tr "\n" " "'
+# PAX SCHILY.xattr.* records are length-prefixed, so binary values containing
+# 0x0a (such as POSIX ACLs for gid 10 or multiline user.* xattrs) unpack
+# without failing on "malformed pax extension" or losing uid/gid (#1068).
+li paxxattr $LT:paxxattr
+t pax-xattr-newline "dir=directory file=3000000:3000001:ok evil=gone" \
+  $D run --rm $LT:paxxattr sh -c 'printf "dir=%s file=%s:%s:%s evil=%s\n" "$(stat -c %F /var/log/journal)" "$(stat -c %u /pax-file)" "$(stat -c %g /pax-file)" "$(cat /pax-file)" "$([ -e /evil ] && echo there || echo gone)"'
+$D rmi $LT:paxxattr >/dev/null 2>&1
 # An image with no layers at all starts, and fails as Docker's does, on the
 # missing command (#685); no buildx needed.
 t load-no-layers-run "stat /nothing: no such file" bash -c "$LI nolayers $LT:none --no-base --arch $LA | $D load -q >/dev/null && $D image inspect -f 'layers={{len .RootFS.Layers}}' $LT:none && $D run --rm $LT:none 2>&1 | tr A-Z a-z"
+# Legacy uppercase RootFS configs without rootfs.type and Spring Boot zero-byte
+# layer placeholders referencing local diff_ids load cleanly (#1064), while a
+# placeholder for an absent diff_id is refused.
+t load-legacy-rootfs-and-layer-reuse "empty=layers:0 run=reused-ok missing=refused" bash -c "
+  base_diff=\$($D image inspect -f '{{index .RootFS.Layers 0}}' alpine)
+  python3 -c '
+import hashlib, io, json, sys, tarfile
+mode, tag, arch, base_diff = sys.argv[1:5]
+def add(tf, name, data):
+    ti = tarfile.TarInfo(name); ti.size = len(data); tf.addfile(ti, io.BytesIO(data))
+out = io.BytesIO()
+with tarfile.open(fileobj=out, mode=\"w\") as tf:
+    if mode == \"empty\":
+        cfg = json.dumps({\"architecture\": arch, \"os\": \"linux\", \"config\": {}, \"RootFS\": {\"diff_ids\": []}}).encode()
+        add(tf, \"config.json\", cfg)
+        add(tf, \"manifest.json\", json.dumps([{\"Config\": \"config.json\", \"RepoTags\": [tag], \"Layers\": []}]).encode())
+    elif mode == \"reuse\":
+        lb = io.BytesIO()
+        with tarfile.open(fileobj=lb, mode=\"w\") as lt:
+            add(lt, \"app.txt\", b\"reused-ok\\n\")
+        app = lb.getvalue()
+        app_diff = \"sha256:\" + hashlib.sha256(app).hexdigest()
+        cfg = json.dumps({\"architecture\": arch, \"os\": \"linux\", \"config\": {\"Cmd\": [\"/bin/cat\", \"/app.txt\"]}, \"RootFS\": {\"diff_ids\": [base_diff, app_diff]}}).encode()
+        add(tf, \"config.json\", cfg)
+        add(tf, \"base.tar\", b\"\")
+        add(tf, \"app.tar\", app)
+        add(tf, \"manifest.json\", json.dumps([{\"Config\": \"config.json\", \"RepoTags\": [tag], \"Layers\": [\"base.tar\", \"app.tar\"]}]).encode())
+    else:
+        cfg = json.dumps({\"architecture\": arch, \"os\": \"linux\", \"config\": {}, \"RootFS\": {\"diff_ids\": [\"sha256:\" + \"1\" * 64]}}).encode()
+        add(tf, \"config.json\", cfg)
+        add(tf, \"missing.tar\", b\"\")
+        add(tf, \"manifest.json\", json.dumps([{\"Config\": \"config.json\", \"RepoTags\": [tag], \"Layers\": [\"missing.tar\"]}]).encode())
+sys.stdout.buffer.write(out.getvalue())
+' empty $LT:leg-empty $LA \"\$base_diff\" | $D load -q >/dev/null
+  e=\$($D image inspect -f '{{.RootFS.Type}}:{{len .RootFS.Layers}}' $LT:leg-empty)
+  python3 -c '
+import hashlib, io, json, sys, tarfile
+tag, arch, base_diff = sys.argv[1:4]
+def add(tf, name, data):
+    ti = tarfile.TarInfo(name); ti.size = len(data); tf.addfile(ti, io.BytesIO(data))
+lb = io.BytesIO()
+with tarfile.open(fileobj=lb, mode=\"w\") as lt:
+    add(lt, \"app.txt\", b\"reused-ok\\n\")
+app = lb.getvalue()
+app_diff = \"sha256:\" + hashlib.sha256(app).hexdigest()
+out = io.BytesIO()
+with tarfile.open(fileobj=out, mode=\"w\") as tf:
+    cfg = json.dumps({\"architecture\": arch, \"os\": \"linux\", \"config\": {\"Cmd\": [\"/bin/cat\", \"/app.txt\"]}, \"RootFS\": {\"diff_ids\": [base_diff, app_diff]}}).encode()
+    add(tf, \"config.json\", cfg)
+    add(tf, \"base.tar\", b\"\")
+    add(tf, \"app.tar\", app)
+    add(tf, \"manifest.json\", json.dumps([{\"Config\": \"config.json\", \"RepoTags\": [tag], \"Layers\": [\"base.tar\", \"app.tar\"]}]).encode())
+sys.stdout.buffer.write(out.getvalue())
+' $LT:leg-reuse $LA \"\$base_diff\" | $D load -q >/dev/null
+  r=\$($D run --rm $LT:leg-reuse)
+  if python3 -c '
+import io, json, sys, tarfile
+tag, arch = sys.argv[1:3]
+def add(tf, name, data):
+    ti = tarfile.TarInfo(name); ti.size = len(data); tf.addfile(ti, io.BytesIO(data))
+out = io.BytesIO()
+with tarfile.open(fileobj=out, mode=\"w\") as tf:
+    cfg = json.dumps({\"architecture\": arch, \"os\": \"linux\", \"config\": {}, \"RootFS\": {\"diff_ids\": [\"sha256:\" + \"1\" * 64]}}).encode()
+    add(tf, \"config.json\", cfg)
+    add(tf, \"missing.tar\", b\"\")
+    add(tf, \"manifest.json\", json.dumps([{\"Config\": \"config.json\", \"RepoTags\": [tag], \"Layers\": [\"missing.tar\"]}]).encode())
+sys.stdout.buffer.write(out.getvalue())
+' $LT:leg-miss $LA | $D load -q >/dev/null 2>&1; then m=loaded; else m=refused; fi
+  $D rmi $LT:leg-empty $LT:leg-reuse >/dev/null 2>&1
+  echo \"empty=\$e run=\$r missing=\$m\"
+"
 # A docker rmi once a save of the image has sent its first byte, while the
 # rest waits for a slow reader: the save finishes whole and loads back (#661:
 # the removal deleted a layer the save was still sending).
@@ -1905,6 +2247,9 @@ t build-runs "from context" $D run --rm kiri-test/built
 t build-arg "hello" $D run --rm kiri-test/built
 needs buildx t build-cached "CACHED" bash -c "cd $BD && BUILDX_BUILDER=$BX $D build --progress plain --build-arg MSG=hello -t kiri-test/built . 2>&1"
 t build-network "curl" bash -c "cd $BD && printf 'FROM $FA\nRUN apk add --no-cache curl\n' > Dockerfile.net && BUILDX_BUILDER=$BX perl -e 'alarm 300; exec @ARGV' $D build -f Dockerfile.net -t kiri-test/net . >/dev/null 2>&1 && $D run --rm kiri-test/net curl --version"
+# An image built with ENTRYPOINT [""] has no entrypoint and runs its CMD, as on
+# Docker: the builder writes [""] into the image as is (#1091).
+t entrypoint-image-empty "hi" bash -c "cd $BD && printf 'FROM $FA\nENTRYPOINT [\"\"]\nCMD [\"echo\",\"hi\"]\n' > Dockerfile.noentry && if [ -n \"${NO_BUILDX:-}\" ]; then perl -e 'alarm 300; exec @ARGV' $D build -f Dockerfile.noentry -t kiri-test/noentry . >/dev/null 2>&1; else BUILDX_BUILDER=$BX perl -e 'alarm 300; exec @ARGV' $D build -f Dockerfile.noentry -t kiri-test/noentry . >/dev/null 2>&1; fi && $D run --rm kiri-test/noentry; $D rmi kiri-test/noentry >/dev/null 2>&1"
 # Build steps keep Kiri's resolver (and with it the Mac's): no 8.8.8.8. On a
 # Linux host, the default bridge's, the host's resolvers (DEFAULT_NS).
 needs buildx t build-resolvconf "nameserver $DEFAULT_NS" bash -c "cd $BD && printf 'FROM $FA\nRUN cat /etc/resolv.conf\n' > Dockerfile.dns && BUILDX_BUILDER=$BX perl -e 'alarm 300; exec @ARGV' $D build --no-cache --progress plain -f Dockerfile.dns . 2>&1"
@@ -1922,6 +2267,10 @@ t build-65-layers-run "64" $D run --rm kiri-test/layers65 cat /layer-64
 t build-65-layers-lowest "alpine" $D run --rm kiri-test/layers65 cat /etc/os-release
 # An image with no layers starts and fails at exec, as on Docker, not at mount.
 t build-no-layers-run "no such file" bash -c "cd $BD && printf 'FROM scratch\nLABEL empty=1\nCMD [\"/nothing\"]\n' > Dockerfile.empty && BUILDX_BUILDER=$BX perl -e 'alarm 50; exec @ARGV' $D build -q -f Dockerfile.empty -t kiri-test/nolayers . >/dev/null 2>&1; $D run --rm kiri-test/nolayers 2>&1 | tr A-Z a-z"
+# Building 23 Compose services in parallel on Docker's built-in builder (`POST /grpc`
+# and `POST /session`) must complete without hitting a 16-stream Solve cap or
+# HTTP/2 GOAWAY ("the connection is draining", #1082).
+needs buildx t compose-parallel-23-grpc "1 17 23" bash -c "pb=\$(mktemp -d) && { echo 'services:'; for i in \$(seq 1 23); do mkdir -p \"\$pb/s\$i\"; printf 'FROM %s\nRUN echo %s > /id\n' $(printf %q "$FA") \"\$i\" > \"\$pb/s\$i/Dockerfile\"; printf '  s%s:\n    build: ./s%s\n    image: kiri-test/parbuild-s%s\n' \"\$i\" \"\$i\" \"\$i\"; done; } > \"\$pb/compose.yaml\" && (cd \"\$pb\" && env -u DOCKER_CONTEXT DOCKER_HOST=unix://$(printf %q "$SOCK") BUILDX_BUILDER=default perl -e 'alarm 180; exec @ARGV' $D compose build --no-cache >/dev/null 2>&1) && echo \"\$($D run --rm kiri-test/parbuild-s1 cat /id) \$($D run --rm kiri-test/parbuild-s17 cat /id) \$($D run --rm kiri-test/parbuild-s23 cat /id)\"; for i in \$(seq 1 23); do $D rmi kiri-test/parbuild-s\$i >/dev/null 2>&1; done; rm -rf \"\$pb\""
 $D rmi kiri-test/built kiri-test/net kiri-test/layers65 kiri-test/nolayers >/dev/null 2>&1; rm -rf "$BD"
 
 section "registry: login, push, pull"
@@ -2118,6 +2467,16 @@ t unpause "running" bash -c "$D unpause lim >/dev/null && $D inspect -f '{{.Stat
 t unpause-works "Welcome" $D exec lim wget -qO- http://127.0.0.1
 t update-memory "268435456" bash -c "$D update --memory 256m lim >/dev/null && $D exec lim cat /sys/fs/cgroup/memory.max"
 t update-cpus "200000 100000" bash -c "$D update --cpus 2 lim >/dev/null && $D exec lim cat /sys/fs/cgroup/cpu.max"
+t update-clear-cpu-quota "-1 60000 0|max 60000|max 60000" bash -ec "
+  id=\$($D run -d --cpu-period 60000 --cpu-quota 30000 alpine sleep 120)
+  trap '$D rm -f \"\$id\" >/dev/null' EXIT
+  $D update --cpu-quota=-1 \"\$id\" >/dev/null
+  config=\$($D inspect -f '{{.HostConfig.CpuQuota}} {{.HostConfig.CpuPeriod}} {{.HostConfig.NanoCpus}}' \"\$id\")
+  live=\$($D exec \"\$id\" cat /sys/fs/cgroup/cpu.max)
+  $D restart -t 1 \"\$id\" >/dev/null
+  again=\$($D exec \"\$id\" cat /sys/fs/cgroup/cpu.max)
+  echo \"\$config|\$live|\$again\"
+"
 t update-kept "268435456" bash -c "$D restart -t 1 lim >/dev/null && $D exec lim cat /sys/fs/cgroup/memory.max"
 t update-restart-policy "always" bash -c "$D update --restart always lim >/dev/null && $D inspect -f '{{.HostConfig.RestartPolicy.Name}}' lim"
 t restart-policy-refused "update=1 policy=no run=125" bash -c "
@@ -2387,6 +2746,13 @@ t leave-first-running-disconnect "ok" bash -c "p1=\$($D inspect -f '{{.NetworkSe
 t leave-first-running-reconnect "ok" bash -c "p1=\$($D inspect -f '{{.NetworkSettings.Networks.lfn1.IPAddress}}' lfn-p1); $D rm -f lfn-web >/dev/null 2>&1; [ -n \"\$p1\" ] && $D run -d --name lfn-web --network lfn1 --network-alias oldalias -p 18789:80 nginx:alpine >/dev/null && for _ in \$(seq 30); do curl -sf -m 1 http://localhost:18789 >/dev/null && break; sleep 0.2; done && $D network disconnect lfn1 lfn-web && $D network connect --alias newalias lfn1 lfn-web && for _ in \$(seq 30); do curl -sf -m 1 http://localhost:18789 >/dev/null && break; sleep 0.2; done && $D exec lfn-web ping -c 1 -W 2 \"\$p1\" >/dev/null && $D exec lfn-p1 nslookup newalias >/dev/null && ! $D exec lfn-p1 nslookup oldalias >/dev/null 2>&1 && curl -sf -m 3 http://localhost:18789 | grep -q 'Welcome to nginx' && echo ok; $D rm -f lfn-web >/dev/null 2>&1"
 t leave-first-running-promote "ok" bash -c "p1=\$($D inspect -f '{{.NetworkSettings.Networks.lfn1.IPAddress}}' lfn-p1); p2=\$($D inspect -f '{{.NetworkSettings.Networks.lfn2.IPAddress}}' lfn-p2); gw2=\$($D network inspect -f '{{(index .IPAM.Config 0).Gateway}}' lfn2); $D rm -f lfn-web >/dev/null 2>&1; [ -n \"\$p1\" ] && [ -n \"\$p2\" ] && [ -n \"\$gw2\" ] && $D run -d --name lfn-web --network lfn1 -p 18789:80 nginx:alpine >/dev/null && $D network connect lfn2 lfn-web && for _ in \$(seq 30); do curl -sf -m 1 http://localhost:18789 >/dev/null && break; sleep 0.2; done && $D network disconnect lfn1 lfn-web && for _ in \$(seq 30); do curl -sf -m 1 http://localhost:18789 >/dev/null && break; sleep 0.2; done && ! $D exec lfn-web ping -c 1 -W 1 \"\$p1\" >/dev/null 2>&1 && $D exec lfn-web ping -c 1 -W 2 \"\$p2\" >/dev/null && $D exec lfn-web ip -4 route show default | grep -q \"default via \$gw2 dev eth1\" && [ \"\$($D inspect -f '{{range \$k, \$v := .NetworkSettings.Networks}}{{\$k}} {{end}}' lfn-web)\" = 'lfn2 ' ] && curl -sf -m 3 http://localhost:18789 | grep -q 'Welcome to nginx' && echo ok; $D rm -f lfn-web >/dev/null 2>&1"
 $D rm -f lfn-p1 lfn-p2 >/dev/null; $D network rm lfn1 lfn2 >/dev/null
+# A `--network none` container can be disconnected from `none` and then joined
+# to a bridge or user network before or after starting (#1084).
+$D rm -f dn-c dn-peer >/dev/null 2>&1; $D network rm dnnet >/dev/null 2>&1
+$D network create dnnet >/dev/null
+$D run -d --name dn-peer --network dnnet alpine sleep 300 >/dev/null
+t disconnect-none-join "ok" bash -c "peer_ip=\$($D inspect -f '{{.NetworkSettings.Networks.dnnet.IPAddress}}' dn-peer); $D create --name dn-c --network none alpine sleep 300 >/dev/null && [ \"\$($D inspect -f '{{range \$k, \$v := .NetworkSettings.Networks}}{{\$k}}{{end}}' dn-c)\" = 'none' ] && ! $D network connect dnnet dn-c >/dev/null 2>&1 && $D network disconnect none dn-c && [ \"\$($D inspect -f '{{json .NetworkSettings.Networks}}' dn-c)\" = '{}' ] && ! $D network disconnect none dn-c >/dev/null 2>&1 && $D network connect --alias dnalias dnnet dn-c && $D start dn-c >/dev/null && $D exec dn-c ping -c 1 -W 2 \"\$peer_ip\" >/dev/null && $D exec dn-peer nslookup dnalias >/dev/null && echo ok; $D rm -f dn-c >/dev/null 2>&1"
+$D rm -f dn-peer >/dev/null 2>&1; $D network rm dnnet >/dev/null 2>&1
 
 section "events, prune, system df, search"
 t events "start" bash -c "($D events --filter container=evt --format '{{.Action}}' & p=\$!; sleep 0.5; $D run --name evt alpine true >/dev/null; sleep 0.5; kill \$p) 2>/dev/null"
@@ -2406,6 +2772,7 @@ t image-ls-untagged-row "<none>:<none>" bash -c "$OWN_UNTAGGED && $D image ls -a
 t image-ls-dangling "<none>:<none>" bash -c "$OWN_UNTAGGED && $D image ls --filter dangling=true --filter label=kiri-e2e-own=1 --format '{{.Repository}}:{{.Tag}}'"
 t image-ls-dangling-false "NOT-LISTED" bash -c "$OWN_UNTAGGED && ($D image ls -q --no-trunc --filter dangling=false | grep -q \$i && echo LISTED || echo NOT-LISTED)"
 t image-ls-until "UNTIL-OK" bash -c "$OWN_UNTAGGED && out=\$($D image ls -q --filter until=1h --filter label=kiri-e2e-own=1) && [ -z \"\$out\" ] && echo UNTIL-OK"
+t image-ls-reference-glob "ok" bash -c "$D tag alpine:latest kiri-ref-org/kiri-ref-app:v1.2 && $D tag alpine:latest reg.kiri.example:5000/kiri-ref-team/kiri-ref-app:v1 && [ \"\$($D images --filter reference='kiri-ref-org/*' --format '{{.Repository}}:{{.Tag}}')\" = 'kiri-ref-org/kiri-ref-app:v1.2' ] && [ \"\$($D images --filter reference='*/*/kiri-ref-app:v?' --format '{{.Repository}}:{{.Tag}}')\" = 'reg.kiri.example:5000/kiri-ref-team/kiri-ref-app:v1' ] && [ \"\$($D images --filter reference='kiri-ref-[no]rg/*:v1.[0-9]' --format '{{.Repository}}:{{.Tag}}')\" = 'kiri-ref-org/kiri-ref-app:v1.2' ] && $D images --filter reference='docker.io/library/alpine:latest' --format '{{.Repository}}:{{.Tag}}' | grep -qx 'alpine:latest' && echo ok; $D rmi kiri-ref-org/kiri-ref-app:v1.2 reg.kiri.example:5000/kiri-ref-team/kiri-ref-app:v1 >/dev/null 2>&1"
 # Prunes with label filters. An engine that ignores them (Kiri before this
 # check) would remove every untagged image, so these first make sure the
 # engine lists the suite's own image as dangling, and prune nothing if not.
@@ -2530,8 +2897,97 @@ t seccomp-unconfined-warns "io_uring and vsock sockets stay blocked" $D run --rm
 t seccomp-unconfined-colon-warns "io_uring and vsock sockets stay blocked" $D run --rm --security-opt seccomp:unconfined alpine true
 t seccomp-unconfined-api-warnings "io_uring and vsock sockets stay blocked" bash -c "out=\$(curl -s --unix-socket $SQ -H 'Content-Type: application/json' -d '{\"Image\":\"alpine\",\"Cmd\":[\"true\"],\"HostConfig\":{\"SecurityOpt\":[\"seccomp=unconfined\"]}}' http://d/containers/create); id=\$(printf '%s' \"\$out\" | sed -n 's/.*\"Id\":\"\([0-9a-f]*\)\".*/\1/p'); [ -n \"\$id\" ] && $D rm -f \"\$id\" >/dev/null 2>&1; printf '%s\n' \"\$out\""
 t seccomp-default-no-warning "[]" bash -c "out=\$(curl -s --unix-socket $SQ -H 'Content-Type: application/json' -d '{\"Image\":\"alpine\",\"Cmd\":[\"true\"]}' http://d/containers/create); id=\$(printf '%s' \"\$out\" | sed -n 's/.*\"Id\":\"\([0-9a-f]*\)\".*/\1/p'); [ -n \"\$id\" ] && $D rm -f \"\$id\" >/dev/null 2>&1; printf '%s\n' \"\$out\" | sed -n 's/.*\"Warnings\":\(\[[^]]*\]\).*/\1/p'"
+# Kiri's bundled macOS kernel must let containers install a Landlock ruleset
+# with the default seccomp profile and without capabilities (#1114).
+only mac t landlock-default "landlock-ok" $D run --rm --network none --cap-drop ALL \
+  --security-opt no-new-privileges --user 1000:1000 python:3.13-alpine python -c '
+import ctypes, os
+
+libc = ctypes.CDLL(None, use_errno=True)
+libc.syscall.restype = ctypes.c_long
+
+def checked(result):
+    if result < 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+    return result
+
+abi = checked(libc.syscall(444, ctypes.c_void_p(), 0, 1))
+read_file = ctypes.c_uint64(1 << 2)
+ruleset = checked(libc.syscall(444, ctypes.byref(read_file), ctypes.sizeof(read_file), 0))
+path = "/etc/alpine-release"
+os.close(os.open(path, os.O_RDONLY))
+checked(libc.syscall(446, ruleset, 0))
+os.close(ruleset)
+try:
+    os.close(os.open(path, os.O_RDONLY))
+except PermissionError:
+    print(f"landlock-ok (ABI {abi})")
+else:
+    raise RuntimeError("Landlock did not deny file access")
+'
 t seccomp-unconfined-io-uring-blocked "-1 1" $D run --rm --security-opt seccomp=unconfined python:3.13-alpine python -c 'import ctypes; libc = ctypes.CDLL(None, use_errno=True); r = libc.syscall(425, 1, ctypes.create_string_buffer(120)); print(r, ctypes.get_errno())'
 t seccomp-privileged-boundary "Seccomp:	2" $D run --rm --privileged alpine grep Seccomp: /proc/self/status
+# 32-bit compat (`AUDIT_ARCH_I386`) on x86-64 Linux and WSL: `mmap2` and normal
+# 32-bit syscalls pass in default, `seccomp=unconfined`, and `--privileged`
+# modes while dangerous 32-bit syscalls (`mount`, `umount`, `reboot`, `unshare`,
+# `io_uring_setup`, `socket(AF_VSOCK)`) stay refused (#1015). Imported under its
+# own `linux/386` tag so `alpine` is never overwritten with a 386 manifest.
+if [ "$SYS" != mac ] && [ "$ARCH" = amd64 ]; then
+  python3 -c '
+import io, struct, sys, tarfile
+
+def probe(check_default):
+    base, hdr = 0x08048000, 84
+    code = bytearray()
+    def fail(err):
+        code.extend(b"\xbb" + struct.pack("<I", err) + b"\xb8\xfc\x00\x00\x00\xcd\x80")
+    # mmap2(0, 4096, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0)
+    code.extend(b"\xb8\xc0\x00\x00\x00\x31\xdb\xb9\x00\x10\x00\x00\xba\x03\x00\x00\x00"
+                b"\xbe\x22\x00\x00\x00\xbf\xff\xff\xff\xff\x31\xed\xcd\x80"
+                b"\x3d\x00\xf0\xff\xff\x72\x0c")
+    fail(1)
+    code.extend(b"\xc7\x00\x78\x56\x34\x12\x89\xc6")
+    # io_uring_setup(1, page) -> -EPERM (-1)
+    code.extend(b"\xb8\xa9\x01\x00\x00\xbb\x01\x00\x00\x00\x89\xf1\xcd\x80\x83\xf8\xff\x74\x0c")
+    fail(2)
+    # socket(AF_VSOCK=40, SOCK_STREAM=1, 0) -> -EAFNOSUPPORT (-97)
+    code.extend(b"\xb8\x67\x01\x00\x00\xbb\x28\x00\x00\x00\xb9\x01\x00\x00\x00\x31\xd2\xcd\x80"
+                b"\x3d\x9f\xff\xff\xff\x74\x0c")
+    fail(3)
+    if check_default:
+        for i, (nr, a0) in enumerate([(21, 0), (22, 0), (52, 0), (88, 0), (310, 0x10000000), (288, 0), (357, 0)]):
+            code.extend(b"\xb8" + struct.pack("<I", nr) + b"\xbb" + struct.pack("<I", a0)
+                        + b"\x31\xc9\x31\xd2\xcd\x80\x83\xf8\xff\x74\x0c")
+            fail(10 + i)
+    code.extend(b"\xc7\x06i386\xc7\x46\x04-ok\n\xb8\x04\x00\x00\x00\xbb\x01\x00\x00\x00"
+                b"\x89\xf1\xba\x08\x00\x00\x00\xcd\x80\x83\xf8\x08\x74\x0c")
+    fail(99)
+    code.extend(b"\x31\xdb\xb8\xfc\x00\x00\x00\xcd\x80")
+    total = hdr + len(code)
+    elf = (b"\x7fELF\x01\x01\x01" + b"\x00" * 9
+           + struct.pack("<HHIIIIIHHHHHH", 2, 3, 1, base + hdr, 52, 0, 0, 52, 32, 1, 0, 0, 0)
+           + struct.pack("<IIIIIIII", 1, 0, base, base, total, total, 5, 0x1000)
+           + bytes(code))
+    return elf
+
+with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as tf:
+    for name, chk in [("probe-default", True), ("probe-boundary", False)]:
+        b = probe(chk)
+        ti = tarfile.TarInfo(name)
+        ti.size = len(b)
+        ti.mode = 0o755
+        tf.addfile(ti, io.BytesIO(b))
+' | $D import --platform linux/386 - kiri-test/i386-probe:1 >/dev/null
+  t seccomp-i386-default "i386-ok" $D run --rm kiri-test/i386-probe:1 /probe-default
+  t seccomp-i386-unconfined "i386-ok" $D run --rm --security-opt seccomp=unconfined kiri-test/i386-probe:1 /probe-boundary
+  t seccomp-i386-privileged "i386-ok" $D run --rm --privileged kiri-test/i386-probe:1 /probe-boundary
+  $D rmi kiri-test/i386-probe:1 >/dev/null 2>&1
+else
+  skip seccomp-i386-default "x86-64 Linux and WSL only"
+  skip seccomp-i386-unconfined "x86-64 Linux and WSL only"
+  skip seccomp-i386-privileged "x86-64 Linux and WSL only"
+fi
 t vsock-unconfined "Address family not supported" $D run --rm --security-opt seccomp=unconfined python:3.13-alpine python -c 'import socket; socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)'
 t vsock-privileged "Address family not supported" $D run --rm --privileged python:3.13-alpine python -c 'import socket; socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)'
 t seccomp-exec "Seccomp:	2" bash -c "$D run -d --name sec alpine sleep 30 >/dev/null; $D exec sec grep Seccomp: /proc/self/status"
@@ -2587,7 +3043,19 @@ t cap-drop-all "0000000000000000" $D run --rm --cap-drop ALL alpine grep CapEff 
 t cap-drop-net-raw-ping "round-trip" $D run --rm --cap-drop NET_RAW alpine ping -c1 -W1 127.0.0.1
 t cap-drop-net-raw "permission denied" $D run --rm --cap-drop NET_RAW --sysctl net.ipv4.ping_group_range="1 0" alpine ping -c1 -W1 127.0.0.1
 t cap-add-net-admin "ok" bash -c "$D run --rm --cap-add NET_ADMIN alpine sh -c 'ip link set lo mtu 1400 && echo ok'"
-t cap-add-sys-admin "mounted" $D run --rm --cap-add SYS_ADMIN alpine sh -c 'mount -t tmpfs t /mnt && echo mounted'
+# Under an enforced AppArmor profile, kiri-default denies mount (as Docker's
+# docker-default does) unless apparmor=unconfined is set; without AppArmor
+# (macOS VM, WSL 2), CAP_SYS_ADMIN alone allows mounting tmpfs.
+if [ -z "$AA_WHY" ]; then
+  t cap-add-sys-admin "default=denied unconfined=mounted" bash -c '
+    d=$("$1" run --rm --cap-add SYS_ADMIN alpine sh -c "mount -t tmpfs t /mnt 2>&1 && echo mounted")
+    case "$d" in *"Permission denied"*) d=denied ;; esac
+    u=$("$1" run --rm --cap-add SYS_ADMIN --security-opt apparmor=unconfined alpine sh -c "mount -t tmpfs t /mnt 2>&1 && echo mounted")
+    echo "default=$d unconfined=$u"
+  ' _ "$D"
+else
+  t cap-add-sys-admin "mounted" $D run --rm --cap-add SYS_ADMIN alpine sh -c 'mount -t tmpfs t /mnt && echo mounted'
+fi
 t cap-inspect "NET_ADMIN]" bash -c "$D create --name capi --cap-add NET_ADMIN alpine >/dev/null; $D inspect -f '{{.HostConfig.CapAdd}}' capi; $D rm capi >/dev/null"
 code cap-unknown 125 $D run --rm --cap-add NOPE alpine true
 t read-only "Read-only file system" $D run --rm --read-only alpine touch /x
@@ -2613,8 +3081,45 @@ t systempaths-api-lists "os:[] apk:[] tmp-ro covered:[/proc/sys]" bash -c "id=\$
 t systempaths-api-bad-rel "400" curl -s -o /dev/null -w '%{http_code}' --unix-socket "$SOCK" -H 'Content-Type: application/json' -d '{"Image":"alpine","Cmd":["true"],"HostConfig":{"MaskedPaths":["proc/kcore"]}}' http://d/containers/create
 t systempaths-api-bad-dotdot "400" curl -s -o /dev/null -w '%{http_code}' --unix-socket "$SOCK" -H 'Content-Type: application/json' -d '{"Image":"alpine","Cmd":["true"],"HostConfig":{"ReadonlyPaths":["/../etc"]}}' http://d/containers/create
 rm -rf "$SPD"
-# bubblewrap mounts a fresh /proc, which Linux refuses while parts of /proc are covered (#378).
-t systempaths-bwrap "bwrap-ok" $D run --rm --security-opt no-new-privileges:true --security-opt seccomp=unconfined --security-opt systempaths=unconfined alpine sh -c 'timeout 40 apk add -q bubblewrap >/dev/null 2>&1; timeout 10 su nobody -s /bin/sh -c "bwrap --die-with-parent --unshare-user --unshare-pid --ro-bind / / --proc /proc --dev /dev true && echo bwrap-ok" 2>&1'
+# bubblewrap mounts a fresh /proc, which Linux refuses while parts of /proc are
+# covered (#378). Under enforced AppArmor, kiri-default also denies mount, and
+# Ubuntu 6.8's apparmor_restrict_unprivileged_userns=1 blocks unprivileged user
+# namespaces unless relaxed (mirroring tests/linux-host.sh). Compare only
+# bwrap's own result, not the seccomp=unconfined WARNING on stderr.
+BWRAP_AA=()
+[ -z "$AA_WHY" ] && BWRAP_AA=(--security-opt apparmor=unconfined)
+if [ "$SYS" = linux ] && [ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ] && [ ! -w /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+  skip systempaths-bwrap "host sets apparmor_restrict_unprivileged_userns=1"
+else
+  t systempaths-bwrap "bwrap-ok" bash -c '
+    d=$1; shift
+    aa=$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || true)
+    err=$(mktemp)
+    aa_changed=0
+    cleanup() {
+      rm -f "$err"
+      if [ "$aa_changed" = 1 ]; then
+        echo 1 > /proc/sys/kernel/apparmor_restrict_unprivileged_userns
+        aa_changed=0
+      fi
+    }
+    trap cleanup EXIT INT TERM
+    if [ "$aa" = 1 ] && [ -w /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+      echo 0 > /proc/sys/kernel/apparmor_restrict_unprivileged_userns
+      aa_changed=1
+    fi
+    out=$("$d" run --rm --security-opt no-new-privileges:true --security-opt seccomp=unconfined --security-opt systempaths=unconfined "$@" alpine sh -c '\''timeout 40 apk add -q bubblewrap >/dev/null 2>&1; timeout 10 su nobody -s /bin/sh -c "bwrap --die-with-parent --unshare-user --unshare-pid --ro-bind / / --proc /proc --dev /dev true && echo bwrap-ok" 2>&1'\'' 2>"$err")
+    if [ "$aa_changed" = 1 ]; then
+      echo 1 > /proc/sys/kernel/apparmor_restrict_unprivileged_userns
+      aa_changed=0
+    fi
+    if [ -n "$out" ]; then
+      printf "%s\n" "$out"
+    else
+      grep -v "^WARNING:" "$err" || true
+    fi
+  ' _ "$D" ${BWRAP_AA[@]+"${BWRAP_AA[@]}"}
+fi
 
 section "UDP ports"
 $D run -d --name dns -p 15354:53/udp -p 15354:53/tcp alpine sh -c 'apk add -q dnsmasq >/dev/null 2>&1; dnsmasq -k --address=/kiri.test/10.9.8.7' >/dev/null
@@ -2642,7 +3147,7 @@ code udp-port-free-after 0 bash -c "python3 -c 'import socket; s=socket.socket(s
 
 section "Linux machines"
 # The `kiri` CLI is $KIRI, found at the top ($KQ: as one shell word).
-MACHINE_TESTS="machine-create machine-list machine-user machine-mac-files machine-cwd machine-hostname machine-sudo machine-stop machine-prune-keeps machine-stop-again machine-start machine-start-again machine-delete machine-bad-name"
+MACHINE_TESTS="machine-create machine-list machine-user machine-mac-files machine-cwd machine-hostname machine-sudo machine-stop machine-prune-keeps machine-stop-again machine-start machine-start-again machine-delete machine-loop-partitions loop-partscan-keeps-perms machine-bad-name"
 # The binary as one shell word, for commands passed to bash -c (app paths have spaces).
 KQ=$(printf %q "$KIRI")
 if [ -x "$KIRI" ]; then
@@ -2672,6 +3177,79 @@ t machine-start "Up" bash -c "$KQ machine start e2e-m && $KQ machine list"
 code machine-start-again 0 "$KIRI" machine start e2e-m
 t machine-delete "deleted" "$KIRI" machine delete e2e-m
 $D rmi "$MACHINE_IMG" >/dev/null 2>&1
+# Privileged machines keep /dev/loopNpM partition nodes synced with the kernel
+# across losetup -P and losetup -d (#977), while regular privileged containers
+# keep #28's static /dev snapshot.
+t machine-loop-partitions "parts=ok other=isolated detach=gone" bash -c "
+  $KQ machine rm e2e-loop >/dev/null 2>&1 || true
+  $D rm -f e2e-priv-noloop >/dev/null 2>&1 || true
+  $D run -d --name e2e-priv-noloop --privileged alpine sleep 300 >/dev/null
+  curl -sf --unix-socket $(printf %q "$SOCK") -H 'Content-Type: application/json' \
+    -d '{\"Image\":\"alpine\",\"Cmd\":[\"sleep\",\"300\"],\"Labels\":{\"dev.kiri.machine\":\"e2e-loop\"},\"HostConfig\":{\"Privileged\":true}}' \
+    'http://d/v1.47/containers/create?name=machine-e2e-loop' >/dev/null
+  curl -sf --unix-socket $(printf %q "$SOCK") -X POST 'http://d/v1.47/containers/machine-e2e-loop/start' >/dev/null
+  l=\$($D exec machine-e2e-loop sh -c '
+    set -e
+    apk add -q --no-cache util-linux sfdisk
+    truncate -s 16M /tmp/p.img
+    printf \"label: dos\n2048,8192,83\n10240,8192,83\n\" | sfdisk -q /tmp/p.img
+    losetup -f --show -P /tmp/p.img
+  ')
+  parts=missing
+  for _ in \$(seq 50); do
+    if $D exec machine-e2e-loop sh -c \"[ -b '\${l}p1' ] && [ -b '\${l}p2' ]\"; then parts=ok; break; fi
+    sleep 0.1
+  done
+  other=\$($D exec e2e-priv-noloop sh -c \"[ -e '\${l}p1' ] && echo leaked || echo isolated\")
+  $D exec machine-e2e-loop losetup -d \"\$l\"
+  detach=kept
+  for _ in \$(seq 50); do
+    if $D exec machine-e2e-loop sh -c \"[ ! -e '\${l}p1' ] && [ ! -e '\${l}p2' ]\"; then detach=gone; break; fi
+    sleep 0.1
+  done
+  $KQ machine rm e2e-loop >/dev/null 2>&1
+  $D rm -f e2e-priv-noloop >/dev/null 2>&1
+  echo \"parts=\$parts other=\$other detach=\$detach\"
+"
+# Later unrelated loop uevents keep the owner, mode and inode that udev or
+# chown/chmod gave an existing /dev/loopNpM partition node (#1102).
+t loop-partscan-keeps-perms "kept=660:0:6 same-inode=yes" bash -c "
+  $KQ machine rm e2e-loop-perms >/dev/null 2>&1 || true
+  curl -sf --unix-socket $(printf %q "$SOCK") -H 'Content-Type: application/json' \
+    -d '{\"Image\":\"alpine\",\"Cmd\":[\"sleep\",\"300\"],\"Labels\":{\"dev.kiri.machine\":\"e2e-loop-perms\"},\"HostConfig\":{\"Privileged\":true}}' \
+    'http://d/v1.47/containers/create?name=machine-e2e-loop-perms' >/dev/null
+  curl -sf --unix-socket $(printf %q "$SOCK") -X POST 'http://d/v1.47/containers/machine-e2e-loop-perms/start' >/dev/null
+  l=\$($D exec machine-e2e-loop-perms sh -c '
+    set -e
+    apk add -q --no-cache util-linux sfdisk
+    truncate -s 16M /tmp/p.img
+    printf \"label: dos\n2048,8192,83\n10240,8192,83\n\" | sfdisk -q /tmp/p.img
+    losetup -f --show -P /tmp/p.img
+  ')
+  for _ in \$(seq 50); do
+    $D exec machine-e2e-loop-perms sh -c \"[ -b '\${l}p1' ]\" && break
+    sleep 0.1
+  done
+  out=\$($D exec machine-e2e-loop-perms sh -c \"
+    set -e
+    chown 0:6 '\${l}p1'
+    chmod 0660 '\${l}p1'
+    before=\\\$(stat -c '%a:%u:%g:%i' '\${l}p1')
+    truncate -s 8M /tmp/x.img
+    l2=\\\$(losetup -f --show /tmp/x.img)
+    sleep 0.4
+    losetup -d \\\"\\\$l2\\\"
+    sleep 0.4
+    after=\\\$(stat -c '%a:%u:%g:%i' '\${l}p1')
+    losetup -d '\$l'
+    perms=\\\${after%:*}
+    same=no
+    [ \\\"\\\$before\\\" = \\\"\\\$after\\\" ] && same=yes
+    echo \\\"kept=\\\$perms same-inode=\\\$same\\\"
+  \")
+  $KQ machine rm e2e-loop-perms >/dev/null 2>&1
+  echo \"\$out\"
+"
 code machine-bad-name 1 "$KIRI" machine create 'bad_name!'
 else
   for n in $MACHINE_TESTS; do skip_setup "$n" "no kiri CLI found: set KIRI=/path/to/kiri"; done

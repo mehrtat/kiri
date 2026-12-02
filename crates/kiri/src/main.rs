@@ -37,6 +37,10 @@ mod builderswitch;
 #[cfg(any(target_os = "linux", all(test, unix)))]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod bridge;
+// Linux user fontconfig cache stall recovery and doctor check (#1078).
+#[cfg(any(target_os = "linux", all(test, unix)))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod fontconfig;
 // Linux only (WSL's end of kiri-win's proxy relay); its tests run anywhere.
 #[cfg(unix)]
 mod hostrelay;
@@ -71,6 +75,8 @@ mod engine_cli;
 #[cfg(unix)]
 mod domains_cli;
 mod flavor;
+#[cfg(unix)]
+mod fdclean;
 #[cfg(unix)]
 mod forge_mgr;
 #[cfg(unix)]
@@ -244,6 +250,8 @@ enum Command<'a> {
     HostRelay(&'a [String]),
     #[cfg(target_os = "linux")]
     HostAccess(&'a [String]),
+    #[cfg(target_os = "linux")]
+    InstallCli(&'a [String]),
     #[cfg(unix)]
     RawHelp,
     #[cfg(unix)]
@@ -319,6 +327,8 @@ impl<'a> Command<'a> {
             Some("hostrelay") => Some(Command::HostRelay(&args[1..])),
             #[cfg(target_os = "linux")]
             Some("host-access") => Some(Command::HostAccess(&args[1..])),
+            #[cfg(target_os = "linux")]
+            Some("install-cli") => Some(Command::InstallCli(&args[1..])),
             #[cfg(unix)]
             Some("raw") => match args.get(1).map(String::as_str) {
                 Some("run") => Some(Command::RawRun(&args[2..])),
@@ -468,6 +478,10 @@ fn main() -> ExitCode {
     {
         let asking_help = args.iter().any(|a| matches!(a.as_str(), "-h" | "--help"))
             || matches!(args.get(1).map(String::as_str), Some("help"));
+        #[cfg(all(target_os = "linux", feature = "window"))]
+        if !asking_help && matches!(args.first().map(String::as_str), Some("ui")) {
+            fontconfig::reexec_if_bypassed(&raw_args);
+        }
         diag::init(match args.first().map(String::as_str) {
             Some("daemon") if !asking_help && args.len() == 1 => diag::Part::Daemon,
             // Only a build with the window: elsewhere `kiri ui` is a plain
@@ -527,6 +541,8 @@ fn main() -> ExitCode {
             Ok(code) => return ExitCode::from(code),
             Err(e) => Err(e),
         },
+        #[cfg(target_os = "linux")]
+        Some(Command::InstallCli(rest)) => tools::run_install_cli(rest),
         #[cfg(unix)]
         Some(Command::RawHelp) => {
             println!("{RAW_USAGE}");
@@ -672,8 +688,11 @@ fn window(args: &[String]) -> std::io::Result<()> {
              kiri-lite and the ARM packages are the engine and CLI only",
         ));
     }
+    let mut cmd = std::process::Command::new(WINDOW);
+    cmd.args(args);
+    fontconfig::apply_if_bypassed(&mut cmd);
     // exec returns only when it failed.
-    Err(std::process::Command::new(WINDOW).args(args).exec())
+    Err(cmd.exec())
 }
 
 #[cfg(not(unix))]

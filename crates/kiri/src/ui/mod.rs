@@ -34,6 +34,7 @@ mod linux;
 #[cfg(target_os = "linux")]
 use linux::{import, setup, update};
 
+mod announce;
 mod assemble;
 mod lang;
 #[cfg(unix)]
@@ -167,14 +168,31 @@ fn menu_state() -> std::sync::MutexGuard<'static, MenuState> {
 /// A container's local address, as the page builds it: its chosen
 /// `dev.kiri.domain`, else Compose's service.project, else its name. None
 /// unless that is a plain host name (weburl::plain_name): a label is
-/// anyone's text, and the address is opened from the menu.
-fn local_url(c: &serde_json::Value) -> Option<String> {
+/// anyone's text, and the address is opened from the menu. When HTTPS is on,
+/// names `tls::ours` refuses fall back to HTTP if the HTTP router serves,
+/// else None.
+fn local_url(c: &serde_json::Value, rports: Option<&serde_json::Value>) -> Option<String> {
+    let suffix = if crate::daemon::dns::installed() { "kiri.local" } else { "kiri.localhost" };
+    local_url_with(c, suffix, crate::daemon::tls::trusted(), rports)
+}
+
+fn local_url_with(c: &serde_json::Value, suffix: &str, https: bool, rports: Option<&serde_json::Value>) -> Option<String> {
     if c["Ports"].as_array().is_none_or(|p| p.is_empty()) {
         return None;
     }
-    let suffix = if crate::daemon::dns::installed() { "kiri.local" } else { "kiri.localhost" };
-    let scheme = if crate::daemon::tls::trusted() { "https" } else { "http" };
-    Some(format!("{scheme}://{}.{suffix}", local_name(c)?))
+    let fqdn = format!("{}.{suffix}", local_name(c)?);
+    let scheme = if https && crate::daemon::tls::ours(&fqdn) { "https" } else { "http" };
+    let r = rports.and_then(|v| v.get(scheme)).filter(|v| v.is_object());
+    if r.is_some_and(|r| r["running"].as_bool() == Some(false) || r["serving"].as_bool() == Some(false)) {
+        return None;
+    }
+    let port = r
+        .and_then(|r| {
+            let p = r["port"].as_u64()?;
+            (p > 0 && r["default"].as_u64() != Some(p)).then(|| format!(":{p}"))
+        })
+        .unwrap_or_default();
+    Some(format!("{scheme}://{fqdn}{port}"))
 }
 
 /// The name part of [`local_url`], lower-cased, or None when it is not a
@@ -184,7 +202,7 @@ fn local_name(c: &serde_json::Value) -> Option<String> {
     let label = |k: &str| c["Labels"][k].as_str().unwrap_or("");
     let host = if !label("dev.kiri.domain").trim().is_empty() {
         crate::weburl::chosen_domain(label("dev.kiri.domain"))
-    } else if !label("com.docker.compose.project").is_empty() {
+    } else if !label("com.docker.compose.project").is_empty() && !label("com.docker.compose.service").is_empty() {
         format!("{}.{}", label("com.docker.compose.service"), label("com.docker.compose.project")).to_ascii_lowercase()
     } else {
         c["Names"][0].as_str().unwrap_or("").trim_start_matches('/').to_ascii_lowercase()
@@ -353,7 +371,7 @@ fn engine(rx: Receiver<Cmd>, tx: Sender<Cmd>) {
                     _ => continue,
                 };
                 spawn_op(move || {
-                    let result = expect_done(client::request(method, &path, None));
+                    let result = expect_done(&action, client::request(method, &path, None));
                     // Refused to start (a port taken): the container's page says why.
                     if let (Err(e), "start") = (&result, action.as_str()) {
                         emit(serde_json::json!({"type": "startfailed", "id": id, "error": e.to_string()}).to_string());
@@ -450,11 +468,16 @@ fn expect_ok(r: io::Result<client::Response>) -> io::Result<()> {
 
 /// A container action's answer. Docker's 304 is "already so": Stop on a
 /// stopped container, or Start on a running one, as a second click while a
-/// stop waits its turn, or `docker` getting there first. That's what was
-/// asked for; it has no body, so it showed as an empty red toast.
-fn expect_done(r: io::Result<client::Response>) -> io::Result<()> {
+/// stop waits its turn, or `docker` getting there first. Stop on a `--rm`
+/// container that already exited and removed itself answers 404, which is
+/// likewise already stopped.
+fn expect_done(action: &str, r: io::Result<client::Response>) -> io::Result<()> {
     let r = r?;
-    if r.ok() || r.status == 304 { Ok(()) } else { Err(io::Error::other(r.error())) }
+    if r.ok() || r.status == 304 || (action == "stop" && r.status == 404) {
+        Ok(())
+    } else {
+        Err(io::Error::other(r.error()))
+    }
 }
 
 /// An action's outcome: errors become a toast, and a log line saying what
@@ -473,7 +496,11 @@ fn path_escape(s: &str) -> String {
 /// Opens a URL, file or folder the way the system would on a double-click.
 pub(crate) fn open(target: impl AsRef<std::ffi::OsStr>) {
     let opener = if cfg!(target_os = "macos") { "/usr/bin/open" } else { "xdg-open" };
-    let _ = std::process::Command::new(opener).arg(target).spawn();
+    let mut cmd = std::process::Command::new(opener);
+    cmd.arg(target);
+    #[cfg(target_os = "linux")]
+    crate::fontconfig::restore_user_env(&mut cmd);
+    let _ = cmd.spawn();
 }
 
 /// Shows a file selected in its folder: Finder on the Mac, the file manager
@@ -681,7 +708,7 @@ fn page_gone() {
 }
 
 fn set_pref(name: &str, value: serde_json::Value) {
-    if !matches!(name, "font" | "mono" | "scale" | "termH" | "termFs" | "termFont" | "domainsAsked" | "theme" | "accent" | "importSeen" | "updateAuto" | "updateSkip" | "updateSnoozeUntil" | "forgeSkip" | "forgeSnoozeUntil" | "columnWidths" | "crashReports" | "ctxSnooze" | "ctxBack" | "logSize" | "starAsked" | "setupSkip" | "lang" | "langAsked" | "closeButton" | "startAtLogin" | "stopOnQuit") {
+    if !matches!(name, "announceSeen" | "announceOffered" | "font" | "mono" | "scale" | "termH" | "termFs" | "termFont" | "domainsAsked" | "theme" | "accent" | "importSeen" | "updateAuto" | "updateSkip" | "updateSnoozeUntil" | "forgeSkip" | "forgeSnoozeUntil" | "columnWidths" | "crashReports" | "ctxSnooze" | "ctxBack" | "logSize" | "starAsked" | "setupSkip" | "lang" | "langAsked" | "closeButton" | "startAtLogin" | "stopOnQuit") {
         return;
     }
     let Some(path) = prefs_path() else { return };
@@ -889,6 +916,27 @@ fn spawn_volume_sizes() {
             }
         }
     });
+}
+
+static BUILDS: crate::builds::singleflight::SingleFlight =
+    crate::builds::singleflight::SingleFlight::new();
+
+fn emit_builds() {
+    emit(
+        match crate::builds::list() {
+            Ok(b) => serde_json::json!({"type": "builds", "builds": b}),
+            Err(e) => serde_json::json!({"type": "builds", "error": e.to_string()}),
+        }
+        .to_string(),
+    );
+}
+
+/// Builds view: reads BuildKit's build history single-flight with one
+/// coalesced re-run so slow `docker buildx` queries never pile up or drop a
+/// refresh asked for mid-flight (#1016). The page asks only while the Builds
+/// view is open and visible.
+fn spawn_builds() {
+    BUILDS.spawn(emit_builds);
 }
 
 /// Validates a proposed storage folder and emits `storagecheck` to the page.
@@ -1240,8 +1288,19 @@ fn setup_tools() {
 /// to by default (`DOCKER_CONTEXT`, else the CLI config's current context).
 /// Set by the card's ×-in-the-chip: stops a download in progress.
 static UPDATE_CANCEL: AtomicBool = AtomicBool::new(false);
-/// A download is running; a second Download waits for it.
+/// A download or staged-update install is running; overlapping calls skip.
 static UPDATE_RUNNING: AtomicBool = AtomicBool::new(false);
+/// Background (`!manual`) update check single-flight guard (`ready_background` + `recheck`).
+static BG_UPDATE_CHECK_RUNNING: AtomicBool = AtomicBool::new(false);
+/// Manual (`Check for Updates…` / `Check now`) update check single-flight guard.
+static MANUAL_UPDATE_CHECK_RUNNING: AtomicBool = AtomicBool::new(false);
+/// Engine restart single-flight guard across `restart_engine_now` and `update_restart`.
+static ENGINE_RESTART_RUNNING: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_os = "macos")]
+pub(super) fn update_in_flight() -> bool {
+    UPDATE_RUNNING.load(Ordering::Acquire) || ENGINE_RESTART_RUNNING.load(Ordering::Acquire)
+}
 
 /// About's update row: what the last check found. `state` is uptodate,
 /// available, package (Linux: a new .deb or .rpm), test, dev or error.
@@ -1257,6 +1316,10 @@ fn update_state(state: &str, latest: Option<&str>, error: Option<String>) {
 /// version again. With "Check for updates automatically" off, only a manual
 /// check asks the feed.
 fn update_check(manual: bool) {
+    let flag = if manual { &MANUAL_UPDATE_CHECK_RUNNING } else { &BG_UPDATE_CHECK_RUNNING };
+    let Some(_check_guard) = crate::update::try_enter_single_flight(flag) else {
+        return;
+    };
     // Once, when the window opens: an older `kiri` that terminals run instead
     // of this one is how an update or reinstall seems not to have happened.
     if !manual && !crate::flavor::dev()
@@ -1277,12 +1340,15 @@ fn update_check(manual: bool) {
         }
     }
     std::thread::spawn(move || forge_check_bg(manual));
-    feed_check(manual);
+    feed_check_inner(manual);
 }
 
 /// Restarts the engine on this build, and tells the page: the engine toast
 /// once it answers as this version, else the error and the card again.
 fn restart_engine_now() {
+    let Some(_restart_guard) = crate::update::try_enter_single_flight(&ENGINE_RESTART_RUNNING) else {
+        return;
+    };
     let began = std::time::Instant::now();
     match update::restart_engine(env!("CARGO_PKG_VERSION")) {
         Ok(v) => {
@@ -1304,7 +1370,16 @@ fn restart_engine_now() {
 
 /// Whether the feed has a newer release, and one already staged; the
 /// window's check and the 6-hourly one (recheck.rs).
-fn feed_check(manual: bool) {    // Kiri Dev is rebuilt from source, never updated from the feed, unless
+fn feed_check(manual: bool) {
+    let flag = if manual { &MANUAL_UPDATE_CHECK_RUNNING } else { &BG_UPDATE_CHECK_RUNNING };
+    let Some(_check_guard) = crate::update::try_enter_single_flight(flag) else {
+        return;
+    };
+    feed_check_inner(manual);
+}
+
+fn feed_check_inner(manual: bool) {
+    // Kiri Dev is rebuilt from source, never updated from the feed, unless
     // KIRI_UPDATE_URL names a test feed (to try the update card and What's new).
     if crate::flavor::dev() && std::env::var_os("KIRI_UPDATE_URL").is_none() {
         if manual {
@@ -1330,25 +1405,33 @@ fn feed_check(manual: bool) {    // Kiri Dev is rebuilt from source, never updat
         return;
     }
     recheck::checked();
-    // Linux's kiri comes from a .deb or .rpm: the feed only says whether a
-    // newer one exists, and About links to the releases page, so no card.
-    if cfg!(target_os = "linux") {
+    // Linux's kiri comes from a .deb or .rpm, and Homebrew's formula lives in
+    // Cellar: the feed only says whether a newer one exists, so no self-update
+    // card is shown.
+    #[cfg(target_os = "macos")]
+    let package_managed = update::managed_by_homebrew_formula();
+    #[cfg(not(target_os = "macos"))]
+    let package_managed = cfg!(target_os = "linux");
+    if package_managed {
         match update::latest() {
             Ok(r) => update_state("package", update::newer(&r.version, env!("CARGO_PKG_VERSION")).then_some(r.version.as_str()), None),
             Err(e) => update_state("error", None, Some(e.to_string())),
         }
+        announce_installed(None);
         return;
     }
     match update::latest() {
         Ok(r) if update::newer(&r.version, env!("CARGO_PKG_VERSION")) => {
+            let r = with_announce(r);
             update_state("available", Some(&r.version), None);
             emit(serde_json::json!({"type": "update", "release": r, "current": env!("CARGO_PKG_VERSION"), "manual": manual}).to_string());
         }
-        Ok(_) => {
+        Ok(r) => {
             update_state("uptodate", None, None);
             if manual {
                 emit(notice("ok", &trf("Kiri {version} is the newest version", &[("version", &env!("CARGO_PKG_VERSION"))])));
             }
+            announce_installed(Some(r));
         }
         Err(e) => {
             update_state("error", None, Some(e.to_string()));
@@ -1359,29 +1442,54 @@ fn feed_check(manual: bool) {    // Kiri Dev is rebuilt from source, never updat
     }
 }
 
+/// The release with its announcement's pictures fetched and checked.
+#[cfg(target_os = "macos")]
+fn with_announce(mut r: update::Release) -> update::Release {
+    announce::prepare(&mut r);
+    r
+}
+/// Linux's window offers no update, so nothing is announced before one.
+#[cfg(not(target_os = "macos"))]
+fn with_announce(r: update::Release) -> update::Release {
+    r
+}
+
+/// Once after an update: what the feed announces for the Kiri now running.
+#[cfg(target_os = "macos")]
+fn announce_installed(r: Option<update::Release>) {
+    announce::after_update(r);
+}
+/// Linux's window reads no release of its own, so the feed is asked here.
+#[cfg(not(target_os = "macos"))]
+fn announce_installed(_: Option<update::Release>) {
+    announce::after_update(None);
+}
+
 /// Download on the card: fetches, checks and stages the release in the
 /// background, reporting progress a few times a second.
 fn update_download() {
-    if UPDATE_RUNNING.swap(true, Ordering::SeqCst) {
+    let Some(run_guard) = crate::update::try_enter_single_flight(&UPDATE_RUNNING) else {
         return;
-    }
+    };
     UPDATE_CANCEL.store(false, Ordering::Relaxed);
-    let _ = std::thread::Builder::new().name("kiri-update".into()).spawn(|| {
-        let result = update::latest().and_then(|r| {
-            let mut last = std::time::Instant::now() - Duration::from_secs(1);
-            update::download(
-                &r,
-                &mut |got, total| {
-                    if last.elapsed() >= Duration::from_millis(250) {
-                        last = std::time::Instant::now();
-                        emit(serde_json::json!({"type": "updateprogress", "got": got, "total": total}).to_string());
-                    }
-                },
-                &UPDATE_CANCEL,
-            )
-            .map(|()| r.version)
-        });
-        UPDATE_RUNNING.store(false, Ordering::SeqCst);
+    let _ = std::thread::Builder::new().name("kiri-update".into()).spawn(move || {
+        let result = {
+            let _guard = run_guard;
+            update::latest().and_then(|r| {
+                let mut last = std::time::Instant::now() - Duration::from_secs(1);
+                update::download(
+                    &r,
+                    &mut |got, total| {
+                        if last.elapsed() >= Duration::from_millis(250) {
+                            last = std::time::Instant::now();
+                            emit(serde_json::json!({"type": "updateprogress", "got": got, "total": total}).to_string());
+                        }
+                    },
+                    &UPDATE_CANCEL,
+                )
+                .map(|()| r.version)
+            })
+        };
         emit(match result {
             Ok(v) => serde_json::json!({"type": "updateready", "version": v}).to_string(),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => r#"{"type":"updatecancelled"}"#.to_owned(),
@@ -1393,6 +1501,12 @@ fn update_download() {
 /// Restart now: the staged app goes in, the engine restarts on it, and the
 /// new window opens once this one has quit.
 fn update_restart() {
+    let Some(_run_guard) = crate::update::try_enter_single_flight(&UPDATE_RUNNING) else {
+        return;
+    };
+    let Some(_restart_guard) = crate::update::try_enter_single_flight(&ENGINE_RESTART_RUNNING) else {
+        return;
+    };
     match update::install_staged() {
         Ok(version) => {
             // The new window restarts it too if this doesn't work out.
@@ -1681,12 +1795,19 @@ fn refresh(connected: &mut bool) {
     })();
     match lists {
         Ok(v) => {
+            let rports = client::get_background("/kiri/domains").ok();
             menu_state().running = v["containers"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter(|c| c["State"] == "running")
-                .map(|c| (c["Id"].as_str().unwrap_or("").to_owned(), c["Names"][0].as_str().unwrap_or("").trim_start_matches('/').to_owned(), local_url(c)))
+                .map(|c| {
+                    (
+                        c["Id"].as_str().unwrap_or("").to_owned(),
+                        c["Names"][0].as_str().unwrap_or("").trim_start_matches('/').to_owned(),
+                        local_url(c, rports.as_ref()),
+                    )
+                })
                 .collect();
             emit(v.to_string());
             vm_panel(connected);
@@ -2056,10 +2177,79 @@ mod tests {
         assert_eq!(local_name(&c(serde_json::json!({"dev.kiri.domain": "Api.MyApp.kiri.local, b"}), "x")).as_deref(), Some("api.myapp"));
         assert_eq!(local_name(&c(serde_json::json!({"com.docker.compose.project": "shop", "com.docker.compose.service": "web"}), "x")).as_deref(), Some("web.shop"));
         assert_eq!(local_name(&c(serde_json::json!({}), "My_App")).as_deref(), Some("my_app"));
+        assert_eq!(local_name(&c(serde_json::json!({"com.docker.compose.project": "shop"}), "My_App")).as_deref(), Some("my_app"));
+        assert_eq!(local_name(&c(serde_json::json!({"com.docker.compose.project": "shop", "com.docker.compose.service": ""}), "My_App")).as_deref(), Some("my_app"));
+        assert_eq!(local_name(&c(serde_json::json!({"dev.kiri.domain": "chosen", "com.docker.compose.project": "shop", "com.docker.compose.service": "web"}), "x")).as_deref(), Some("chosen"));
+        assert_eq!(local_name(&c(serde_json::json!({"com.docker.compose.project": "shop"}), "bad name")), None);
         for hostile in ["outside.example/#", "x@outside.example", "outside.example?", "\"><img src=x onerror=alert(1)>", "a b"] {
             assert_eq!(local_name(&c(serde_json::json!({"dev.kiri.domain": hostile}), "web")), None, "{hostile:?}");
         }
         assert_eq!(local_name(&c(serde_json::json!({"com.docker.compose.project": "shop", "com.docker.compose.service": "x/#"}), "x")), None);
+    }
+
+    /// The menu's full local URL path: mirrors `localUrl()` for project-only /
+    /// empty-service fallback, HTTPS vs HTTP fallback when `tls::ours` refuses
+    /// a host (`_`, label-edge `-`, or >253-byte FQDN), and router serving state.
+    #[test]
+    fn menu_local_url_matches_tls_and_router_rules() {
+        use super::local_url_with;
+        let c = |labels: serde_json::Value, name: &str| serde_json::json!({"Names": [format!("/{name}")], "Labels": labels, "Ports": [{"PrivatePort": 80}]});
+        let rp = |http_port: u16, http_run: bool, http_srv: bool, https_port: u16, https_run: bool, https_srv: bool| {
+            serde_json::json!({
+                "http": {"port": http_port, "default": 80, "running": http_run, "serving": http_srv},
+                "https": {"port": https_port, "default": 443, "running": https_run, "serving": https_srv},
+            })
+        };
+        let both = rp(80, true, true, 443, true, true);
+        let supa = c(serde_json::json!({"com.docker.compose.project": "my-project"}), "supabase_kong_my-project");
+        let empty_svc = c(serde_json::json!({"com.docker.compose.project": "shop", "com.docker.compose.service": ""}), "My_App");
+        let dot = c(serde_json::json!({"com.docker.compose.project": "my-project"}), "Lo.Dot");
+        let compose = c(serde_json::json!({"com.docker.compose.project": "shop", "com.docker.compose.service": "web"}), "x");
+        let lead_dash = c(serde_json::json!({}), "a.-b");
+        let trail_dash = c(serde_json::json!({}), "a-.b");
+        let no_ports = serde_json::json!({"Names": ["/web"], "Labels": {}, "Ports": []});
+
+        assert_eq!(local_url_with(&no_ports, "kiri.local", true, Some(&both)), None);
+
+        // HTTPS off: HTTP for all plain names.
+        assert_eq!(local_url_with(&supa, "kiri.localhost", false, Some(&both)).as_deref(), Some("http://supabase_kong_my-project.kiri.localhost"));
+        assert_eq!(local_url_with(&empty_svc, "kiri.localhost", false, Some(&both)).as_deref(), Some("http://my_app.kiri.localhost"));
+        assert_eq!(local_url_with(&dot, "kiri.localhost", false, Some(&both)).as_deref(), Some("http://lo.dot.kiri.localhost"));
+
+        // HTTPS on: TLS-refused names fall back to HTTP; dotted TLS-valid names use HTTPS.
+        assert_eq!(local_url_with(&supa, "kiri.local", true, Some(&both)).as_deref(), Some("http://supabase_kong_my-project.kiri.local"));
+        assert_eq!(local_url_with(&empty_svc, "kiri.local", true, Some(&both)).as_deref(), Some("http://my_app.kiri.local"));
+        assert_eq!(local_url_with(&lead_dash, "kiri.local", true, Some(&both)).as_deref(), Some("http://a.-b.kiri.local"));
+        assert_eq!(local_url_with(&trail_dash, "kiri.local", true, Some(&both)).as_deref(), Some("http://a-.b.kiri.local"));
+        assert_eq!(local_url_with(&dot, "kiri.local", true, Some(&both)).as_deref(), Some("https://lo.dot.kiri.local"));
+        assert_eq!(local_url_with(&compose, "kiri.local", true, Some(&both)).as_deref(), Some("https://web.shop.kiri.local"));
+        assert_eq!(local_url_with(&supa, "kiri.local", true, None).as_deref(), Some("http://supabase_kong_my-project.kiri.local"));
+
+        // Non-default router ports follow the selected scheme.
+        let custom = rp(8080, true, true, 8443, true, true);
+        assert_eq!(local_url_with(&supa, "kiri.local", true, Some(&custom)).as_deref(), Some("http://supabase_kong_my-project.kiri.local:8080"));
+        assert_eq!(local_url_with(&dot, "kiri.local", true, Some(&custom)).as_deref(), Some("https://lo.dot.kiri.local:8443"));
+
+        // HTTP router off or paused: TLS-refused names get no address, TLS-valid names keep HTTPS.
+        for http_down in [rp(80, false, false, 443, true, true), rp(80, true, false, 443, true, true)] {
+            assert_eq!(local_url_with(&supa, "kiri.local", true, Some(&http_down)), None);
+            assert_eq!(local_url_with(&lead_dash, "kiri.local", true, Some(&http_down)), None);
+            assert_eq!(local_url_with(&dot, "kiri.local", true, Some(&http_down)).as_deref(), Some("https://lo.dot.kiri.local"));
+        }
+
+        // HTTPS router paused while HTTP serves: HTTPS names get None, HTTP-fallback names still work.
+        let https_paused = rp(80, true, true, 443, true, false);
+        assert_eq!(local_url_with(&dot, "kiri.local", true, Some(&https_paused)), None);
+        assert_eq!(local_url_with(&supa, "kiri.local", true, Some(&https_paused)).as_deref(), Some("http://supabase_kong_my-project.kiri.local"));
+
+        // Name valid as plain_name (<=253) whose full FQDN exceeds 253 bytes (refused by tls::ours).
+        let long_host = format!("{}.{}.{}.{}", "a".repeat(63), "b".repeat(63), "c".repeat(63), "d".repeat(53));
+        let long_c = c(serde_json::json!({}), &long_host);
+        assert_eq!(
+            local_url_with(&long_c, "kiri.localhost", true, Some(&both)).as_deref(),
+            Some(format!("http://{long_host}.kiri.localhost").as_str()),
+        );
+        assert_eq!(local_url_with(&long_c, "kiri.localhost", true, Some(&rp(80, true, false, 443, true, true))), None);
     }
 
     /// Stop on a stopped container, or Start on a running one (a second
@@ -2069,11 +2259,28 @@ mod tests {
     fn a_container_already_so_is_done_not_an_empty_error() {
         use super::{client::Response, expect_done};
         let answer = |status: u16, body: &str| Ok(Response { status, body: body.as_bytes().to_vec() });
-        assert!(expect_done(answer(304, "")).is_ok(), "already stopped, or already running");
-        assert!(expect_done(answer(204, "")).is_ok());
-        let refused = expect_done(answer(409, r#"{"message":"cannot start a paused container, try unpause instead"}"#));
+        assert!(expect_done("stop", answer(304, "")).is_ok(), "already stopped, or already running");
+        assert!(expect_done("start", answer(304, "")).is_ok());
+        assert!(expect_done("start", answer(204, "")).is_ok());
+        let refused = expect_done("start", answer(409, r#"{"message":"cannot start a paused container, try unpause instead"}"#));
         assert_eq!(refused.unwrap_err().to_string(), "cannot start a paused container, try unpause instead");
-        assert!(expect_done(Err(std::io::Error::other("no engine"))).is_err());
+        assert!(expect_done("stop", Err(std::io::Error::other("no engine"))).is_err());
+    }
+
+    #[test]
+    fn stop_treats_404_as_done_while_other_actions_keep_404_error() {
+        use super::{client::Response, expect_done};
+        let not_found = || Ok(Response { status: 404, body: br#"{"message":"No such container: gone"}"#.to_vec() });
+        assert!(expect_done("stop", not_found()).is_ok(), "stopping an auto-removed --rm container is done");
+        assert!(expect_done("stop", Ok(Response { status: 304, body: Vec::new() })).is_ok());
+        assert_eq!(
+            expect_done("stop", Ok(Response { status: 500, body: Vec::new() })).unwrap_err().to_string(),
+            "HTTP 500"
+        );
+        for action in ["start", "restart", "pause", "unpause"] {
+            let err = expect_done(action, not_found()).unwrap_err();
+            assert_eq!(err.to_string(), "No such container: gone", "{action} must fail on 404");
+        }
     }
 
     #[test]
@@ -2275,11 +2482,164 @@ mod tests {
         assert!(super::brands::IMAGES.windows(2).all(|w| w[0].0 < w[1].0));
         assert!(super::brands::BRANDS.windows(2).all(|w| w[0].0 < w[1].0));
     }
+
+    #[test]
+    fn fresh_page_ready_on_containers_does_not_query_builds() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static BUILDS_QUERIES: AtomicUsize = AtomicUsize::new(0);
+        fn count_builds() {
+            BUILDS_QUERIES.fetch_add(1, Ordering::AcqRel);
+        }
+        fn noop_ready(_: &super::Sender<super::Cmd>, _: bool) {}
+
+        BUILDS_QUERIES.store(0, Ordering::Release);
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut emitted = Vec::new();
+
+        super::page_gone();
+        super::handle_with(
+            r#"{"cmd":"ready"}"#,
+            &tx,
+            false,
+            Some("containers"),
+            |ev| emitted.push(ev),
+            count_builds,
+            noop_ready,
+        );
+        assert_eq!(emitted, vec![r#"{"type":"view","view":"containers"}"#]);
+        assert_eq!(BUILDS_QUERIES.load(Ordering::Acquire), 0);
+        assert!(!super::BUILDS.is_busy());
+
+        // Default view (None -> page starts on Containers) also runs no builds query.
+        emitted.clear();
+        super::handle_with(
+            r#"{"cmd":"ready"}"#,
+            &tx,
+            false,
+            None,
+            |ev| emitted.push(ev),
+            count_builds,
+            noop_ready,
+        );
+        assert!(emitted.is_empty());
+        assert_eq!(BUILDS_QUERIES.load(Ordering::Acquire), 0);
+        assert!(!super::BUILDS.is_busy());
+
+        // Explicit "builds" request through the same handler still triggers it.
+        super::handle_with(
+            r#"{"cmd":"builds"}"#,
+            &tx,
+            false,
+            Some("containers"),
+            |ev| emitted.push(ev),
+            count_builds,
+            noop_ready,
+        );
+        assert_eq!(BUILDS_QUERIES.load(Ordering::Acquire), 1);
+    }
 }
 
 /// A command from the page. `autostart` and `view` are the window's: the
 /// page's "ready" acts on them.
 fn handle(text: &str, tx: &Sender<Cmd>, autostart: bool, view: Option<&str>) {
+    handle_with(text, tx, autostart, view, emit, spawn_builds, ready_background);
+}
+
+fn ready_background(tx: &Sender<Cmd>, autostart: bool) {
+    // Listing the fonts takes a second or two the first time: done
+    // now, off the main thread, so Settings has them at once.
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(3));
+        fonts_event();
+    });
+    emit(serde_json::json!({"type": "prefs", "prefs": prefs()}).to_string());
+    // KIRI_STAR_PROMPT=1 shows the star card now, asked before or not (for testing).
+    if std::env::var_os("KIRI_STAR_PROMPT").is_some() {
+        emit(r#"{"type":"starprompt"}"#.to_owned());
+    }
+    ask_language();
+    // The first time the app opens: ask, once, whether to use *.kiri.local (the Mac only, so far).
+    if cfg!(target_os = "macos") && !crate::flavor::dev() && !crate::daemon::dns::installed() && prefs()["domainsAsked"] != true {
+        set_pref("domainsAsked", true.into());
+        emit(r#"{"type":"welcome"}"#.to_owned());
+    }
+    std::thread::spawn(storage_status);
+    // A crash since the window last opened, for the page to
+    // offer a report; crash files go if the person allowed it.
+    std::thread::spawn(|| {
+        if let Some(crash) = diag::report::last_crash() {
+            emit(crash.to_string());
+        }
+    });
+    diag::report::spawn_crash_sender(Duration::from_secs(5), None);
+    // A newer release, checked when the window opens and every 6
+    // hours after (recheck.rs), quietly; one already downloaded; an
+    // engine still on an older build.
+    std::thread::spawn(|| update_check(false));
+    recheck::start(|| {
+        feed_check(false);
+        forge_check_bg(false);
+    });
+    // Another engine is here and nobody has chosen: ask once which
+    // builder docker build uses (after the welcome, if that shows).
+    std::thread::spawn(|| {
+        if let Some(engine) = crate::buildwith::ask() {
+            emit(serde_json::json!({"type": "buildask", "engine": engine}).to_string());
+        }
+        emit(crate::buildwith::event());
+    });
+    // Subprocess and socket probes run off the main UI thread so the
+    // window stays responsive from its first frame.
+    let tx = tx.clone();
+    let _ = std::thread::Builder::new().name("kiri-ready".into()).spawn(move || {
+        // Kiri Lite: fetch the docker CLI, Compose and buildx the
+        // first time, unless this Mac already has a docker CLI.
+        if crate::tools::lite() && !crate::tools::installed() && !other_docker_cli() {
+            setup_tools();
+        }
+        emit(domains_event());
+        emit_docker_state();
+        // Linux: Kiri checks it can run containers for this account
+        // first; until it can, the page shows the setup checklist and
+        // nothing starts (its Open Kiri sends "onbopen").
+        #[cfg(target_os = "linux")]
+        {
+            let checks = linux::onboarding::checks();
+            if linux::onboarding::needed(&checks) {
+                emit(checks.to_string());
+                return;
+            }
+        }
+        // The Mac: the first launch's steps that failed wait in the same
+        // checklist, over a window that works (the engine starts anyway).
+        #[cfg(target_os = "macos")]
+        {
+            let checks = macsetup::checks();
+            if macsetup::needed(&checks) {
+                emit(checks.to_string());
+            }
+        }
+        let _ = tx.send(Cmd::Refresh);
+        // Opening the window reaches the engine (starting its service if it
+        // isn't running) but doesn't wake it: asleep, it reads Ready, and the
+        // next docker command or action wakes it. One someone stopped waits
+        // for Start, unless quitting stopped it (stopOnQuit).
+        if (autostart || cfg!(target_os = "macos") || stop_on_quit()) && (!engine_stopped() || stop_on_quit()) {
+            let _ = tx.send(Cmd::Connect);
+        }
+    });
+}
+
+fn handle_with(
+    text: &str,
+    tx: &Sender<Cmd>,
+    autostart: bool,
+    view: Option<&str>,
+    mut emit_ev: impl FnMut(String),
+    spawn_builds_fn: fn(),
+    ready_bg: fn(&Sender<Cmd>, bool),
+) {
     let msg = match serde_json::from_str::<PageCmd>(text) {
         Ok(m) => m,
         // Said, not dropped quietly: a command the page sent wrong did nothing.
@@ -2355,9 +2715,9 @@ fn handle(text: &str, tx: &Sender<Cmd>, autostart: bool, view: Option<&str>) {
             std::thread::spawn(update_restart);
             Ok(())
         }
-        // What's new: the feed names the page, so only runkiri.com's.
+        // What's new: the feed names the page; notes_url_ok says which open.
         "updatenotes" => {
-            if msg.name.strip_prefix("https://runkiri.com/").is_some_and(|rest| rest.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~/#".contains(&b))) {
+            if notes_url_ok(&msg.name) {
                 open(&msg.name);
             }
             Ok(())
@@ -2430,12 +2790,7 @@ fn handle(text: &str, tx: &Sender<Cmd>, autostart: bool, view: Option<&str>) {
         }
         // The Builds view: BuildKit's history, read only while the view is open.
         "builds" => {
-            std::thread::spawn(|| {
-                emit(match crate::builds::list() {
-                    Ok(b) => serde_json::json!({"type": "builds", "builds": b}),
-                    Err(e) => serde_json::json!({"type": "builds", "error": e.to_string()}),
-                }.to_string())
-            });
+            spawn_builds_fn();
             Ok(())
         }
         "build" => {
@@ -2631,10 +2986,7 @@ fn handle(text: &str, tx: &Sender<Cmd>, autostart: bool, view: Option<&str>) {
                 if let Err(e) = crate::builds::remove(&builder, &id) {
                     emit(notice("error", &trf("Couldn't remove the build: {error}", &[("error", &e)])));
                 }
-                emit(match crate::builds::list() {
-                    Ok(b) => serde_json::json!({"type": "builds", "builds": b}),
-                    Err(e) => serde_json::json!({"type": "builds", "error": e.to_string()}),
-                }.to_string())
+                spawn_builds_fn();
             });
             Ok(())
         }
@@ -3096,94 +3448,13 @@ fn handle(text: &str, tx: &Sender<Cmd>, autostart: bool, view: Option<&str>) {
         }
         // The page is loaded, so events sent from now on will land.
         "ready" => {
-            // Listing the fonts takes a second or two the first time: done
-            // now, off the main thread, so Settings has them at once.
-            std::thread::spawn(|| {
-                std::thread::sleep(Duration::from_secs(3));
-                fonts_event();
-            });
             if let Some(v) = view {
                 let mut ev = String::from(r#"{"type":"view","view":"#);
                 json_str(&mut ev, v);
                 ev.push('}');
-                emit(ev);
+                emit_ev(ev);
             }
-            emit(serde_json::json!({"type": "prefs", "prefs": prefs()}).to_string());
-            // KIRI_STAR_PROMPT=1 shows the star card now, asked before or not (for testing).
-            if std::env::var_os("KIRI_STAR_PROMPT").is_some() {
-                emit(r#"{"type":"starprompt"}"#.to_owned());
-            }
-            ask_language();
-            // The first time the app opens: ask, once, whether to use *.kiri.local (the Mac only, so far).
-            if cfg!(target_os = "macos") && !crate::flavor::dev() && !crate::daemon::dns::installed() && prefs()["domainsAsked"] != true {
-                set_pref("domainsAsked", true.into());
-                emit(r#"{"type":"welcome"}"#.to_owned());
-            }
-            std::thread::spawn(storage_status);
-            // A crash since the window last opened, for the page to
-            // offer a report; crash files go if the person allowed it.
-            std::thread::spawn(|| {
-                if let Some(crash) = diag::report::last_crash() {
-                    emit(crash.to_string());
-                }
-            });
-            diag::report::spawn_crash_sender(Duration::from_secs(5), None);
-            // A newer release, checked when the window opens and every 6
-            // hours after (recheck.rs), quietly; one already downloaded; an
-            // engine still on an older build.
-            std::thread::spawn(|| update_check(false));
-            recheck::start(|| {
-                feed_check(false);
-                forge_check_bg(false);
-            });
-            // Another engine is here and nobody has chosen: ask once which
-            // builder docker build uses (after the welcome, if that shows).
-            std::thread::spawn(|| {
-                if let Some(engine) = crate::buildwith::ask() {
-                    emit(serde_json::json!({"type": "buildask", "engine": engine}).to_string());
-                }
-                emit(crate::buildwith::event());
-            });
-            // Subprocess and socket probes run off the main UI thread so the
-            // window stays responsive from its first frame.
-            let tx = tx.clone();
-            let _ = std::thread::Builder::new().name("kiri-ready".into()).spawn(move || {
-                // Kiri Lite: fetch the docker CLI, Compose and buildx the
-                // first time, unless this Mac already has a docker CLI.
-                if crate::tools::lite() && !crate::tools::installed() && !other_docker_cli() {
-                    setup_tools();
-                }
-                emit(domains_event());
-                emit_docker_state();
-                // Linux: Kiri checks it can run containers for this account
-                // first; until it can, the page shows the setup checklist and
-                // nothing starts (its Open Kiri sends "onbopen").
-                #[cfg(target_os = "linux")]
-                {
-                    let checks = linux::onboarding::checks();
-                    if linux::onboarding::needed(&checks) {
-                        emit(checks.to_string());
-                        return;
-                    }
-                }
-                // The Mac: the first launch's steps that failed wait in the same
-                // checklist, over a window that works (the engine starts anyway).
-                #[cfg(target_os = "macos")]
-                {
-                    let checks = macsetup::checks();
-                    if macsetup::needed(&checks) {
-                        emit(checks.to_string());
-                    }
-                }
-                let _ = tx.send(Cmd::Refresh);
-                // Opening the window reaches the engine (starting its service if it
-                // isn't running) but doesn't wake it: asleep, it reads Ready, and the
-                // next docker command or action wakes it. One someone stopped waits
-                // for Start, unless quitting stopped it (stopOnQuit).
-                if (autostart || cfg!(target_os = "macos") || stop_on_quit()) && (!engine_stopped() || stop_on_quit()) {
-                    let _ = tx.send(Cmd::Connect);
-                }
-            });
+            ready_bg(tx, autostart);
             Ok(())
         }
         // The Linux setup checklist: check again, fix one or "all", open the
@@ -3274,6 +3545,44 @@ mod event_filter_tests {
         }
         for state_action in ["create", "start", "die", "stop", "pause", "unpause", "destroy", "pull", "delete"] {
             assert!(super::event_changes_state(&serde_json::json!({"Type": "container", "Action": state_action})));
+        }
+    }
+}
+
+/// What's new's Read more: the feed names the page, so only a runkiri.com
+/// page, one of Kiri's releases on GitHub or Kiri Forge's repository there is
+/// opened.
+fn notes_url_ok(url: &str) -> bool {
+    const FORGE: &str = "https://github.com/libracoder/kiri-forge";
+    url == FORGE
+        || ["https://runkiri.com/", "https://github.com/libracoder/kiri/releases/", "https://github.com/libracoder/kiri-forge/"]
+            .iter()
+            .any(|p| url.strip_prefix(p).is_some_and(|rest| !rest.contains("..") && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~/#".contains(&b))))
+}
+
+#[cfg(test)]
+mod notes_url_tests {
+    use super::notes_url_ok;
+
+    #[test]
+    fn only_runkiri_and_kiri_releases_open() {
+        assert!(notes_url_ok("https://runkiri.com/blog/kiri-0-3-0/"));
+        assert!(notes_url_ok("https://github.com/libracoder/kiri/releases/tag/v0.3.0"));
+        assert!(notes_url_ok("https://github.com/libracoder/kiri-forge"));
+        assert!(notes_url_ok("https://github.com/libracoder/kiri-forge/releases"));
+        for bad in [
+            "https://github.com/other/repo",
+            "https://github.com/libracoder/kiri/issues/1",
+            "https://github.com/libracoder/kiri-forge-other",
+            "https://github.com/libracoder/kiri/releases/../../../other/repo",
+            "https://runkiri.com/../x",
+            "https://github.com/libracoder/kiri-forge/x?y",
+            "https://github.com.evil.example/libracoder/kiri/releases/",
+            "http://github.com/libracoder/kiri/releases/x",
+            "https://github.com/libracoder/kiri/releases/x?y",
+            "https://runkiri.com/@x",
+        ] {
+            assert!(!notes_url_ok(bad), "{bad}");
         }
     }
 }
