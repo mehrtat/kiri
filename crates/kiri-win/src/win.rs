@@ -233,6 +233,7 @@ pub fn environment_changed() {
     }
 }
 
+#[cfg(windows)]
 /// Whether a window of class `class` is open and answers within a second.
 /// One whose process is being killed, or is hung, does not.
 pub fn window_answers(class: *const u16) -> bool {
@@ -377,6 +378,7 @@ mod tests {
     }
 }
 
+#[cfg(windows)]
 /// The folder WSL keeps `distro`'s disk (ext4.vhdx) in: the BasePath of its
 /// key under HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss, read
 /// rather than guessed (an imported distro lives wherever it was imported).
@@ -419,6 +421,7 @@ pub fn distro_dir(distro: &str) -> Option<PathBuf> {
     found
 }
 
+#[cfg(windows)]
 /// The free bytes on the drive that holds `path`, and its root (`C:\`).
 pub fn free_bytes(path: &Path) -> Option<(String, u64)> {
     use std::os::windows::ffi::OsStrExt;
@@ -433,6 +436,7 @@ pub fn free_bytes(path: &Path) -> Option<(String, u64)> {
     Some((root, free))
 }
 
+#[cfg(windows)]
 /// The drives Kiri Linux's disk may go on, each root (`D:\`) with its free
 /// bytes: fixed and NTFS or ReFS (what WSL keeps a disk on), and not on USB
 /// or an SD card, which Windows also calls fixed when it is a disk drive
@@ -469,6 +473,7 @@ pub fn fixed_drives() -> Vec<(String, u64)> {
     out
 }
 
+#[cfg(windows)]
 /// Whether the drive is on USB, an SD card or MMC; also when that cannot be
 /// read, so only a drive known to be internal is used.
 fn unpluggable(letter: char) -> bool {
