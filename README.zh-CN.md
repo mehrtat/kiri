@@ -2,8 +2,8 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="brand/logo/kiri-horizontal-dark.svg">
-    <img src="brand/logo/kiri-horizontal-light.svg" alt="Kiri" width="300">
+    <source media="(prefers-color-scheme: dark)" srcset="brand/logo/piri-horizontal-dark.svg">
+    <img src="brand/logo/piri-horizontal-light.svg" alt="Kiri" width="300">
   </picture>
 </p>
 

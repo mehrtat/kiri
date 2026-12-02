@@ -19,11 +19,11 @@ fn main() {
     println!("cargo:rerun-if-env-changed=KIRI_UPDATE_PUBLIC_KEY");
     println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
     println!("cargo:rerun-if-changed=../../contrib/windows/kiri.ps1");
-    println!("cargo:rerun-if-changed=../../brand/icon/windows/kiri.ico");
+    println!("cargo:rerun-if-changed=../../brand/icon/windows/piri.ico");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    let ico = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../brand/icon/windows/kiri.ico").canonicalize().expect("brand/icon/windows/kiri.ico");
+    let ico = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../brand/icon/windows/piri.ico").canonicalize().expect("brand/icon/windows/piri.ico");
     // The resource compiler takes forward slashes and no \\?\ prefix.
     let ico = ico.to_string_lossy().trim_start_matches(r"\\?\").replace('\\', "/");
     let version = std::env::var("CARGO_PKG_VERSION").expect("CARGO_PKG_VERSION");

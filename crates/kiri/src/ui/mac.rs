@@ -261,7 +261,7 @@ fn place_lights(window: &NSWindow) {
 
 /// The brand icon, built in, so the Dock shows Kiri's logo even when the
 /// window is started from a terminal rather than from Kiri.app.
-const ICON_PNG: &[u8] = include_bytes!("../../../../brand/icon/png/kiri-app-icon-512.png");
+const ICON_PNG: &[u8] = include_bytes!("../../../../brand/icon/png/piri-app-icon-512.png");
 
 fn set_dock_icon(app: &NSApplication) {
     // Kiri Dev always runs from its bundle, whose icon has the DEV band.
@@ -279,7 +279,7 @@ fn set_dock_icon(app: &NSApplication) {
     }
 }
 
-const MENUBAR_PNG: &[u8] = include_bytes!("../../../../brand/icon/png/kiri-menubar-template@2x.png");
+const MENUBAR_PNG: &[u8] = include_bytes!("../../../../brand/icon/png/piri-menubar-template@2x.png");
 
 /// Kiri in the menu bar: a template image (macOS tints it for light and dark
 /// menu bars) and a menu the delegate fills each time it opens.

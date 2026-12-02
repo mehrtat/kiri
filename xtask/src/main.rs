@@ -1096,7 +1096,7 @@ fn app(root: &Path, arch: Arch, lite: bool, profile: Profile) -> io::Result<Path
     for (size, scale) in [(16, 1), (16, 2), (32, 1), (32, 2), (128, 1), (128, 2), (256, 1), (256, 2), (512, 1), (512, 2)] {
         let px = size * scale;
         let name = if scale == 1 { format!("icon_{size}x{size}.png") } else { format!("icon_{size}x{size}@2x.png") };
-        fs::copy(png.join(format!("kiri-app-icon-{px}.png")), iconset.join(name))?;
+        fs::copy(png.join(format!("piri-app-icon-{px}.png")), iconset.join(name))?;
     }
     run(Command::new("iconutil").args(["-c", "icns", "-o"]).arg(res.join("Kiri.icns")).arg(&iconset))?;
     fs::remove_dir_all(&iconset)?;
@@ -1162,7 +1162,7 @@ fn app_dev(root: &Path, built: &Path, feature: Option<&str>) -> io::Result<()> {
     // The banded icon is drawn once per band and kept: the Swift script and
     // ten resizes take seconds, and the icon only changes with its inputs.
     let icns = root.join(format!("target/dev-icon-{band}.icns"));
-    let (script, source) = (root.join("xtask/dev-icon.swift"), root.join("brand/icon/png/kiri-app-icon-1024.png"));
+    let (script, source) = (root.join("xtask/dev-icon.swift"), root.join("brand/icon/png/piri-app-icon-1024.png"));
     let modified = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
     if modified(&icns).is_none_or(|i| [&script, &source].iter().any(|p| modified(p).is_none_or(|m| m > i))) {
         let png = root.join("target/dev-icon.png");

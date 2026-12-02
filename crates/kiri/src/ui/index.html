@@ -4,18 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src /*SCRIPT_HASHES*/; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; font-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
-<title>Kiri</title>
+<title>Piri</title>
 <style>
 /* Kiri window. Hand-written, no framework: only the rules this page uses. */
 :root {
-  --blue: #0D6EFD; --blue-hover: #0B5ED7; --blue-active: #0A58CA; --blue-light: #6EA8FE;
+  --blue: #0091BD; --blue-hover: #007DA3; --blue-active: #006E94; --blue-light: #5CD0EC;
   --moss: #3FB68B; --sun: #FFC23D; --red: #DC3545;
   /* The same hues as small text, at 4.5:1 or better on the panels. */
   --sun-text: #FFC23D; --red-text: #F87171;
   /* External: a share another computer on the account runs. */
   --ext: #A78BFA; --ext-text: #C4B5FD;
-  --bg: #0F1419; --side: #121920; --panel: #171D24; --raised: #1E252D; --line: #2A313A;
-  --text: #F2F0EB; --muted: #98A1AC; --faint: #66707C;
+  --bg: #0A1822; --side: #0D1D2A; --panel: #112433; --raised: #17303F; --line: #24404F;
+  --text: #F3F8FB; --muted: #9DB2C0; --faint: #6C8697;
   --row-hover: rgba(255, 255, 255, .035);
   --ui-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
   --mono-font: ui-monospace, "SF Mono", Menlo, monospace;
@@ -30,15 +30,15 @@
 :root[dir=rtl] { --start: right; --end: left; --fwd: 270deg; --dir: -1; }
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
-    --bg: #F5F7FA; --side: #EDF0F5; --panel: #FFFFFF; --raised: #F3F5F9; --line: #DDE3EB;
-    --text: #0F1419; --muted: #5E6773; --faint: #8A929C; --row-hover: rgba(15, 20, 25, .035);
+    --bg: #F1F7FA; --side: #E6F0F5; --panel: #FFFFFF; --raised: #EEF5F9; --line: #D3E3EC;
+    --text: #0B1E2D; --muted: #50687A; --faint: #7F98A9; --row-hover: rgba(11, 30, 45, .035);
     --sun-text: #8A6100; --red-text: #B42318; --ext-text: #6941C6;
     color-scheme: light;
   }
 }
 :root[data-theme="light"] {
-  --bg: #F5F7FA; --side: #EDF0F5; --panel: #FFFFFF; --raised: #F3F5F9; --line: #DDE3EB;
-  --text: #0F1419; --muted: #5E6773; --faint: #8A929C; --row-hover: rgba(15, 20, 25, .035);
+  --bg: #F1F7FA; --side: #E6F0F5; --panel: #FFFFFF; --raised: #EEF5F9; --line: #D3E3EC;
+  --text: #0B1E2D; --muted: #50687A; --faint: #7F98A9; --row-hover: rgba(11, 30, 45, .035);
   --sun-text: #8A6100; --red-text: #B42318; --ext-text: #6941C6;
   color-scheme: light;
 }
@@ -129,7 +129,8 @@ body.win .strip .lights, body.linux .strip .lights { display: none; }
 /* Kiri Dev: the icon's blue DEV band, beside the name in the sidebar and About. */
 .devband { display: none; padding: 2px 6px 1px; border-radius: 4px; background: #3B86F0; color: #fff; font-size: var(--fs-small); font-weight: 800; letter-spacing: .12em; line-height: 1.3; }
 body.dev .devband { display: inline-block; }
-.mark { width: 22px; height: 22px; flex: none; }
+.mark { width: 22px; height: 22px; flex: none; object-fit: contain; }
+.kdot, .wn-kiri, .logo { object-fit: contain; }
 /* Folded to a rail of icons (the strip's sidebar button, or ⌘B / Ctrl+B). */
 :root { --rail: 60px; }
 body.anim { transition: grid-template-columns .2s ease; }
@@ -746,7 +747,7 @@ tr.warnrow .name > div:last-child { min-width: 0; } tr.warnrow :is(.wtitle, .sub
 .plan .cmp-run { margin: 0 14px 8px; font: var(--fs-small)/1.5 var(--mono-font); color: var(--muted); white-space: pre-wrap; max-height: 120px; overflow: auto; }
 .plan .foot { padding: 10px 14px; border-top: 1px solid var(--line); color: var(--faint); font-size: var(--fs-small); }
 /* Logs */
-.cmp-logs { font: var(--fs-small)/1.65 var(--mono-font); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; height: 440px; overflow: auto; direction: ltr; --c0: #6EA8FE; --c1: #3FB68B; --c2: #A78BFA; --c3: #E0A060; --c4: #F87171; }
+.cmp-logs { font: var(--fs-small)/1.65 var(--mono-font); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; height: 440px; overflow: auto; direction: ltr; --c0: #5CD0EC; --c1: #3FB68B; --c2: #A78BFA; --c3: #E0A060; --c4: #F87171; }
 .cmp-logs .svc { display: inline-block; min-width: 80px; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; font-weight: 600; margin-inline-end: 8px; } .cmp-logs .t { color: var(--faint); margin-inline-end: 8px; }
 .dhead .kbadge { inset-inline-end: -3px; bottom: -3px; }
 /* A digest in a name: set back, short; the whole one in its title. */
@@ -924,7 +925,7 @@ tr[data-rowopen] .sel, .sel { cursor: text; -webkit-user-select: text; user-sele
 .updcard .head { display: flex; gap: 12px; align-items: flex-start; }
 .updcard .ic { flex: none; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; color: var(--blue-light); background: color-mix(in srgb, var(--blue) 18%, transparent); }
 .updcard .ic.ok { color: var(--moss); background: color-mix(in srgb, var(--moss) 16%, transparent); }
-.updcard .ic.forge { color: var(--sun-text); background: color-mix(in srgb, #E0B420 18%, transparent); }
+.updcard .ic.forge { color: var(--sun-text); background: color-mix(in srgb, #F2B27F 18%, transparent); }
 .updcard .ic svg { width: 18px; height: 18px; }
 .updcard .txt { flex: 1; min-width: 0; }
 .updcard h4 { margin: 0; font-size: var(--fs); font-weight: 600; color: var(--text); }
@@ -960,8 +961,8 @@ tr[data-rowopen] .sel, .sel { cursor: text; -webkit-user-select: text; user-sele
 .key i { width: 10px; height: 2px; border-radius: 1px; display: inline-block; }
 /* A running container's address, behind a tiny Kiri. */
 .local { display: inline-flex; align-items: center; gap: 5px; margin-top: 3px; padding: 0 6px; height: 17px; border-radius: 10px; border: 0;
-         background: color-mix(in srgb, #E0B420 12%, transparent); color: var(--text); font: 500 var(--fs-small) var(--mono-font); cursor: pointer; max-width: 100%; }
-.local:hover { background: color-mix(in srgb, #E0B420 24%, transparent); }
+         background: color-mix(in srgb, #F2B27F 12%, transparent); color: var(--text); font: 500 var(--fs-small) var(--mono-font); cursor: pointer; max-width: 100%; }
+.local:hover { background: color-mix(in srgb, #F2B27F 24%, transparent); }
 .local span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kdot { width: 12px; height: 13px; flex: none; }
 .tile.kiri .kdot { width: 17px; height: 18px; }
@@ -981,11 +982,11 @@ tr[data-rowopen] .sel, .sel { cursor: text; -webkit-user-select: text; user-sele
    window the list scrolls and the header and Continue stay. */
 .dialog.langdlg { width: min(540px, calc(100% - 32px)); height: min(620px, calc(100% - 32px)); padding: 0; gap: 0; overflow: hidden; grid-template-rows: auto minmax(0, 1fr); }
 .langdlg .lhero { position: relative; overflow: hidden; padding: 20px 22px 18px; border-bottom: 1px solid var(--line);
-  background: radial-gradient(120% 140% at 0% 0%, color-mix(in srgb, #E0B420 15%, transparent), transparent 55%),
+  background: radial-gradient(120% 140% at 0% 0%, color-mix(in srgb, #F2B27F 15%, transparent), transparent 55%),
               radial-gradient(120% 140% at 100% 100%, color-mix(in srgb, var(--blue) 17%, transparent), transparent 60%), var(--side); }
 .langdlg .lcloud { position: absolute; inset: 0; pointer-events: none; font-size: var(--fs); opacity: .06; }
 .langdlg .lcloud span { position: absolute; white-space: nowrap; font-weight: 700; color: var(--text); }
-.langdlg .lhero svg.logo { position: absolute; inset-inline-end: 20px; top: 18px; width: 36px; height: 36px; }
+.langdlg .lhero .logo { position: absolute; inset-inline-end: 20px; top: 18px; width: 36px; height: 36px; }
 .langdlg .lhello { position: relative; font-size: calc(var(--fs-title) * 1.9); font-weight: 750; letter-spacing: -.5px; line-height: 1.15; padding-inline-end: 48px; animation: lhello .25s ease; }
 @keyframes lhello { from { opacity: .2; transform: translateY(3px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .langdlg .lhello { animation: none; } }
@@ -1017,7 +1018,7 @@ tr[data-rowopen] .sel, .sel { cursor: text; -webkit-user-select: text; user-sele
 @media (max-height: 520px) { .langdlg .lhero { padding: 12px 22px; } .langdlg .lhello { font-size: calc(var(--fs-title) * 1.35); } .langdlg .lcloud { display: none; } }
 .admin-note { display: grid; grid-template-columns: auto 1fr; gap: 10px; padding: 11px 12px; border-radius: 10px; background: var(--raised); border: 1px solid var(--line); font-size: var(--fs); color: var(--muted); }
 .admin-note b { color: var(--text); font-weight: 600; }
-.admin-note .ico { width: 26px; height: 26px; border-radius: 7px; display: grid; place-items: center; background: color-mix(in srgb, #E0B420 16%, transparent); color: #E0B420; }
+.admin-note .ico { width: 26px; height: 26px; border-radius: 7px; display: grid; place-items: center; background: color-mix(in srgb, #F2B27F 16%, transparent); color: #F2B27F; }
 .admin-note svg { width: 13px; height: 13px; }
 .pprog { display: flex; align-items: center; gap: 10px; max-width: 360px; }
 .pbar { flex: 1; height: 4px; border-radius: 99px; background: var(--line); overflow: hidden; }
@@ -1105,7 +1106,7 @@ tr.row:hover td.actions .acts-row { background: linear-gradient(var(--fwd), tran
 .updrow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .updpill { font-size: var(--fs-small); font-weight: 600; padding: 2px 7px; border-radius: 99px; background: color-mix(in srgb, #3FB97A 16%, transparent); color: color-mix(in srgb, #3FB97A 70%, var(--text)); }
 .updpill.new { background: color-mix(in srgb, var(--blue-light) 18%, transparent); color: color-mix(in srgb, var(--blue-light) 70%, var(--text)); }
-.updpill.test { background: color-mix(in srgb, #E0B420 16%, transparent); color: color-mix(in srgb, #E0B420 75%, var(--text)); }
+.updpill.test { background: color-mix(in srgb, #F2B27F 16%, transparent); color: color-mix(in srgb, #F2B27F 75%, var(--text)); }
 .updbar { width: 180px; height: 5px; border-radius: 9px; background: var(--raised); overflow: hidden; } .updbar span { display: block; height: 100%; background: var(--blue-light); }
 .updnotes { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px 6px; max-width: 640px; }
 .updnotes > b { display: block; font-weight: 600; margin-bottom: 4px; }
@@ -1225,7 +1226,7 @@ tr.row:hover td.actions .acts-row { background: linear-gradient(var(--fwd), tran
 .preview .p-mono { font: var(--fs-mono) var(--mono-font); color: var(--muted); }
 .about { display: grid; gap: 18px; }
 .about-head { display: flex; align-items: center; gap: 16px; }
-.about-head svg { width: 64px; height: 64px; }
+.about-head svg, .about-head img { width: 64px; height: 64px; object-fit: contain; }
 .about-head .n { font-size: var(--fs-title); font-weight: 700; }
 .about dl { display: grid; grid-template-columns: max-content 1fr; gap: 8px 24px; font-size: var(--fs); }
 .about dt { color: var(--muted); }
@@ -1237,7 +1238,7 @@ tr.row:hover td.actions .acts-row { background: linear-gradient(var(--fwd), tran
 #onb { position: fixed; inset: 0; z-index: 30; background: var(--bg); overflow: auto; display: grid; place-items: start center; }
 #onb .onb-in { width: min(460px, calc(100% - 32px)); padding: 44px 0 28px; }
 #onb .onb-hd { display: flex; gap: 12px; align-items: center; margin-bottom: 16px; }
-#onb .onb-hd svg.logo { width: 38px; height: 38px; flex: none; }
+#onb .onb-hd .logo { width: 38px; height: 38px; flex: none; }
 #onb h2 { font-size: var(--fs-head); font-weight: 600; }
 #onb .onb-hd p, #onb .onb-row p { color: var(--muted); font-size: var(--fs-small); }
 #onb .onb-rows { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
@@ -1709,7 +1710,7 @@ tr.row:hover td.actions .acts-row { background: linear-gradient(var(--fwd), tran
 .wn-dialog { width: min(520px, calc(100% - 32px)); max-height: calc(100% - 48px); display: flex; flex-direction: column; overflow: hidden; padding: 0;
              background: var(--panel); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 24px 60px rgba(0, 0, 0, .35); animation: wn-in .22s ease-out; }
 .wn-hero { position: relative; padding: 22px 22px 18px; border-bottom: 1px solid var(--line);
-           background: radial-gradient(120% 140% at 0% 0%, color-mix(in srgb, #E0B420 22%, transparent), transparent 60%), var(--raised); }
+           background: radial-gradient(120% 140% at 0% 0%, color-mix(in srgb, #F2B27F 22%, transparent), transparent 60%), var(--raised); }
 .wn-hero .close { position: absolute; top: 12px; inset-inline-end: 12px; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center;
                   color: var(--muted); background: none; border: 0; cursor: pointer; }
 .wn-hero .close:hover { background: var(--row-hover); color: var(--text); }
@@ -1721,8 +1722,8 @@ tr.row:hover td.actions .acts-row { background: linear-gradient(var(--fwd), tran
 .wn-ver.old { color: var(--faint); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--faint) 60%, transparent);
               animation: wn-aside .3s ease-out .2s both; }
 .wn-arrow { color: var(--faint); animation: wn-fade .2s ease-out .3s both; }
-.wn-ver.new { color: #1A1400; background: #E0B420; border-color: #E0B420; animation: wn-pop .35s cubic-bezier(.2, .9, .3, 1.4) .35s both; }
-.wn-spark { position: absolute; right: 0; top: 50%; width: 5px; height: 5px; margin: -2.5px -2.5px 0 0; border-radius: 50%; background: #F2CF5B; opacity: 0;
+.wn-ver.new { color: #1A1400; background: #F2B27F; border-color: #F2B27F; animation: wn-pop .35s cubic-bezier(.2, .9, .3, 1.4) .35s both; }
+.wn-spark { position: absolute; right: 0; top: 50%; width: 5px; height: 5px; margin: -2.5px -2.5px 0 0; border-radius: 50%; background: #FAC79C; opacity: 0;
             animation: wn-spark .6s ease-out .55s both; }
 .wn-spark:nth-of-type(1) { --x: 18px; --y: -16px; }
 .wn-spark:nth-of-type(2) { --x: 24px; --y: 6px; animation-delay: .6s; }
@@ -1736,7 +1737,7 @@ tr.row:hover td.actions .acts-row { background: linear-gradient(var(--fwd), tran
 .wn-group h4 { display: flex; align-items: center; gap: 8px; font-size: var(--fs-small); font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin-bottom: 8px; }
 .wn-group h4 i { width: 22px; height: 22px; border-radius: 7px; display: grid; place-items: center; font-style: normal; }
 .wn-group h4 svg { width: 14px; height: 14px; fill: currentColor; }
-.wn-group.wn-new h4 i { color: #E0B420; background: color-mix(in srgb, #E0B420 16%, transparent); }
+.wn-group.wn-new h4 i { color: #F2B27F; background: color-mix(in srgb, #F2B27F 16%, transparent); }
 .wn-group.wn-fix h4 i { color: var(--moss); background: color-mix(in srgb, var(--moss) 16%, transparent); }
 .wn-group.wn-better h4 i { color: var(--blue-light); background: color-mix(in srgb, var(--blue) 18%, transparent); }
 .wn-group.wn-security h4 i { color: var(--red-text); background: color-mix(in srgb, var(--red) 16%, transparent); }
@@ -1757,7 +1758,7 @@ tr.row:hover td.actions .acts-row { background: linear-gradient(var(--fwd), tran
 .wn-fig { display: grid; gap: 3px; padding: 9px 12px; min-width: 0; }
 .wn-fig + .wn-fig { border-inline-start: 1px solid var(--line); }
 .wn-fig .v { font: var(--fs-small) var(--mono-font); color: var(--muted); white-space: nowrap; }
-.wn-fig .v b { font-size: var(--fs-title); font-weight: 700; letter-spacing: -.02em; color: #E0B420; margin-inline-end: 4px; }
+.wn-fig .v b { font-size: var(--fs-title); font-weight: 700; letter-spacing: -.02em; color: #F2B27F; margin-inline-end: 4px; }
 .wn-fig .l { font-size: var(--fs-small); color: var(--text); line-height: 1.3; }
 @media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) .wn-fig .v b { color: #8A6A00; } }
 :root[data-theme="light"] .wn-fig .v b { color: #8A6A00; }
@@ -1789,7 +1790,7 @@ tr.row:hover td.actions .acts-row { background: linear-gradient(var(--fwd), tran
 .wn-ann .wn-try .more { margin-inline-start: 0; }
 .wn-ann-l { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .wn-ann-l li { position: relative; padding-inline-start: 16px; color: var(--muted); line-height: 1.45; }
-.wn-ann-l li::before { content: ""; position: absolute; inset-inline-start: 2px; top: .6em; width: 5px; height: 5px; border-radius: 50%; background: #E0B420; }
+.wn-ann-l li::before { content: ""; position: absolute; inset-inline-start: 2px; top: .6em; width: 5px; height: 5px; border-radius: 50%; background: #F2B27F; }
 .wn-wide .wn-fig .v b { display: block; margin: 2px 0 0; }
 .wn-ann.narrow { padding: 14px 0 12px; gap: 10px; overflow: visible; border-bottom: 1px solid var(--line); }
 .wn-ann.narrow .wn-ann-t { font-size: var(--fs-head); }
@@ -2146,7 +2147,7 @@ nav .sh-globes .g { box-shadow: 0 0 0 1.5px var(--side); background: color-mix(i
        padding: 7px 10px; border-radius: 7px; background: #2B323B; color: #F2F0EB; font-size: var(--fs-small); line-height: 1.4; box-shadow: 0 6px 18px rgb(0 0 0 / .45); pointer-events: none; }
 .tipwrap:hover .tip, .tipwrap:focus-within .tip { display: block; }
 .tip::before { content: ""; position: absolute; inset-inline-start: 22px; top: -4px; width: 8px; height: 8px; transform: rotate(45deg); background: #2B323B; }
-.tip .mono { font-size: var(--fs-small); color: #6EA8FE; }
+.tip .mono { font-size: var(--fs-small); color: #5CD0EC; }
 .tip .w { color: #C4B5FD; font-weight: 600; }
 .tip .h { color: #98A1AC; }
 
@@ -3107,7 +3108,7 @@ const copyBtn = (value, what) => `<button class="copy" data-copy="${esc(value)}"
 /* Settings: the fonts and text size, applied to the whole window. */
 const prefs = { font: "System", mono: "System Mono", scale: 1, tab: "appearance", theme: "dark", accent: "blue" };
 /* Accents; Kiri's own blue first. */
-const ACCENTS = [["blue", "Blue", "#0D6EFD"], ["purple", "Purple", "#8C6EF5"], ["orange", "Orange", "#F58228"], ["teal", "Teal", "#14B4A5"], ["pink", "Pink", "#EC408C"], ["green", "Green", "#28AA5A"]];
+const ACCENTS = [["blue", "Blue", "#0091BD"], ["purple", "Purple", "#8C6EF5"], ["orange", "Orange", "#F58228"], ["teal", "Teal", "#14B4A5"], ["pink", "Pink", "#EC408C"], ["green", "Green", "#28AA5A"]];
 /* i18n */ void [tr("Blue"), tr("Purple"), tr("Orange"), tr("Teal"), tr("Pink"), tr("Green")];
 const darkNow = () => prefs.theme === "dark" || (prefs.theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { applyPrefs(); themeBtn(); if (ui.view === "settings") render(); });
@@ -4221,14 +4222,9 @@ function localUrl(c, name) {
 }
 
 /* The tiny Kiri: the mark's body, lid and eyes. */
-const KIRI_MARK = `<svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><g transform="translate(6 0) skewX(-10)">
-  <clipPath id="lid-cloud"><rect x="22" y="12" width="34" height="40" rx="10"/></clipPath><rect x="22" y="12" width="34" height="40" rx="10" fill="#E0B420"/>
-  <g clip-path="url(#lid-cloud)"><rect x="10" y="0" width="60" height="21.5" fill="#F2CF5B"/></g>
-  <g fill="#0F1419"><ellipse cx="41.5" cy="29" rx="3.1" ry="3.6"/><ellipse cx="50.5" cy="29" rx="3.1" ry="3.6"/></g></g>
-  <g fill="currentColor"><rect x="5" y="21.5" width="13" height="5" rx="2.5"/><rect x="1" y="32" width="15" height="5" rx="2.5"/><rect x="7" y="42.5" width="7" height="5" rx="2.5"/></g></svg>`;
-const KDOT = `<svg class="kdot" viewBox="0 0 30 32" aria-hidden="true"><g transform="skewX(-10) translate(5 0)"><rect x="2" y="1" width="26" height="30" rx="8" fill="#E0B420"/>
-  <path d="M2 9a8 8 0 0 1 8-8h10a8 8 0 0 1 8 8v-.5H2z" fill="#F2CF5B"/>
-  <ellipse cx="12" cy="15" rx="2.6" ry="3" fill="#0F1419"/><ellipse cx="20" cy="15" rx="2.6" ry="3" fill="#0F1419"/></g></svg>`;
+const PIRI_SRC = "data:image/png;base64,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";
+const KIRI_MARK = `<img class="mark" alt="" src="${PIRI_SRC}">`;
+const KDOT = `<img class="kdot" alt="" src="${PIRI_SRC}">`;
 const rspin = (cls = "") => `<span class="rspin${cls ? ` ${cls}` : ""}" aria-hidden="true">${cls.includes("plain") ? "" : KDOT}</span>`;
 function drawRestartOverlay() {
   const el = $("rscrim"), r = ui.restarting;
@@ -4272,9 +4268,7 @@ const pictureBar = (url, kiri) => `<svg viewBox="0 0 160 84" aria-hidden="true">
   <rect x="10" y="20" width="140" height="18" rx="9" style="fill:var(--raised);stroke:var(--line)"/>
   <text x="20" y="32.5" font-size="9.5" style="font-family:var(--mono-font);fill:var(--text)">${url}</text>
   ${kiri ? "" : `<rect x="10" y="48" width="74" height="6" rx="3" style="fill:var(--line)"/><rect x="10" y="60" width="52" height="6" rx="3" style="fill:var(--line)"/>`}
-  ${kiri ? `<g transform="translate(67 44) skewX(-10)"><rect x="4" y="2" width="26" height="30" rx="8" fill="#E0B420"/>
-    <path d="M4 10a8 8 0 0 1 8-8h10a8 8 0 0 1 8 8v-.5H4z" fill="#F2CF5B"/>
-    <ellipse cx="14" cy="16" rx="2.6" ry="3" fill="#0F1419"/><ellipse cx="22" cy="16" rx="2.6" ry="3" fill="#0F1419"/></g>` : ""}
+  ${kiri ? `<image href="${PIRI_SRC}" x="64" y="42" width="32" height="36"/>` : ""}
 </svg>`;
 
 /* Linux: the window opens on this checklist, not the main window, until Kiri can run containers for
@@ -4295,7 +4289,7 @@ const ONB = [
   tr("Your account can use Kiri"), tr("Checked once the engine runs"), tr("Applies after you log out and back in"), tr("Allow access"),
   tr("docker uses Kiri"), tr("docker, Compose and Docker-socket tools reach Kiri"), tr("docker talks to another engine now"), tr("Checked once your account can use Kiri"), tr("Use Kiri"),
   tr("Builds"), tr("docker build runs on Kiri's builder"), tr("Set up Kiri's builder so docker build runs here. Nothing downloads until your first build"), tr("Set up")];
-const ONB_LOGO = `<svg class="logo" viewBox="100 100 824 824" aria-hidden="true"><defs><linearGradient id="onb-bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1B232C"/><stop offset="1" stop-color="#0F1419"/></linearGradient><radialGradient id="onb-gl" cx="0.62" cy="0.46" r="0.55"><stop offset="0" stop-color="#E0B420" stop-opacity="0.28"/><stop offset="1" stop-color="#E0B420" stop-opacity="0"/></radialGradient><linearGradient id="onb-bx" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#EDC23A"/><stop offset="1" stop-color="#CC9A0C"/></linearGradient><clipPath id="onb-ic"><rect x="22" y="12" width="34" height="40" rx="10"/></clipPath></defs><rect x="100" y="100" width="824" height="824" rx="185" fill="url(#onb-bg)"/><rect x="100" y="100" width="824" height="824" rx="185" fill="url(#onb-gl)"/><g transform="translate(154.2 136.6) scale(11.732)"><g transform="translate(6 0) skewX(-10)"><rect x="22" y="12" width="34" height="40" rx="10" fill="url(#onb-bx)"/><g clip-path="url(#onb-ic)" fill="#F2CF5B"><rect x="10" y="0" width="60" height="21.5"/></g><g fill="#0F1419"><ellipse cx="41.5" cy="29" rx="3.1" ry="3.6"/><ellipse cx="50.5" cy="29" rx="3.1" ry="3.6"/></g></g><g fill="#F6F2EA"><rect x="5" y="21.5" width="13" height="5" rx="2.5"/><rect x="1" y="32" width="15" height="5" rx="2.5"/><rect x="7" y="42.5" width="7" height="5" rx="2.5"/></g></g></svg>`;
+const ONB_LOGO = `<img class="logo" alt="" src="${PIRI_SRC}">`;
 /* The Mac: the first launch's steps that failed (crates/kiri/src/ui/macsetup.rs), each with Try again and its
    error as the log has it. Skip, for the ones Kiri works without, lasts until Kiri next opens (#250). */
 const ONB_MAC_SKIP = { commands: "Skipped until Kiri next opens", login: "Skipped until Kiri next opens" };
@@ -4425,7 +4419,7 @@ function welcome() {
           ${pictureBar('localhost<tspan style="fill:var(--faint)">:8080</tspan>', false)}
           <span class="t">localhost</span><span class="d">${tr("By port. Nothing to set up.")}</span></button>
         <button class="choice" data-pick="local" aria-pressed="${pick === "local"}">
-          ${pictureBar('myapp<tspan fill="#E0B420">.kiri.local</tspan>', true)}
+          ${pictureBar('myapp<tspan fill="#F2B27F">.kiri.local</tspan>', true)}
           <span class="t">.kiri.local</span><span class="d">${tr("By name, no ports.")} ${WIN ? tr("Windows asks for an administrator's approval once.") : tr("Needs an administrator password once.")}</span></button>
       </div>
       ${pick === "local" && !WIN ? `<div class="admin-note"><span class="ico"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="2"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg></span>
@@ -4476,7 +4470,7 @@ function importGo() {
 /* The import picture: a line from the crane, a spreader, and three containers. */
 const IMPORT_ART = (cls) => `<svg class="is-art${cls}" viewBox="0 0 18 18" aria-hidden="true"><g class="load">
   <path d="M9 -2V3.5M4 3.5h10" stroke="var(--muted)" stroke-width="1.2" stroke-linecap="round" fill="none"/>
-  <rect x="3" y="5" width="12" height="3.6" rx=".8" fill="#F2CF5B"/><rect x="3" y="9.2" width="12" height="3.6" rx=".8" fill="#E0B420"/><rect x="3" y="13.4" width="12" height="3.6" rx=".8" fill="#C99A12"/>
+  <rect x="3" y="5" width="12" height="3.6" rx=".8" fill="#FAC79C"/><rect x="3" y="9.2" width="12" height="3.6" rx=".8" fill="#F2B27F"/><rect x="3" y="13.4" width="12" height="3.6" rx=".8" fill="#C99A12"/>
   <path d="M6 5.6v2.4M9 5.6v2.4M12 5.6v2.4M6 9.8v2.4M9 9.8v2.4M12 9.8v2.4M6 14v2.4M9 14v2.4M12 14v2.4" stroke="#0F1419" stroke-opacity=".28" stroke-width=".8"/></g></svg>`;
 
 /* What the source has that Kiri doesn't: { images, volumes, containers, total }. */
@@ -5371,10 +5365,7 @@ function renderSettings() {
     const mib = (b) => (b ? `${(b / 1073741824).toFixed(1)} GB` : "—");
     const canUninstall = a?.can_uninstall ?? (!WIN && !LINUX);
     return `<div class="pane about"><div class="about-head">
-      <svg viewBox="0 0 64 64" aria-hidden="true"><g transform="translate(6 0) skewX(-10)"><clipPath id="lid2"><rect x="22" y="12" width="34" height="40" rx="10"/></clipPath>
-        <rect x="22" y="12" width="34" height="40" rx="10" fill="#E0B420"/><g clip-path="url(#lid2)"><rect x="10" y="0" width="60" height="21.5" fill="#F2CF5B"/></g>
-        <g fill="#0F1419"><ellipse cx="41.5" cy="29" rx="3.1" ry="3.6"/><ellipse cx="50.5" cy="29" rx="3.1" ry="3.6"/></g></g>
-        <g fill="currentColor" opacity=".55"><rect x="5" y="21.5" width="13" height="5" rx="2.5"/><rect x="1" y="32" width="15" height="5" rx="2.5"/><rect x="7" y="42.5" width="7" height="5" rx="2.5"/></g></svg>
+      <img alt="" src="${PIRI_SRC}">
       <div><div class="n">Kiri <span class="devband">DEV</span></div><div class="muted">${tr("A small, fast container runtime.")}</div></div></div>
     ${aboutUpdate(a?.app)}
     <dl>
@@ -8047,10 +8038,7 @@ function notesHtml(md, noFeat) {
     return `<section class="wn-group wn-${kind}">${head}${intro}${x.items.length ? `<ul>${x.items.map((t) => `<li style="--i:${i++}">${inline(t)}</li>`).join("")}</ul>` : ""}</section>`;
   }).join("");
 }
-const WN_KIRI = `<svg class="wn-kiri" viewBox="0 0 64 64" aria-hidden="true"><g transform="translate(6 0) skewX(-10)"><clipPath id="wnlid"><rect x="22" y="12" width="34" height="40" rx="10"/></clipPath>
-  <rect x="22" y="12" width="34" height="40" rx="10" fill="#E0B420"/><g clip-path="url(#wnlid)"><rect x="10" y="0" width="60" height="21.5" fill="#F2CF5B"/></g>
-  <g fill="#0F1419"><ellipse cx="41.5" cy="29" rx="3.1" ry="3.6"/><ellipse cx="50.5" cy="29" rx="3.1" ry="3.6"/></g></g>
-  <g class="speed" fill="currentColor" opacity=".55"><rect x="5" y="21.5" width="13" height="5" rx="2.5"/><rect x="1" y="32" width="15" height="5" rx="2.5"/><rect x="7" y="42.5" width="7" height="5" rx="2.5"/></g></svg>`;
+const WN_KIRI = `<img class="wn-kiri" alt="" src="${PIRI_SRC}">`;
 /* A release's announcement, from the feed's `announce`: a short list of parts drawn here. A part
    this Kiri does not know is skipped, and a picture is shown only as a picture (a data: address
    the app fetched and checked, ui/announce.rs). style "narrow" is a poster on the card, "wide" a
@@ -13113,7 +13101,7 @@ function htFind(open = true) {
   if (open) { const i = f.querySelector("input"); i.focus(); i.select(); }
   else { htPane()?.search?.clearDecorations(); htQ(".htcount").textContent = ""; htPane()?.term?.focus(); }
 }
-const HT_DECO = { matchBackground: "#6EA8FE55", activeMatchBackground: "#FFC23D", matchOverviewRuler: "#6EA8FE", activeMatchColorOverviewRuler: "#FFC23D" };
+const HT_DECO = { matchBackground: "#5CD0EC55", activeMatchBackground: "#FFC23D", matchOverviewRuler: "#5CD0EC", activeMatchColorOverviewRuler: "#FFC23D" };
 function htFindGo(back) {
   const s = htPane()?.search, q = htQ(".htfind input").value;
   ht.findQ = q;

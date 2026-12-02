@@ -32,13 +32,13 @@ Conflicts:      kiri-lite
 %if 0%{?with_window}
 Source9:        kiri-window
 Source10:       kiri.desktop
-Source11:       kiri-app-icon.svg
-Source12:       kiri-app-icon-16.png
-Source13:       kiri-app-icon-32.png
-Source14:       kiri-app-icon-64.png
-Source15:       kiri-app-icon-128.png
-Source16:       kiri-app-icon-256.png
-Source17:       kiri-app-icon-512.png
+Source11:       piri-app-icon.svg
+Source12:       piri-app-icon-16.png
+Source13:       piri-app-icon-32.png
+Source14:       piri-app-icon-64.png
+Source15:       piri-app-icon-128.png
+Source16:       piri-app-icon-256.png
+Source17:       piri-app-icon-512.png
 Source19:       dev.kiri.Kiri.metainfo.xml
 Requires:       gtk3
 Requires:       webkit2gtk4.1
@@ -109,7 +109,7 @@ install -D -m 644 %{SOURCE10} %{buildroot}%{_datadir}/applications/kiri.desktop
 install -D -m 644 %{SOURCE19} %{buildroot}%{_datadir}/metainfo/dev.kiri.Kiri.metainfo.xml
 install -D -m 644 %{SOURCE11} %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/kiri.svg
 for s in 16 32 64 128 256 512; do
-  install -D -m 644 %{_sourcedir}/kiri-app-icon-$s.png %{buildroot}%{_datadir}/icons/hicolor/${s}x${s}/apps/kiri.png
+  install -D -m 644 %{_sourcedir}/piri-app-icon-$s.png %{buildroot}%{_datadir}/icons/hicolor/${s}x${s}/apps/kiri.png
 done
 %endif
 

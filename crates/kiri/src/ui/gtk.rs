@@ -47,7 +47,7 @@ thread_local! {
 /// Before the page's own scripts: which system this is.
 const SHIM: &str = r#"window.KIRI_OS = "linux";"#;
 
-pub(super) const ICON_PNG: &[u8] = include_bytes!("../../../../brand/icon/png/kiri-app-icon-512.png");
+pub(super) const ICON_PNG: &[u8] = include_bytes!("../../../../brand/icon/png/piri-app-icon-512.png");
 
 /// `autostart` starts the engine as soon as the page has loaded; `view` picks
 /// the sidebar section to open on.

@@ -27,9 +27,9 @@ install -m 755 target/window/release/kiri "$pkg/usr/lib/kiri/kiri-window"
 sed 's|^ExecStart=/usr/local/bin/kiri daemon|ExecStart=/usr/bin/kiri daemon|' contrib/linux/kiri.service >"$pkg/usr/lib/systemd/system/kiri.service"
 install -m 644 contrib/linux/kiri.desktop "$pkg/usr/share/applications/kiri.desktop"
 for s in 16 32 64 128 256 512; do
-    install -D -m 644 "brand/icon/png/kiri-app-icon-$s.png" "$pkg/usr/share/icons/hicolor/${s}x${s}/apps/kiri.png"
+    install -D -m 644 "brand/icon/png/piri-app-icon-$s.png" "$pkg/usr/share/icons/hicolor/${s}x${s}/apps/kiri.png"
 done
-install -D -m 644 brand/icon/kiri-app-icon.svg "$pkg/usr/share/icons/hicolor/scalable/apps/kiri.svg"
+install -D -m 644 brand/icon/piri-app-icon.svg "$pkg/usr/share/icons/hicolor/scalable/apps/kiri.svg"
 install -m 755 contrib/linux/deb/postinst contrib/linux/deb/prerm contrib/linux/deb/postrm "$pkg/DEBIAN/"
 
 size=$(du -sk "$pkg/usr" | cut -f1)

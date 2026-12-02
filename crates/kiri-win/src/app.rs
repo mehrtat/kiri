@@ -67,14 +67,14 @@ fn page_html() -> String {
 /// Kiri's icon cropped to its artwork for Windows (brand/windows-icons.ps1),
 /// by size: the Mac's has Apple's margin and looks small in the taskbar.
 const ICONS: [(i32, &[u8]); 8] = [
-    (16, include_bytes!("../../../brand/icon/windows/kiri-16.png")),
-    (20, include_bytes!("../../../brand/icon/windows/kiri-20.png")),
-    (24, include_bytes!("../../../brand/icon/windows/kiri-24.png")),
-    (32, include_bytes!("../../../brand/icon/windows/kiri-32.png")),
-    (40, include_bytes!("../../../brand/icon/windows/kiri-40.png")),
-    (48, include_bytes!("../../../brand/icon/windows/kiri-48.png")),
-    (64, include_bytes!("../../../brand/icon/windows/kiri-64.png")),
-    (256, include_bytes!("../../../brand/icon/windows/kiri-256.png")),
+    (16, include_bytes!("../../../brand/icon/windows/piri-16.png")),
+    (20, include_bytes!("../../../brand/icon/windows/piri-20.png")),
+    (24, include_bytes!("../../../brand/icon/windows/piri-24.png")),
+    (32, include_bytes!("../../../brand/icon/windows/piri-32.png")),
+    (40, include_bytes!("../../../brand/icon/windows/piri-40.png")),
+    (48, include_bytes!("../../../brand/icon/windows/piri-48.png")),
+    (64, include_bytes!("../../../brand/icon/windows/piri-64.png")),
+    (256, include_bytes!("../../../brand/icon/windows/piri-256.png")),
 ];
 
 /// Before the page's own scripts: its `webkit.messageHandlers.kiri` on WebView2.

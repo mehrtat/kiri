@@ -34,11 +34,11 @@ package() {
 
   install -Dm755 target/release/kiri "$pkgdir/usr/lib/kiri/kiri-window"
   install -Dm644 contrib/linux/kiri.desktop "$pkgdir/usr/share/applications/kiri.desktop"
-  install -Dm644 brand/icon/kiri-app-icon.svg \
+  install -Dm644 brand/icon/piri-app-icon.svg \
     "$pkgdir/usr/share/icons/hicolor/scalable/apps/kiri.svg"
 
   for size in 16 32 64 128 256 512; do
-    install -Dm644 "brand/icon/png/kiri-app-icon-${size}.png" \
+    install -Dm644 "brand/icon/png/piri-app-icon-${size}.png" \
       "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/kiri.png"
   done
 
