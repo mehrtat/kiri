@@ -262,7 +262,7 @@ pub fn restart() -> io::Result<()> {
     if Command::new("systemctl").arg("reboot").status()?.success() { Ok(()) } else { Err(io::Error::other("couldn't restart: use the system menu")) }
 }
 
-const USAGE: &str = "usage: kiri setup [status] | all | running | access | docker | builds | skip docker|builds | unskip docker|builds\n\
+const USAGE: &str = "usage: piri setup [status] | all | running | access | docker | builds | skip docker|builds | unskip docker|builds\n\
     The window's first-run checklist, from a terminal: `kiri setup all` does every step\n\
     (the engine and access ask for your password once; docker and builds are your account's).";
 

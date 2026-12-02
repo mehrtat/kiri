@@ -8,7 +8,7 @@ use serde_json::Value;
 use crate::client;
 
 const USAGE: &str = "\
-usage: kiri storage [status]   show storage location, disk usage, and reclaimable space
+usage: piri storage [status]   show storage location, disk usage, and reclaimable space
        kiri storage reclaim    reclaim unused VM disk space back to the host";
 
 #[derive(Debug, PartialEq, Eq)]

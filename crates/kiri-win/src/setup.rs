@@ -1096,7 +1096,7 @@ fn finish() {
 }
 
 pub const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-pub const RUN_VALUE: &str = "Piri";
+pub const RUN_VALUE: &str = "Kiri";
 
 pub fn run_reg_value(exe: &Path) -> String {
     format!("\"{}\" --background", exe.display())
@@ -1550,12 +1550,12 @@ mod tests {
         let exe = std::path::Path::new(r"C:\Users\me\AppData\Local\Kiri\kiri-win.exe");
         assert_eq!(super::run_reg_value(exe), r#""C:\Users\me\AppData\Local\Kiri\kiri-win.exe" --background"#);
         assert_eq!(
-            super::run_reg_args("Piri", true, exe),
+            super::run_reg_args("Kiri", true, exe),
             vec![
                 "add",
                 r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
                 "/v",
-                "Piri",
+                "Kiri",
                 "/t",
                 "REG_SZ",
                 "/d",
@@ -1564,13 +1564,13 @@ mod tests {
             ]
         );
         assert_eq!(
-            super::run_reg_args("Piri", false, exe),
-            vec!["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "Piri", "/f"]
+            super::run_reg_args("Kiri", false, exe),
+            vec!["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "Kiri", "/f"]
         );
         let out = "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\r\n    Piri    REG_SZ    \"C:\\Users\\me\\AppData\\Local\\Kiri\\kiri-win.exe\" --background\r\n\r\n";
-        assert!(super::parse_run_reg_query(true, out, "Piri"));
-        assert!(!super::parse_run_reg_query(false, out, "Piri"));
-        assert!(!super::parse_run_reg_query(true, "", "Piri"));
+        assert!(super::parse_run_reg_query(true, out, "Kiri"));
+        assert!(!super::parse_run_reg_query(false, out, "Kiri"));
+        assert!(!super::parse_run_reg_query(true, "", "Kiri"));
 
         let test_val = format!("KiriTest368_{}", std::process::id());
         let _ = super::set_start_at_login_named(&test_val, false, exe);

@@ -21,7 +21,7 @@ use kiri_image::{Insecure, Mirror};
 use crate::client;
 
 const USAGE: &str = "\
-usage: kiri registry                                  both lists and the file they are in
+usage: piri registry                                  both lists and the file they are in
        kiri registry insecure [list] | add HOST... | remove HOST...
                              registries without a verified certificate (self-signed
                              or plain HTTP): registry.lan:5000, 10.0.0.0/8

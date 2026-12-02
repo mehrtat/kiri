@@ -1,6 +1,6 @@
 # Setup step 4, run by kiri-win (crates/kiri-win/src/setup.rs): the docker
 # CLI, Compose, buildx and the `kiri` command into %LOCALAPPDATA%\Kiri\bin,
-# the `kiri` context and Kiri's builder, and, if asked, Kiri as docker's
+# the `kiri` context and Piri's builder, and, if asked, Piri as docker's
 # default. Prints "TASK <n>" as each task finishes, for the setup screen.
 # Per user, no admin; the same as kiri.ps1 does. Installed beside
 # kiri-win.exe, which checks it against the SHA-256 it was built with and runs
@@ -36,7 +36,7 @@ $inPlace = (Resolve-Path $Bundle).Path.TrimEnd('\') -ieq $dir.TrimEnd('\')
 if (-not $inPlace) { Copy-Item (Join-Path $Bundle "bin\docker.exe"), (Join-Path $Bundle "bin\kiri.exe") $bin -Force }
 Copy-Item (Join-Path $bin "kiri.exe") (Join-Path $bin "kiri-forge.exe") -Force
 Copy-Item (Join-Path $bin "kiri.exe") (Join-Path $bin "kfg.exe") -Force
-# Kiri's bin last on this user's PATH: a docker CLI already installed keeps
+# Piri's bin last on this user's PATH: a docker CLI already installed keeps
 # winning. Through the registry so the value keeps its kind (REG_EXPAND_SZ)
 # and its %USERPROFILE%-style entries; SetEnvironmentVariable would flatten
 # them into fixed paths. Then the broadcast it would have sent, so new
@@ -62,9 +62,9 @@ if (-not $inPlace) { Copy-Item (Join-Path $Bundle "bin\cli-plugins\docker-compos
 "TASK 1"
 
 if (-not $inPlace) { Copy-Item (Join-Path $Bundle "bin\cli-plugins\docker-buildx.exe") $plugins -Force }
-# Link or copy Kiri's CLI plugins into ~/.docker/cli-plugins only when no
+# Link or copy Piri's CLI plugins into ~/.docker/cli-plugins only when no
 # non-Kiri plugin of that name is already installed (such as Docker Desktop's
-# in Program Files\Docker\cli-plugins), and strip any legacy Kiri entry from
+# in Program Files\Docker\cli-plugins), and strip any legacy Piri entry from
 # cliPluginsExtraDirs without rewriting untouched config.json (#1138).
 $extraDirs = @()
 if (Test-Path $dockerConfig) {
@@ -100,16 +100,16 @@ foreach ($name in @("docker-compose.exe", "docker-buildx.exe")) {
 $prev = $ErrorActionPreference; $ErrorActionPreference = "Continue"
 $out = (& $docker context ls 2>&1 | ForEach-Object { "$_" }) -join "`n"
 $ErrorActionPreference = $prev
-if ($out -match "Error parsing config") { throw "docker cannot read $dockerConfig after Kiri changed it (the backup is $dockerConfig.before-kiri): $out" }
+if ($out -match "Error parsing config") { throw "docker cannot read $dockerConfig after Piri changed it (the backup is $dockerConfig.before-kiri): $out" }
 "TASK 2"
 
 Docker context rm -f kiri | Out-Null
-$out = Docker context create kiri --description "Kiri (WSL2)" --docker "host=$Pipe"
+$out = Docker context create kiri --description "Piri (WSL2)" --docker "host=$Pipe"
 if ($LASTEXITCODE -ne 0) { throw "could not create the kiri docker context: $out" }
 Docker buildx inspect kiri-build | Out-Null
 if ($LASTEXITCODE -ne 0) {
   $out = Docker buildx create --name kiri-build --driver docker-container --driver-opt default-load=true kiri
-  if ($LASTEXITCODE -ne 0) { throw "could not create Kiri's builder: $out" }
+  if ($LASTEXITCODE -ne 0) { throw "could not create Piri's builder: $out" }
 }
 "TASK 3"
 
@@ -117,7 +117,7 @@ if ($Default) {
   $out = Docker context use kiri
   if ($LASTEXITCODE -ne 0) { throw "could not make kiri the default context: $out" }
   # `docker build` then uses the builder named after the context, which
-  # kiri-win makes a copy of Kiri's (crates/kiri/src/buildwith.rs): no
-  # BUILDX_BUILDER, which would send every build to Kiri whatever docker uses.
+  # kiri-win makes a copy of Piri's (crates/kiri/src/buildwith.rs): no
+  # BUILDX_BUILDER, which would send every build to Piri whatever docker uses.
 }
 "TASK 4"

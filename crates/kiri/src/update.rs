@@ -743,9 +743,9 @@ fn has_cpu(head: &[u8], want: u32) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-const USAGE: &str = "usage: kiri update [--check] [--forge [-y|--yes]]";
+const USAGE: &str = "usage: piri update [--check] [--forge [-y|--yes]]";
 #[cfg(any(target_os = "linux", windows))]
-const USAGE: &str = "usage: kiri update --check | --forge [-y|--yes]";
+const USAGE: &str = "usage: piri update --check | --forge [-y|--yes]";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ForgeStatus {
@@ -1008,9 +1008,9 @@ mod tests {
     #[test]
     fn help_skips_release_lookup() {
         #[cfg(target_os = "macos")]
-        assert_eq!(USAGE, "usage: kiri update [--check] [--forge [-y|--yes]]");
+        assert_eq!(USAGE, "usage: piri update [--check] [--forge [-y|--yes]]");
         #[cfg(any(target_os = "linux", windows))]
-        assert_eq!(USAGE, "usage: kiri update --check | --forge [-y|--yes]");
+        assert_eq!(USAGE, "usage: piri update --check | --forge [-y|--yes]");
 
         for dev in [false, true] {
             for (args, help) in [

@@ -514,33 +514,33 @@ pub(crate) fn help_for(args: &[String]) -> Option<&'static str> {
         return None;
     }
     match cmd {
-        "start" => Some("usage: kiri start                 start Piri after a Stop (the window's Start)"),
+        "start" => Some("usage: piri start                 start Piri after a Stop (the window's Start)"),
         "k8s" if sub.first().map(String::as_str) == Some("set") => Some(
-            "usage: kiri k8s set [--lan on|off] [--tls-san NAME,…] [--port N] [--version TAG|default] [--k3s-arg ARG]… [--clear-k3s-args]",
+            "usage: piri k8s set [--lan on|off] [--tls-san NAME,…] [--port N] [--version TAG|default] [--k3s-arg ARG]… [--clear-k3s-args]",
         ),
         "k8s" => Some(
-            "usage: kiri k8s start [--use] | stop | status [--json] | delete | set [--lan on|off] [--tls-san NAME,…] [--port N] [--version TAG|default] [--k3s-arg ARG]… [--clear-k3s-args]",
+            "usage: piri k8s start [--use] | stop | status [--json] | delete | set [--lan on|off] [--tls-san NAME,…] [--port N] [--version TAG|default] [--k3s-arg ARG]… [--clear-k3s-args]",
         ),
         "machine" => Some(
-            "usage: kiri machine create NAME [--distro ubuntu|debian|alpine|fedora|arch|rocky|opensuse | --image IMAGE] [--systemd]\n       kiri machine list [--json] | shell NAME [-- CMD...] | start | stop | restart | delete NAME",
+            "usage: piri machine create NAME [--distro ubuntu|debian|alpine|fedora|arch|rocky|opensuse | --image IMAGE] [--systemd]\n       piri machine list [--json] | shell NAME [-- CMD...] | start | stop | restart | delete NAME",
         ),
         "diag" => Some(
-            "usage: kiri diag logs [-f] [--ui|--engine|--cli] [--errors] [--op ID] [-n N]\n       kiri diag report [--out PATH] [--send]",
+            "usage: piri diag logs [-f] [--ui|--engine|--cli] [--errors] [--op ID] [-n N]\n       piri diag report [--out PATH] [--send]",
         ),
         "usb" => Some(
-            "usage: kiri usb [list [--json]] | attach DEVICE | detach DEVICE\n    DEVICE is a location (0x02114000), vendor:product (1532:00d7) or part of the name",
+            "usage: piri usb [list [--json]] | attach DEVICE | detach DEVICE\n    DEVICE is a location (0x02114000), vendor:product (1532:00d7) or part of the name",
         ),
         "domains" => Some(
-            "usage: kiri domains                          the routers' ports, and whether each runs\n       kiri domains set [--http N] [--https N]   move them (no restart)\n       kiri domains reset                    back to the ports a start gives (a test copy's: off)\n       --json, with any of them, prints the engine's answer as one line of JSON",
+            "usage: piri domains                          the routers' ports, and whether each runs\n       piri domains set [--http N] [--https N]   move them (no restart)\n       piri domains reset                    back to the ports a start gives (a test copy's: off)\n       --json, with any of them, prints the engine's answer as one line of JSON",
         ),
         "registry" => Some(
-            "usage: kiri registry                                  both lists and the file they are in\n       kiri registry insecure [list] | add HOST... | remove HOST...\n       kiri registry mirror [list] | add URL... | remove URL...\n       --json, with any of them: one line of JSON",
+            "usage: piri registry                                  both lists and the file they are in\n       piri registry insecure [list] | add HOST... | remove HOST...\n       piri registry mirror [list] | add URL... | remove URL...\n       --json, with any of them: one line of JSON",
         ),
         "scan" => Some(
-            "usage: kiri scan [--json] [--history] <image>\n       --json     the full report, as JSON\n       --history  the image's kept scans, newest first, without scanning again",
+            "usage: piri scan [--json] [--history] <image>\n       --json     the full report, as JSON\n       --history  the image's kept scans, newest first, without scanning again",
         ),
         "storage" => Some(
-            "usage: kiri storage [status]   show storage location, disk usage, and reclaimable space\n       kiri storage reclaim    reclaim unused VM disk space back to the host",
+            "usage: piri storage [status]   show storage location, disk usage, and reclaimable space\n       piri storage reclaim    reclaim unused VM disk space back to the host",
         ),
         "builder" => Some(crate::builderswitch::HELP),
         "forge" => Some(crate::builderswitch::FORGE_HELP),
@@ -1284,7 +1284,7 @@ mod tests {
             &["storage", "reclaim", "-h"],
         ] {
             let text = help_for(&s(cmd)).unwrap_or_else(|| panic!("expected help for {cmd:?}"));
-            assert!(text.starts_with("usage: kiri "), "{cmd:?}: {text}");
+            assert!(text.starts_with("usage: piri "), "{cmd:?}: {text}");
         }
         assert!(help_for(&s(&["k8s", "set", "--help"])).unwrap().contains("kiri k8s set"));
 

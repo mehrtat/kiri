@@ -195,7 +195,7 @@ fn step(what: &'static str) -> impl Fn(io::Error) -> io::Error {
     move |e| io::Error::new(e.kind(), format!("{what}: {e}"))
 }
 
-const USAGE: &str = "usage: kiri setup [--use] [--no-agent] [--no-profiles] [--no-domains]\n       kiri setup --domains | --docker-socket | --uninstall";
+const USAGE: &str = "usage: piri setup [--use] [--no-agent] [--no-profiles] [--no-domains]\n       piri setup --domains | --docker-socket | --uninstall";
 
 pub fn run(args: &[String]) -> io::Result<()> {
     if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help"))

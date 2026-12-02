@@ -17,7 +17,7 @@ use crate::dockerctx::{
     repair_windows_config, windows_system_plugin_dirs,
 };
 
-const USAGE: &str = "usage: kiri setup [--use]";
+const USAGE: &str = "usage: piri setup [--use]";
 
 fn npipe_host(pipe: &str) -> String {
     crate::dockerctx::npipe_host(pipe)

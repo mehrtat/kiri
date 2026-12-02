@@ -140,62 +140,62 @@ mod tools;
 mod update;
 
 const USAGE_LINES: &[&str] = &[
-    "usage: kiri COMMAND          docker's commands, on Piri: kiri run, ps, exec,",
+    "usage: piri COMMAND          docker's commands, on Piri: kiri run, ps, exec,",
     "                             logs, stop, rm, images, pull, build, compose…",
-    "       kiri start                 start Piri after a Stop (the window's Start)",
-    "       kiri engine start | stop | restart | status [--json]   start, stop, restart or inspect Piri's engine",
+    "       piri start                 start Piri after a Stop (the window's Start)",
+    "       piri engine start | stop | restart | status [--json]   start, stop, restart or inspect Piri's engine",
     #[cfg(unix)]
-    "       kiri daemon",
+    "       piri daemon",
     #[cfg(target_os = "linux")]
-    "       kiri bridge [--socket PATH]   (WSL2: the end of kiri-win.exe)",
+    "       piri bridge [--socket PATH]   (WSL2: the end of kiri-win.exe)",
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    "       kiri ui [--start] [--view containers|images|volumes|networks|builds]",
+    "       piri ui [--start] [--view containers|images|volumes|networks|builds]",
     #[cfg(target_os = "macos")]
-    "       kiri setup [--use] [--no-agent] [--no-profiles] | kiri setup --uninstall",
+    "       piri setup [--use] [--no-agent] [--no-profiles] | kiri setup --uninstall",
     #[cfg(windows)]
-    "       kiri setup [--use]         ensure Piri's docker context and CLI plugins in ~/.docker",
+    "       piri setup [--use]         ensure Piri's docker context and CLI plugins in ~/.docker",
     #[cfg(any(unix, windows))]
-    "       kiri build-with [docker|kiri|status]   which builder docker build uses",
+    "       piri build-with [docker|kiri|status]   which builder docker build uses",
     #[cfg(any(unix, windows))]
-    "       kiri builder [use forge|buildkit | check | update]   which builder kiri build uses, and Forge updates",
+    "       piri builder [use forge|buildkit | check | update]   which builder kiri build uses, and Forge updates",
     #[cfg(any(unix, windows))]
-    "       kiri forge [check | update | ARGS...]   Forge (kiri-forge) updates and standalone CLI",
-    "       kiri domains [set [--http N] [--https N] | reset]   the *.kiri.local routers' ports",
-    "       kiri storage [status | reclaim]   storage location, disk usage, and reclaiming VM disk space",
-    "       kiri registry [insecure|mirror] [list | add X... | remove X...]   daemon.json's insecure registries and Docker Hub mirrors",
+    "       piri forge [check | update | ARGS...]   Forge (kiri-forge) updates and standalone CLI",
+    "       piri domains [set [--http N] [--https N] | reset]   the *.kiri.local routers' ports",
+    "       piri storage [status | reclaim]   storage location, disk usage, and reclaiming VM disk space",
+    "       piri registry [insecure|mirror] [list | add X... | remove X...]   daemon.json's insecure registries and Docker Hub mirrors",
     #[cfg(unix)]
-    "       kiri registry trust HOST [--ca FILE] [--client-cert F --client-key F] [--yes] | ls | rm HOST   a private registry's CA",
+    "       piri registry trust HOST [--ca FILE] [--client-cert F --client-key F] [--yes] | ls | rm HOST   a private registry's CA",
     #[cfg(unix)]
-    "       kiri registry mirror order [--test] | builtin on|off   which Docker Hub mirror is fastest, and the built-in ones",
+    "       piri registry mirror order [--test] | builtin on|off   which Docker Hub mirror is fastest, and the built-in ones",
     #[cfg(target_os = "linux")]
-    "       kiri setup [all|running|access|docker|builds|skip X|unskip X]   the first-run checklist",
-    "       kiri scan [--json] [--history] <image>   known vulnerabilities in an image, found by Grype",
+    "       piri setup [all|running|access|docker|builds|skip X|unskip X]   the first-run checklist",
+    "       piri scan [--json] [--history] <image>   known vulnerabilities in an image, found by Grype",
     #[cfg(target_os = "macos")]
-    "       kiri update [--check] [--forge] [-y|--yes]   update Piri or Forge (with a container: docker's update)",
+    "       piri update [--check] [--forge] [-y|--yes]   update Piri or Forge (with a container: docker's update)",
     #[cfg(any(target_os = "linux", windows))]
-    "       kiri update --check | --forge [-y|--yes]   check for a newer Piri or update Forge (with a container: docker's update)",
-    "       kiri doctor [--json]       whether Piri works here, and what to run when a part doesn't",
-    "       kiri diag logs [-f] [--ui|--engine|--cli] [--errors] [-n N]",
-    "       kiri diag report [--out PATH] [--send]   (a file to send us, tokens taken out)",
-    "       kiri PORT [NAME]           share a local port on the internet (same as kiri share PORT)",
-    "       kiri share PORT|CONTAINER [--name N] | share login | logout | status",
-    "       kiri k8s start [--use] | stop | status | delete | set [--lan on|off] [--tls-san NAME,…] [--port N] [--version TAG|default] [--k3s-arg ARG]… [--clear-k3s-args]",
-    "       kiri usb [list] | attach DEVICE | detach DEVICE   USB devices for containers, beta (Mac: pass through to the VM)",
-    "       kiri machine create NAME [--distro D] | list | shell NAME | stop | delete NAME",
+    "       piri update --check | --forge [-y|--yes]   check for a newer Piri or update Forge (with a container: docker's update)",
+    "       piri doctor [--json]       whether Piri works here, and what to run when a part doesn't",
+    "       piri diag logs [-f] [--ui|--engine|--cli] [--errors] [-n N]",
+    "       piri diag report [--out PATH] [--send]   (a file to send us, tokens taken out)",
+    "       piri PORT [NAME]           share a local port on the internet (same as kiri share PORT)",
+    "       piri share PORT|CONTAINER [--name N] | share login | logout | status",
+    "       piri k8s start [--use] | stop | status | delete | set [--lan on|off] [--tls-san NAME,…] [--port N] [--version TAG|default] [--k3s-arg ARG]… [--clear-k3s-args]",
+    "       piri usb [list] | attach DEVICE | detach DEVICE   USB devices for containers, beta (Mac: pass through to the VM)",
+    "       piri machine create NAME [--distro D] | list | shell NAME | stop | delete NAME",
     #[cfg(target_os = "macos")]
-    "       kiri vm [status | set --shared-nat on|off]   VM networking (off avoids macOS InternetSharing)",
+    "       piri vm [status | set --shared-nat on|off]   VM networking (off avoids macOS InternetSharing)",
     #[cfg(target_os = "macos")]
-    "       kiri import [orbstack | desktop-linux] [--images] [--volumes] [--containers] [--list | [--force] [image|volume|container NAME]]",
+    "       piri import [orbstack | desktop-linux] [--images] [--volumes] [--containers] [--list | [--force] [image|volume|container NAME]]",
     #[cfg(windows)]
-    "       kiri import [desktop-linux] [--images] [--volumes] [--containers] [--list | [--force] [image|volume|container NAME]]",
+    "       piri import [desktop-linux] [--images] [--volumes] [--containers] [--list | [--force] [image|volume|container NAME]]",
     #[cfg(target_os = "macos")]
-    "       kiri bench [--runs N] [--image IMAGE] [--network none|bridge]",
+    "       piri bench [--runs N] [--image IMAGE] [--network none|bridge]",
     #[cfg(target_os = "macos")]
-    "       kiri boot [--console] [--pings N]",
+    "       piri boot [--console] [--pings N]",
     #[cfg(unix)]
-    "       kiri raw run [--rm] [-e KEY=VALUE]... IMAGE [COMMAND...]   (its own guest, no daemon)",
+    "       piri raw run [--rm] [-e KEY=VALUE]... IMAGE [COMMAND...]   (its own guest, no daemon)",
     #[cfg(unix)]
-    "       kiri raw pull <image> | raw images | raw rmi <image>...",
+    "       piri raw pull <image> | raw images | raw rmi <image>...",
 ];
 
 fn usage() -> String {
@@ -205,13 +205,13 @@ fn usage() -> String {
 #[cfg(any(windows, test))]
 const WINDOWS_DAEMON_ERROR: &str = "on Windows, Piri's engine runs in WSL without `kiri daemon`: run `kiri start` or open Piri";
 
-const START_USAGE: &str = "usage: kiri start                 start Piri after a Stop (the window's Start)";
+const START_USAGE: &str = "usage: piri start                 start Piri after a Stop (the window's Start)";
 #[cfg(unix)]
-const DAEMON_USAGE: &str = "usage: kiri daemon";
+const DAEMON_USAGE: &str = "usage: piri daemon";
 #[cfg(unix)]
-const RAW_USAGE: &str = "usage: kiri raw run [--rm] [-e KEY=VALUE]... [-u USER] [-w DIR] [--timings] IMAGE [COMMAND...]\n       kiri raw pull <image> | raw images | raw rmi <image>...";
+const RAW_USAGE: &str = "usage: piri raw run [--rm] [-e KEY=VALUE]... [-u USER] [-w DIR] [--timings] IMAGE [COMMAND...]\n       piri raw pull <image> | raw images | raw rmi <image>...";
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
-const UI_USAGE: &str = "usage: kiri ui [--start] [--view containers|images|volumes|networks|builds]";
+const UI_USAGE: &str = "usage: piri ui [--start] [--view containers|images|volumes|networks|builds]";
 
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
 fn parse_ui_args(rest: &[String]) -> std::io::Result<Option<(bool, Option<String>)>> {
@@ -523,7 +523,7 @@ fn main() -> ExitCode {
         Some(Command::Bridge(rest)) => bridge::run(rest),
         #[cfg(target_os = "linux")]
         Some(Command::HostRelay(rest)) => {
-            const HOSTRELAY_USAGE: &str = "usage: kiri hostrelay";
+            const HOSTRELAY_USAGE: &str = "usage: piri hostrelay";
             if rest.iter().any(|a| matches!(a.as_str(), "-h" | "--help"))
                 || matches!(rest.first().map(String::as_str), Some("help"))
             {
@@ -734,7 +734,7 @@ mod tests {
     #[test]
     fn usage_lists_scan_command() {
         let help = usage();
-        assert!(help.contains("kiri scan [--json] [--history] <image>"));
+        assert!(help.contains("piri scan [--json] [--history] <image>"));
         assert!(!help.ends_with('\n'));
     }
 
@@ -745,15 +745,15 @@ mod tests {
         for common in ["COMMAND", "start", "engine", "doctor", "domains", "storage", "registry", "scan", "diag", "PORT", "share", "k8s", "usb", "machine"] {
             assert!(cmds.contains(&common), "help missing `{common}`:\n{help}");
         }
-        assert!(help.contains("kiri storage [status | reclaim]"), "help missing `kiri storage`:\n{help}");
+        assert!(help.contains("piri storage [status | reclaim]"), "help missing `piri storage`:\n{help}");
         #[cfg(unix)]
         {
             for unix_cmd in ["daemon", "ui", "build-with", "update", "raw"] {
                 assert!(cmds.contains(&unix_cmd), "unix help missing `{unix_cmd}`:\n{help}");
             }
             assert!(
-                help.contains("kiri ui [--start] [--view containers|images|volumes|networks|builds]"),
-                "unix help missing `kiri ui` views (including builds):\n{help}"
+                help.contains("piri ui [--start] [--view containers|images|volumes|networks|builds]"),
+                "unix help missing `piri ui` views (including builds):\n{help}"
             );
         }
         #[cfg(target_os = "macos")]
@@ -762,18 +762,18 @@ mod tests {
                 assert!(cmds.contains(&mac_cmd), "macOS help missing `{mac_cmd}`:\n{help}");
             }
             assert!(
-                help.contains("kiri setup [--use] [--no-agent] [--no-profiles] | kiri setup --uninstall"),
-                "macOS help missing `kiri setup` flags:\n{help}"
+                help.contains("piri setup [--use] [--no-agent] [--no-profiles] | kiri setup --uninstall"),
+                "macOS help missing `piri setup` flags:\n{help}"
             );
-            assert!(help.contains("kiri update [--check]"), "macOS help missing `kiri update [--check]`:\n{help}");
+            assert!(help.contains("piri update [--check]"), "macOS help missing `piri update [--check]`:\n{help}");
             assert!(!cmds.contains(&"bridge"), "macOS help must not list Linux-only `bridge`:\n{help}");
         }
         #[cfg(target_os = "linux")]
         {
             assert!(cmds.contains(&"bridge"), "Linux help missing `bridge`:\n{help}");
             assert!(cmds.contains(&"update"), "Linux help missing `update`:\n{help}");
-            assert!(help.contains("kiri update --check"), "Linux help missing `kiri update --check`:\n{help}");
-            assert!(!help.contains("kiri update [--check]"), "Linux help must not list macOS `kiri update [--check]`:\n{help}");
+            assert!(help.contains("piri update --check"), "Linux help missing `piri update --check`:\n{help}");
+            assert!(!help.contains("piri update [--check]"), "Linux help must not list macOS `kiri update [--check]`:\n{help}");
             // `kiri setup` on Linux is the first-run checklist (onboarding.rs).
             assert!(cmds.contains(&"setup"), "Linux help missing `setup`:\n{help}");
             for mac_cmd in ["vm", "import", "bench", "boot"] {
@@ -785,11 +785,11 @@ mod tests {
             for win_cmd in ["setup", "build-with", "forge", "import", "update"] {
                 assert!(cmds.contains(&win_cmd), "Windows help missing `{win_cmd}`:\n{help}");
             }
-            assert!(help.contains("kiri update --check"), "Windows help missing `kiri update --check`:\n{help}");
-            assert!(!help.contains("kiri update [--check]"), "Windows help must not list macOS `kiri update [--check]`:\n{help}");
+            assert!(help.contains("piri update --check"), "Windows help missing `piri update --check`:\n{help}");
+            assert!(!help.contains("piri update [--check]"), "Windows help must not list macOS `kiri update [--check]`:\n{help}");
             assert!(
-                help.contains("kiri import [desktop-linux] [--images] [--volumes] [--containers]"),
-                "Windows help missing `kiri import [desktop-linux] [--images] [--volumes] [--containers]`:\n{help}"
+                help.contains("piri import [desktop-linux] [--images] [--volumes] [--containers]"),
+                "Windows help missing `piri import [desktop-linux] [--images] [--volumes] [--containers]`:\n{help}"
             );
             for unix_or_mac in ["daemon", "bridge", "ui", "vm", "bench", "boot", "raw"] {
                 assert!(!cmds.contains(&unix_or_mac), "Windows help must not list `{unix_or_mac}`:\n{help}");
@@ -942,7 +942,7 @@ mod tests {
         let bare = run_kiri(&[]);
         assert!(!bare.status.success());
         assert!(bare.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&bare.stderr).starts_with("usage: kiri COMMAND"));
+        assert!(String::from_utf8_lossy(&bare.stderr).starts_with("usage: piri COMMAND"));
 
         // Top-level help flags print usage to stdout and exit 0.
         for flag in ["--help", "-h", "help"] {
@@ -1037,7 +1037,7 @@ mod tests {
                 );
                 let stdout = String::from_utf8_lossy(&out.stdout);
                 assert!(
-                    stdout.starts_with("usage: kiri "),
+                    stdout.starts_with("usage: piri "),
                     "`kiri {}` stdout did not start with usage: {stdout:?}",
                     argv.join(" ")
                 );

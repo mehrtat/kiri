@@ -1,4 +1,4 @@
-# Kiri on a Linux host as an RPM: `kiri` (engine + docker CLI, Compose,
+# Piri on a Linux host as an RPM: `kiri` (engine + docker CLI, Compose,
 # buildx) or `kiri-lite` (engine only), chosen by packaging/linux/build.sh
 # through kiri_name and with_cli. Static (musl) binaries: no runtime
 # dependencies, no debuginfo. With with_window, `kiri` also carries the
@@ -62,7 +62,7 @@ Requires(posttrans): %{_sbindir}/update-alternatives
 %endif
 
 %description
-Kiri runs containers on this machine's kernel and speaks the Docker API on
+Piri runs containers on this machine's kernel and speaks the Docker API on
 /run/kiri/docker.sock for users in the kiri group (and at
 /var/run/docker.sock while no Docker engine has it). No VM, no daemon other
 than kiri itself. Members of the kiri group can run containers as root on
@@ -72,7 +72,7 @@ This package brings the docker CLI, Compose and buildx with it, as Kiri.app
 does on the Mac: `docker run` works right after installing. A docker CLI from
 another package keeps precedence on PATH.
 %if 0%{?with_window}
-Kiri's window is in the app menu, or: kiri ui
+Piri's window is in the app menu, or: kiri ui
 %endif
 %else
 Engine only: point any docker CLI at it with
@@ -92,6 +92,7 @@ install -D -m 755 %{SOURCE21} %{buildroot}%{_bindir}/kiri-forge
 ln -sf kiri %{buildroot}%{_bindir}/kiri-forge
 %endif
 ln -sf kiri-forge %{buildroot}%{_bindir}/kfg
+ln -sf kiri %{buildroot}%{_bindir}/piri
 install -D -m 644 %{SOURCE2} %{buildroot}%{_unitdir}/kiri.service
 install -D -m 644 %{SOURCE3} %{buildroot}%{_licensedir}/%{name}/LICENSE
 install -D -m 644 %{SOURCE4} %{buildroot}%{_licensedir}/%{name}/NOTICE
@@ -126,43 +127,43 @@ if [ -d /run/systemd/system ] && systemctl is-active -q NetworkManager.service; 
 fi
 if [ -d /run/systemd/system ]; then
   systemctl daemon-reload >/dev/null 2>&1 || :
-  # Not started or enabled: it starts when someone sets Kiri up (the window's
+  # Not started or enabled: it starts when someone sets Piri up (the window's
   # Allow access, or `kiri host-access`). An upgrade ($1 >= 2) restarts a
   # running engine on the new binary, as the Mac and Windows apps do after
   # an update; its containers stop, and those with a restart policy start again.
   if [ "$1" -ge 2 ] && systemctl is-active -q kiri.service; then
-    echo "Kiri is upgraded: restarting the engine on the new version."
+    echo "Piri is upgraded: restarting the engine on the new version."
     systemctl try-restart kiri.service || echo "  The engine didn't restart: sudo systemctl restart kiri"
   fi
 fi
 # A `kiri` before /usr/bin on PATH runs instead of this package's.
 for d in /usr/local/sbin /usr/local/bin; do
   if [ -e "$d/kiri" ] && [ "$(readlink -f "$d/kiri")" != /usr/bin/kiri ]; then
-    echo "Warning: $d/kiri comes before /usr/bin/kiri on PATH, so it runs instead of this Kiri."
-    echo "  If it's an older Kiri, remove it:  sudo rm $d/kiri"
+    echo "Warning: $d/kiri comes before /usr/bin/kiri on PATH, so it runs instead of this Piri."
+    echo "  If it's an older Piri, remove it:  sudo rm $d/kiri"
   fi
 done
 %if 0%{?with_cli}
 # Only a /usr/bin/docker that is absent or already an alternatives link; a
 # real file, or a symlink another package or the administrator put there, is
-# left alone: Kiri's CLI must not take over someone else's docker.
+# left alone: Piri's CLI must not take over someone else's docker.
 free=1
 if [ -e /usr/bin/docker ] || [ -L /usr/bin/docker ]; then
   case "$(readlink /usr/bin/docker 2>/dev/null)" in /etc/alternatives/*) ;; *) free=0 ;; esac
 fi
 if [ "$free" = 1 ]; then
   %{_sbindir}/update-alternatives --install /usr/bin/docker docker /usr/libexec/kiri/docker 10 || :
-  echo "Kiri is installed with its own docker CLI (docker, docker compose, docker buildx)."
+  echo "Piri is installed with its own docker CLI (docker, docker compose, docker buildx)."
 else
-  echo "Kiri is installed; /usr/bin/docker belongs to something else and stays. Kiri's CLI: /usr/libexec/kiri/docker"
+  echo "Piri is installed; /usr/bin/docker belongs to something else and stays. Piri's CLI: /usr/libexec/kiri/docker"
 fi
 %else
-echo "Kiri is installed (engine only). Point a docker CLI at it:"
+echo "Piri is installed (engine only). Point a docker CLI at it:"
 echo "  docker context create kiri --docker host=unix:///run/kiri/docker.sock && docker context use kiri"
 %endif
-echo "To use it without sudo:  sudo kiri host-access \$USER   (or open Kiri, which sets it up)"
+echo "To use it without sudo:  sudo kiri host-access \$USER   (or open Piri, which sets it up)"
 echo "Members of the kiri group can run containers as root on this machine; treat it like the docker group."
-echo "While no Docker engine has /var/run/docker.sock, it leads to Kiri too (for Testcontainers, docker-py and other tools that ignore docker contexts)."
+echo "While no Docker engine has /var/run/docker.sock, it leads to Piri too (for Testcontainers, docker-py and other tools that ignore docker contexts)."
 exit 0
 
 %preun
@@ -189,8 +190,8 @@ exit 0
 %posttrans
 # Compose and buildx into /usr/lib/docker/cli-plugins where the slot is free
 # and Docker's own copy isn't in another of the CLI's plugin folders; else
-# Kiri's link goes and Docker's copy is used. In %posttrans because an
-# upgrade from a Kiri that put real files there erases them only after %post;
+# Piri's link goes and Docker's copy is used. In %posttrans because an
+# upgrade from a Piri that put real files there erases them only after %post;
 # again whenever another package changes Docker's plugin folders.
 mkdir -p /usr/lib/docker/cli-plugins
 for p in docker-compose docker-buildx; do
@@ -251,7 +252,7 @@ if [ "$1" -eq 0 ]; then
   fi
 fi
 if [ "$1" -eq 0 ]; then
-  echo "Kiri is removed; its images, containers and volumes stay in /var/lib/kiri"
+  echo "Piri is removed; its images, containers and volumes stay in /var/lib/kiri"
 fi
 exit 0
 
@@ -262,6 +263,7 @@ exit 0
 %{_bindir}/kiri-init
 %{_bindir}/kiri-forge
 %{_bindir}/kfg
+%{_bindir}/piri
 %{_unitdir}/kiri.service
 %{_datadir}/polkit-1/actions/dev.kiri.host-access.policy
 %{_prefix}/lib/NetworkManager/conf.d/kiri.conf
@@ -283,5 +285,5 @@ exit 0
 %endif
 
 %changelog
-* Sun Oct 25 2026 Kiri <kiri@canestack.com> - %{kiri_version}-1
+* Sun Oct 25 2026 Piri <kiri@canestack.com> - %{kiri_version}-1
 - Packaged from the static Linux build

@@ -1888,7 +1888,7 @@ fn read_loop(sess: &Arc<Session>, reader: &mut TcpStream, welcomed: &mut Option<
 // ---------------------------------------------------------------- the CLI
 
 const USAGE: &str = "\
-usage: kiri share PORT | HOST:PORT | CONTAINER [NAME | --name NAME] [--no-reserve] [--json]
+usage: piri share PORT | HOST:PORT | CONTAINER [NAME | --name NAME] [--no-reserve] [--json]
        kiri share reserve NAME     ask to keep NAME.runkiri.cloud for yourself
        kiri share names            your reserved names, and requests waiting for review
        kiri share release NAME     give a reserved name up, or withdraw a request
@@ -2061,7 +2061,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
         Some("names") => names_cli(),
         Some("reserve") => {
             let p = Paint::new();
-            let name = args.get(1).ok_or_else(|| io::Error::other("usage: kiri share reserve NAME"))?;
+            let name = args.get(1).ok_or_else(|| io::Error::other("usage: piri share reserve NAME"))?;
             let r = reserve(name)?;
             if r.pending {
                 println!("  {}  Asked for {}", p.accent("◌"), p.bold(&r.url));
@@ -2074,7 +2074,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
             Ok(())
         }
         Some("release") => {
-            let name = args.get(1).ok_or_else(|| io::Error::other("usage: kiri share release NAME"))?;
+            let name = args.get(1).ok_or_else(|| io::Error::other("usage: piri share release NAME"))?;
             release(name)?;
             println!("Released `{name}`. Anyone can ask for it now.");
             Ok(())

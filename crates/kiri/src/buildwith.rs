@@ -437,7 +437,7 @@ pub fn ask() -> Option<&'static str> {
     places().ok().filter(|p| p.ask(other)).and(other)
 }
 
-const USAGE: &str = "usage: kiri build-with [docker|kiri|status]";
+const USAGE: &str = "usage: piri build-with [docker|kiri|status]";
 
 /// `kiri build-with [docker|kiri|status]`: says which, or switches.
 #[cfg(any(unix, windows))]

@@ -37,7 +37,7 @@ use super::Part;
 use crate::daemon::time;
 
 const USAGE: &str = "\
-usage: kiri diag logs [-f] [--ui|--engine|--cli] [--errors] [--op ID] [-n N]
+usage: piri diag logs [-f] [--ui|--engine|--cli] [--errors] [--op ID] [-n N]
        kiri diag report [--out PATH] [--send]
 
 logs     Piri's own log, oldest first: the window (--ui), the engine

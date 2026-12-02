@@ -2,7 +2,7 @@
 # The standalone kiri-forge both Linux packages bundle as /usr/bin/kiri-forge,
 # at the version and SHA-256s pinned in crates/kiri/src/cli_pins.rs
 # (FORGE_VERSION, FORGE_LINUX_X86_64, FORGE_LINUX_AARCH64), as Kiri.app and
-# Kiri for Windows bundle it (cargo xtask release, cargo xtask msi):
+# Piri for Windows bundle it (cargo xtask release, cargo xtask msi):
 #   packaging/linux/fetch-forge.sh <bindir> [cache-dir] [x86_64|aarch64]
 # Leaves <bindir>/kiri-forge, verified, for packaging/linux/build.sh.
 set -euo pipefail

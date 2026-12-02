@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::client;
 
 pub const USAGE: &str = "\
-usage: kiri engine start              start Piri's engine (waking the VM and held containers)
+usage: piri engine start              start Piri's engine (waking the VM and held containers)
        kiri engine stop               stop containers and Piri's engine until `kiri engine start`
        kiri engine restart            restart Piri's engine (applying updated VM settings)
        kiri engine status [--json]    inspect engine state without waking a sleeping VM (exit 1 when stopped or not running)";

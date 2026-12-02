@@ -1,7 +1,7 @@
 pkgname=kiri-ui
 pkgver=0.2.2
 pkgrel=1
-pkgdesc='Desktop window for the Kiri container runtime'
+pkgdesc='Desktop window for the Piri container runtime'
 arch=('x86_64' 'aarch64')
 options=('!lto')
 url='https://runkiri.com'
@@ -9,7 +9,7 @@ license=('Apache-2.0')
 depends=('gtk3' 'webkit2gtk-4.1')
 makedepends=('rust' 'pkgconf')
 optdepends=(
-  'kiri: Kiri engine and CLI, required to manage containers'
+  'kiri: Piri engine and CLI, required to manage containers'
   'polkit: graphical password prompt for engine setup'
 )
 source=("https://github.com/libracoder/kiri/archive/refs/tags/v${pkgver}.tar.gz")

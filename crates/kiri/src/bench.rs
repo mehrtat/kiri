@@ -21,7 +21,7 @@ use kiri_proto::run_flags;
 use crate::guest::{BootOptions, Guest, RunRequest};
 use crate::run::{ensure_layers, image, layers_top_down, new_id};
 
-const USAGE: &str = "usage: kiri bench [--runs N] [--image IMAGE] [--network none|bridge] [--only kiri|orbstack|docker]";
+const USAGE: &str = "usage: piri bench [--runs N] [--image IMAGE] [--network none|bridge] [--only kiri|orbstack|docker]";
 
 struct Opts {
     runs: usize,

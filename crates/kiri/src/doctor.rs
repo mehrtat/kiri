@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use crate::flavor::CONTEXT;
 
-const USAGE: &str = "usage: kiri doctor [--json]   whether Piri works here, and what to run when a part doesn't (exit 1 on a failure)";
+const USAGE: &str = "usage: piri doctor [--json]   whether Piri works here, and what to run when a part doesn't (exit 1 on a failure)";
 
 /// How long the engine gets for all its answers, and docker for its.
 const ENGINE_WAIT: Duration = Duration::from_secs(10);
@@ -266,7 +266,7 @@ fn engine_line(version: &Answer, info: &Answer, socket: &str) -> Check {
             format!("answers /_ping, but /version failed: {m}"),
         ),
         // A Docker engine of another kind behind KIRI_SOCKET.
-        Some(Ok(v)) if v["Platform"]["Name"].as_str().is_some_and(|n| n != "Piri") => check(
+        Some(Ok(v)) if v["Platform"]["Name"].as_str().is_some_and(|n| n != "Piri" && n != "Kiri") => check(
             "engine",
             Status::Warn,
             format!(
@@ -1154,7 +1154,7 @@ mod tests {
         );
         for bad in [
             "",
-            "kiri: usage: kiri COMMAND",
+            "kiri: usage: piri COMMAND",
             r#"{"checks":[{"name":"engine","status":"maybe","detail":""}]}"#,
         ] {
             assert!(from_forwarded(bad).is_none(), "{bad}");

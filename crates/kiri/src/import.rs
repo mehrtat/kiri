@@ -1701,9 +1701,9 @@ fn pick(given: Option<&str>, answers: impl Fn(&str) -> bool) -> io::Result<&'sta
 
 const KINDS: [&str; 3] = ["image", "volume", "container"];
 #[cfg(windows)]
-const USAGE: &str = "usage: kiri import [desktop-linux] [--images] [--volumes] [--containers] [--list | [--force] [image|volume|container NAME]]";
+const USAGE: &str = "usage: piri import [desktop-linux] [--images] [--volumes] [--containers] [--list | [--force] [image|volume|container NAME]]";
 #[cfg(not(windows))]
-const USAGE: &str = "usage: kiri import [orbstack|desktop-linux] [--images] [--volumes] [--containers] [--list | [--force] [image|volume|container NAME]]";
+const USAGE: &str = "usage: piri import [orbstack|desktop-linux] [--images] [--volumes] [--containers] [--list | [--force] [image|volume|container NAME]]";
 
 /// Which resource kinds a bulk `kiri import` or `kiri import --list` includes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

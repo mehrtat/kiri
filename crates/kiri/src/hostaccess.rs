@@ -127,7 +127,7 @@ fn run_with(
     }
 }
 
-const USAGE: &str = "usage: kiri host-access [--restart] USER";
+const USAGE: &str = "usage: piri host-access [--restart] USER";
 
 pub fn run(args: &[String]) -> io::Result<u8> {
     if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help"))

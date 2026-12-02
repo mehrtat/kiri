@@ -17,7 +17,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use serde_json::{Map, Value};
 
-const USAGE: &str = "usage: kiri scan [--json] [--history] <image>";
+const USAGE: &str = "usage: piri scan [--json] [--history] <image>";
 
 const SEVERITIES: [&str; 6] = ["Critical", "High", "Medium", "Low", "Negligible", "Unknown"];
 

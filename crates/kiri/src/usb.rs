@@ -25,7 +25,7 @@ mod usbip;
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub mod sysfs;
 
-const USAGE: &str = "usage: kiri usb [list [--json]] | attach DEVICE | detach DEVICE | helper remove\n\
+const USAGE: &str = "usage: piri usb [list [--json]] | attach DEVICE | detach DEVICE | helper remove\n\
     DEVICE is a location (0x02114000), vendor:product (1532:00d7) or part of the name";
 
 pub fn run(args: &[String]) -> io::Result<()> {

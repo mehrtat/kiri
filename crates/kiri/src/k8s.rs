@@ -75,8 +75,8 @@ const MAX_K3S_ARGS: usize = 64;
 /// Maximum size in bytes of an auto-deployed manifest in `~/.kiri/k8s-manifests`.
 const MAX_MANIFEST_BYTES: u64 = 4 << 20;
 
-const USAGE_SET: &str = "usage: kiri k8s set [--lan on|off] [--tls-san NAME,…] [--port N] [--version TAG|default] [--k3s-arg ARG]… [--clear-k3s-args]";
-const USAGE_K8S: &str = "usage: kiri k8s start [--use] | stop | status [--json] | delete | set [--lan on|off] [--tls-san NAME,…] [--port N] [--version TAG|default] [--k3s-arg ARG]… [--clear-k3s-args]";
+const USAGE_SET: &str = "usage: piri k8s set [--lan on|off] [--tls-san NAME,…] [--port N] [--version TAG|default] [--k3s-arg ARG]… [--clear-k3s-args]";
+const USAGE_K8S: &str = "usage: piri k8s start [--use] | stop | status [--json] | delete | set [--lan on|off] [--tls-san NAME,…] [--port N] [--version TAG|default] [--k3s-arg ARG]… [--clear-k3s-args]";
 
 impl Config {
     pub(crate) fn api_port(&self) -> u16 {

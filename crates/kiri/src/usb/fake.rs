@@ -263,7 +263,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
     let kind = match args.first().map(String::as_str) {
         Some("serial") => Kind::Serial,
         Some("mouse") => Kind::Mouse,
-        _ => return Err(io::Error::other("usage: kiri usb fake serial|mouse [--location L] [--unplug-after BYTES] [--stall-once] [--reports N]")),
+        _ => return Err(io::Error::other("usage: piri usb fake serial|mouse [--location L] [--unplug-after BYTES] [--stall-once] [--reports N]")),
     };
     let opt = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let location = opt("--location").unwrap_or_else(|| format!("fake-{}", std::process::id()));

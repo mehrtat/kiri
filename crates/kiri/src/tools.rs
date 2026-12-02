@@ -159,7 +159,7 @@ pub fn ensure(progress: &mut dyn FnMut(&str, usize, usize, u8)) -> io::Result<()
 }
 
 #[cfg(any(target_os = "linux", test))]
-pub const INSTALL_CLI_USAGE: &str = "usage: kiri install-cli [--if-missing] [--managed] [--root DIR]";
+pub const INSTALL_CLI_USAGE: &str = "usage: piri install-cli [--if-missing] [--managed] [--root DIR]";
 
 #[cfg(any(target_os = "linux", test))]
 #[derive(Debug, Clone, PartialEq, Eq)]

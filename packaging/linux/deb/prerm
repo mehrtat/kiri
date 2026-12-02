@@ -1,8 +1,8 @@
 #!/bin/sh
 # kiri / kiri-lite .deb: before the files go. Stops the engine (containers it
-# ran stop with it) and withdraws Kiri's docker CLI from PATH.
+# ran stop with it) and withdraws Piri's docker CLI from PATH.
 set -e
-# Removing Kiri stops everything it runs: the engine (above, which stops its
+# Removing Piri stops everything it runs: the engine (above, which stops its
 # containers), and any window or kiri command still open from this package
 # (`kiri share`, `kiri ui`), first asked to quit, then made to.
 stop_everything() {

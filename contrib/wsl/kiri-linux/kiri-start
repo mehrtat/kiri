@@ -1,5 +1,5 @@
 #!/bin/sh
-# Starts Kiri's engine: when WSL boots the distro (wsl.conf), after setup,
+# Starts Piri's engine: when WSL boots the distro (wsl.conf), after setup,
 # when kiri-win starts, and when `kiri bridge` finds no daemon on its socket.
 # The daemon serves its unix socket; kiri-win carries the Windows docker CLI
 # to it over `kiri bridge`. `--restart` (kiri-win's Restart engine) stops the
@@ -30,7 +30,7 @@ ro_state=$(awk '
   }
 ' "$mounts" 2>/dev/null)
 if [ -n "$ro_state" ]; then
-  echo "Kiri's WSL2 disk (ext4.vhdx) $ro_state after an unclean shutdown or filesystem error. To recover: 1) run 'wsl --shutdown' in PowerShell; 2) attach the disk bare with 'wsl --mount <path>/ext4.vhdx --vhd --bare' (default %LOCALAPPDATA%/Kiri/wsl/kiri/ext4.vhdx); 3) from another Linux distro in WSL, find the device with 'lsblk' and run 'sudo e2fsck -f -y -D /dev/<disk>', then 'wsl --unmount'; or move/recreate storage in Settings -> Storage." >&2
+  echo "Piri's WSL2 disk (ext4.vhdx) $ro_state after an unclean shutdown or filesystem error. To recover: 1) run 'wsl --shutdown' in PowerShell; 2) attach the disk bare with 'wsl --mount <path>/ext4.vhdx --vhd --bare' (default %LOCALAPPDATA%/Kiri/wsl/kiri/ext4.vhdx); 3) from another Linux distro in WSL, find the device with 'lsblk' and run 'sudo e2fsck -f -y -D /dev/<disk>', then 'wsl --unmount'; or move/recreate storage in Settings -> Storage." >&2
   exit 2
 fi
 mkdir -p "$HOME" /var/log

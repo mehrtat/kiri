@@ -35,7 +35,7 @@ fn ok(r: io::Result<client::Response>) -> io::Result<client::Response> {
     if r.ok() { Ok(r) } else { Err(io::Error::other(r.error())) }
 }
 
-pub(crate) const USAGE: &str = "usage: kiri machine create NAME [--distro ubuntu|debian|alpine|fedora|arch|rocky|opensuse | --image IMAGE] [--systemd]\n       kiri machine list [--json] | shell NAME [-- CMD...] | start | stop | restart | delete NAME";
+pub(crate) const USAGE: &str = "usage: piri machine create NAME [--distro ubuntu|debian|alpine|fedora|arch|rocky|opensuse | --image IMAGE] [--systemd]\n       piri machine list [--json] | shell NAME [-- CMD...] | start | stop | restart | delete NAME";
 
 /// True when `args` asks for `kiri machine`'s own help rather than passing
 /// `--help` to a command inside `kiri machine shell NAME -- <cmd> --help`.

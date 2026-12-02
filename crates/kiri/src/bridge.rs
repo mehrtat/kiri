@@ -103,7 +103,7 @@ const LOG: &str = "/var/log/kiri.log";
 
 type Out = Arc<Mutex<dyn Write + Send>>;
 
-const USAGE: &str = "usage: kiri bridge [--socket PATH]";
+const USAGE: &str = "usage: piri bridge [--socket PATH]";
 
 pub fn run(args: &[String]) -> io::Result<()> {
     if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help"))

@@ -15,7 +15,7 @@ use crate::client;
 use crate::daemon::engine;
 
 const USAGE: &str = "\
-usage: kiri vm [status]                      VM networking settings and running state
+usage: piri vm [status]                      VM networking settings and running state
        kiri vm set --shared-nat on|off       toggle macOS shared NAT (InternetSharing) in vm.json";
 
 #[derive(Debug, PartialEq, Eq)]

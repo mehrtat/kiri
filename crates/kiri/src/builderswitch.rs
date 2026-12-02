@@ -84,7 +84,7 @@ pub fn parse(args: &[String]) -> Option<Cmd> {
 }
 
 pub const HELP: &str = "\
-usage: kiri builder [status]
+usage: piri builder [status]
        kiri builder use forge|buildkit
        kiri builder check
        kiri builder update [-y|--yes]
@@ -112,7 +112,7 @@ kiri builder use NAME (a buildx builder).
 ";
 
 pub const FORGE_HELP: &str = "\
-usage: kiri forge [build] [OPTIONS] CONTEXT
+usage: piri forge [build] [OPTIONS] CONTEXT
        kiri forge check | update [-y|--yes]
        kiri forge images | rmi | du | prune | version
 
@@ -336,7 +336,7 @@ pub fn run_windows(args: &[String]) -> io::Result<()> {
             print!("{HELP}");
             Ok(())
         }
-        Cmd::Usage => Err(io::Error::other("usage: kiri builder use forge|buildkit")),
+        Cmd::Usage => Err(io::Error::other("usage: piri builder use forge|buildkit")),
         Cmd::Status | Cmd::Use(_) | Cmd::Check | Cmd::Update { .. } => {
             let all: Vec<String> = std::iter::once("builder".to_owned()).chain(args.iter().cloned()).collect();
             crate::wsl::run_with_env(&all, WSLENV_VARS)
@@ -480,7 +480,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
             print!("{HELP}");
             return Ok(());
         }
-        Cmd::Usage => return Err(io::Error::other("usage: kiri builder use forge|buildkit")),
+        Cmd::Usage => return Err(io::Error::other("usage: piri builder use forge|buildkit")),
         Cmd::Check => return run_check(),
         Cmd::Update { yes } => return run_update(yes),
         _ => {}
@@ -872,7 +872,7 @@ mod tests {
 
     #[test]
     fn help_names_both_builders_and_the_order() {
-        assert!(HELP.starts_with("usage: kiri builder"));
+        assert!(HELP.starts_with("usage: piri builder"));
         for w in [
             "use forge",
             "use buildkit",
@@ -886,7 +886,7 @@ mod tests {
         ] {
             assert!(HELP.contains(w), "{w}");
         }
-        assert!(FORGE_HELP.starts_with("usage: kiri forge"));
+        assert!(FORGE_HELP.starts_with("usage: piri forge"));
         assert!(FORGE_HELP.contains("`build` is optional"));
     }
 

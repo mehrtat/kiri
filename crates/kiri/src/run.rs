@@ -9,7 +9,7 @@ use kiri_proto::{Stream, run_flags};
 
 use crate::guest::{BootOptions, Guest, RunRequest};
 
-const USAGE: &str = "usage: kiri raw run [--rm] [-e KEY=VALUE]... [-u USER] [-w DIR] [--timings] IMAGE [COMMAND [ARG...]]
+const USAGE: &str = "usage: piri raw run [--rm] [-e KEY=VALUE]... [-u USER] [-w DIR] [--timings] IMAGE [COMMAND [ARG...]]
 
 Containers get their own network namespace with only loopback for now
 (like docker run --network none); bridged networking comes next.";
