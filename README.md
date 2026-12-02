@@ -186,8 +186,19 @@ Then do steps 3 to 5 of the `.deb` steps.
 
 ### Arch Linux
 
-The fork has no Arch package yet. The AUR's `kiri-bin` is upstream's Kiri,
-without this fork's changes.
+The AUR's `kiri-bin` is upstream's Kiri, without this fork's changes. Build
+the fork's package instead, as yourself (not root): it repacks the fork's
+released `.deb`, checks its SHA-256, and replaces `kiri-bin` when pacman asks.
+
+```sh
+mkdir -p ~/kiri-pkg && cd ~/kiri-pkg
+curl -fsSLO https://raw.githubusercontent.com/mehrtat/kiri/develop/contrib/linux/arch/PKGBUILD
+makepkg -si
+sudo systemctl daemon-reload && sudo systemctl enable --now kiri && sudo systemctl restart kiri
+```
+
+Then join the `kiri` group (`sudo usermod -aG kiri $USER`, then log out and
+back in) and do step 5 of the `.deb` steps.
 
 ### Check that it works
 

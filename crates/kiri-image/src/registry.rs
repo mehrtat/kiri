@@ -1948,8 +1948,20 @@ impl Client {
         Ok((t.token.or(t.access_token).ok_or_else(|| Error::Http("token response had no token".into()))?, ttl))
     }
 
-    /// `docker search`, against Docker Hub's search API.
+    /// `docker search`, against Docker Hub's search API. Where that doesn't
+    /// answer (Hub's web APIs are refused from Iran, as its registry is, and
+    /// a mirror serves only the registry's API, not a search), a term that
+    /// names an image gets that image's row when a Hub mirror has it: the
+    /// name can be pulled even though the search can't be made. Anything
+    /// else keeps Hub's error.
     pub fn search(&self, term: &str, limit: u32) -> Result<Vec<serde_json::Value>, Error> {
+        match self.search_hub(term, limit) {
+            Ok(rows) => Ok(rows),
+            Err(e) => self.named_through_mirrors(term).map(|row| vec![row]).ok_or(e),
+        }
+    }
+
+    fn search_hub(&self, term: &str, limit: u32) -> Result<Vec<serde_json::Value>, Error> {
         let url = "https://index.docker.io/v1/search";
         let mut resp = self.agent(url)?.get(url).query("q", term).query("n", limit.to_string()).config().max_redirects(5).https_only(true).build().call()?;
         if resp.status().as_u16() != 200 {
@@ -1962,8 +1974,56 @@ impl Client {
     /// A Docker Hub repository's tags, most recently pushed first:
     /// `postgres` gives `latest`, `17-alpine`, `17`… Hub's own API, since
     /// the registry's tag list is unordered and has no dates.
+    ///
+    /// Where Hub's API doesn't answer (it is refused from Iran, as Hub's
+    /// registry is) the tags come from the registry's own list through the
+    /// Hub mirrors, asked as a pull asks them: newest version first by name,
+    /// without Hub's dates.
     pub fn hub_tags(&self, repo: &str, limit: u32) -> Result<Vec<String>, Error> {
         let repo = if repo.contains('/') { repo.to_owned() } else { format!("library/{repo}") };
+        match self.hub_tags_api(&repo, limit) {
+            Ok(tags) => Ok(tags),
+            Err(e) => self.tags_through_mirrors(&repo, limit as usize).ok_or(e),
+        }
+    }
+
+    /// How many hosts the fallbacks above ask before giving up: the ranked
+    /// mirrors lead, and every one that doesn't answer costs its timeout.
+    const FALLBACK_HOSTS: usize = 6;
+
+    /// `repo`'s tags from the first of Docker Hub's mirrors, then Hub's
+    /// registry, that lists any; `None` when none does.
+    fn tags_through_mirrors(&self, repo: &str, limit: usize) -> Option<Vec<String>> {
+        let name = Reference::parse(repo).ok().filter(|r| r.registry == "docker.io")?;
+        let targets: Vec<_> = self.targets(&name).into_iter().take(Self::FALLBACK_HOSTS).collect();
+        self.tags_from(&name, &targets, limit)
+    }
+
+    /// [`Client::tags_through_mirrors`] over the `targets` of a pull of `name`.
+    fn tags_from(&self, name: &Reference, targets: &[(Reference, Option<&'static str>)], limit: usize) -> Option<Vec<String>> {
+        for (target, scheme) in targets {
+            // As a pull does: a mirror is asked without the Hub credentials.
+            let mirror = scheme.is_some() || target.registry != name.registry;
+            let anonymous = mirror.then(|| self.for_mirror(target, *scheme));
+            let client = anonymous.as_ref().unwrap_or(self);
+            if let Ok(tags) = client.tags(target, limit)
+                && !tags.is_empty()
+            {
+                return Some(tags);
+            }
+        }
+        None
+    }
+
+    /// A search row for `term` when it names an image of Docker Hub that its
+    /// mirrors have (`nginx`, `bitnami/redis`), in the shape of Hub's rows.
+    fn named_through_mirrors(&self, term: &str) -> Option<serde_json::Value> {
+        let name = named_image(term)?;
+        self.tags_through_mirrors(&name.repository, 1)?;
+        Some(named_row(term.trim(), &name))
+    }
+
+    fn hub_tags_api(&self, repo: &str, limit: u32) -> Result<Vec<String>, Error> {
         let url = format!("https://hub.docker.com/v2/repositories/{repo}/tags");
         let mut resp = self.agent(&url)?.get(&url).query("page_size", limit.to_string()).query("ordering", "last_updated").config().max_redirects(5).https_only(true).build().call()?;
         if resp.status().as_u16() != 200 {
@@ -2341,6 +2401,27 @@ fn distribution_json(bytes: &[u8], content_type: &str, manifest: &serde_json::Va
     serde_json::json!({
         "Descriptor": {"mediaType": media_type, "digest": sha256_digest(bytes), "size": bytes.len()},
         "Platforms": platforms,
+    })
+}
+
+/// `term` as a Docker Hub image name, when it is one (letters, digits and
+/// `_.-/` only, on Hub rather than another registry).
+fn named_image(term: &str) -> Option<Reference> {
+    let term = term.trim();
+    if term.is_empty() || !term.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-/".contains(&b)) {
+        return None;
+    }
+    Reference::parse(term).ok().filter(|r| r.registry == "docker.io")
+}
+
+/// The row of `docker search` for an image found through a mirror.
+fn named_row(term: &str, name: &Reference) -> serde_json::Value {
+    serde_json::json!({
+        "name": term.strip_prefix("library/").unwrap_or(term),
+        "description": "Found through the Docker Hub mirrors: Docker Hub's search is not reachable from here.",
+        "star_count": 0,
+        "is_official": name.repository.starts_with("library/"),
+        "is_automated": false,
     })
 }
 
@@ -3384,6 +3465,87 @@ mod tests {
         let sent: Vec<&String> = seen.iter().filter(|p| p.ends_with("(with credentials)")).collect();
         assert!(sent.is_empty(), "the mirror was sent the Docker Hub sign-in: {sent:?}");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A registry that lists `tags` for any repository (`status` 200), or
+    /// answers `status` to the list; `QUIT` ends it and gives the paths asked.
+    fn tags_server(status: u16, tags: &'static [&'static str]) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let served = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for c in listener.incoming() {
+                let mut c = c.unwrap();
+                let mut buf = [0u8; 4096];
+                let n = c.read(&mut buf).unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+                if head.starts_with("QUIT") {
+                    break;
+                }
+                let path = head.split_whitespace().nth(1).unwrap_or_default().to_owned();
+                seen.push(path);
+                let body = serde_json::json!({"name": "x", "tags": tags}).to_string();
+                let reply = if status == 200 {
+                    format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+                } else {
+                    format!("HTTP/1.1 {status} Nope\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                };
+                let _ = c.write_all(reply.as_bytes());
+            }
+            seen
+        });
+        (host, served)
+    }
+
+    /// Docker Hub's API is refused (Iran): the tags come from the first
+    /// mirror that lists any, newest version first, past one that doesn't
+    /// have the repository.
+    #[test]
+    fn tags_come_from_the_first_mirror_that_lists_them() {
+        let (missing, missing_seen) = tags_server(404, &[]);
+        let (mirror, mirror_seen) = tags_server(200, &["1.25", "latest", "1.9", "sha256-abc.sig", "1.27"]);
+        let name = Reference::parse("nginx").unwrap();
+        let targets = vec![(name.via(&missing, None), Some("http")), (name.via(&mirror, None), Some("http"))];
+        let tags = test_client().tags_from(&name, &targets, 100).expect("the second mirror lists them");
+        quit(&missing);
+        quit(&mirror);
+        // Newest version first; the signature tag is left out.
+        assert_eq!(tags, ["1.27", "1.25", "1.9", "latest"]);
+        assert_eq!(missing_seen.join().unwrap().len(), 1);
+        let paths = mirror_seen.join().unwrap();
+        assert!(paths.iter().all(|p| p.starts_with("/v2/library/nginx/tags/list")), "{paths:?}");
+    }
+
+    /// No mirror has the repository: nothing is made up, so Hub's own error
+    /// is what the caller keeps.
+    #[test]
+    fn no_tags_when_no_mirror_lists_any() {
+        let (a, a_seen) = tags_server(404, &[]);
+        let (b, b_seen) = tags_server(200, &[]);
+        let name = Reference::parse("nginx").unwrap();
+        let targets = vec![(name.via(&a, None), Some("http")), (name.via(&b, None), Some("http"))];
+        assert_eq!(test_client().tags_from(&name, &targets, 100), None);
+        quit(&a);
+        quit(&b);
+        let _ = (a_seen.join(), b_seen.join());
+    }
+
+    /// A search term is turned into a row only when it is a Docker Hub image
+    /// name, and the row says it was found through a mirror.
+    #[test]
+    fn a_search_term_that_names_an_image_gets_its_row() {
+        assert_eq!(named_image("a b"), None);
+        assert_eq!(named_image(""), None);
+        assert_eq!(named_image("ghcr.io/o/r"), None);
+        assert_eq!(named_image("redis;rm"), None);
+        let official = named_image(" nginx ").unwrap();
+        let row = named_row("nginx", &official);
+        assert_eq!((row["name"].as_str(), row["is_official"].as_bool()), (Some("nginx"), Some(true)));
+        assert!(row["description"].as_str().unwrap().contains("mirrors"));
+        let user = named_image("bitnami/redis").unwrap();
+        let row = named_row("bitnami/redis", &user);
+        assert_eq!((row["name"].as_str(), row["is_official"].as_bool()), (Some("bitnami/redis"), Some(false)));
+        assert_eq!(named_row("library/nginx", &official)["name"], "nginx");
     }
 
     #[test]
