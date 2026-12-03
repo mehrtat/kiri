@@ -5883,9 +5883,11 @@ tcp4       0      0  *.53                   *.*                    LISTEN      1
             }
             srv_t.join().unwrap();
             let fd_after = open_fd_count_for_test();
-            // Allow small jitter from parallel tests if run together; zero leaked fds from the 64 relays.
+            // The count is the whole process's, and the other tests open and close descriptors
+            // while this one runs. A leak is at least one per relay (64), so half of that is
+            // slack for them and still fails on a leak.
             assert!(
-                fd_after <= fd_before + 4,
+                fd_after <= fd_before + 32,
                 "open descriptors grew across 64 host-closes-first relays: before={fd_before}, after={fd_after}"
             );
         }
