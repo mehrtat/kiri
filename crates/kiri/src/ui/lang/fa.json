@@ -2076,5 +2076,17 @@
   "New token": "توکن جدید",
   "Running while this window is open.": "تا وقتی این پنجره باز است در حال اجراست.",
   "Not running.": "در حال اجرا نیست.",
-  "Off.": "خاموش."
+  "Off.": "خاموش.",
+  "Clients": "کلاینت‌ها",
+  "Tools": "ابزارها",
+  "Connection": "اتصال",
+  "Connect": "اتصال",
+  "Connected": "متصل",
+  "Not connected": "متصل نیست",
+  "Not installed": "نصب نشده",
+  "Only reads": "فقط می‌خواند",
+  "Changes things": "چیزی را تغییر می‌دهد",
+  "Deletes things": "چیزی را حذف می‌کند",
+  "Connecting adds Piri to the agent's own settings. The agent starts Piri itself, so nothing has to stay open, and it follows the switches under Tools and Connection.": "اتصال، Piri را به تنظیمات خود عامل اضافه می‌کند. عامل خودش Piri را اجرا می‌کند، پس لازم نیست چیزی باز بماند و از کلیدهای «ابزارها» و «اتصال» پیروی می‌کند.",
+  "Choose the tools an agent can use. Read-only hides every tool that changes something, whatever is chosen here.": "ابزارهایی را که عامل می‌تواند به کار ببرد انتخاب کنید. «فقط خواندنی» هر ابزاری را که چیزی را تغییر می‌دهد پنهان می‌کند، هرچه اینجا انتخاب شود."
 }

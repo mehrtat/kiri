@@ -2076,5 +2076,17 @@
   "New token": "አዲስ ቶክን",
   "Running while this window is open.": "ይህ መስኮት ክፍት እስከሆነ ድረስ ይሰራል።",
   "Not running.": "እየሰራ አይደለም።",
-  "Off.": "ጠፍቷል።"
+  "Off.": "ጠፍቷል።",
+  "Clients": "ደንበኞች",
+  "Tools": "መሣሪያዎች",
+  "Connection": "ግንኙነት",
+  "Connect": "አገናኝ",
+  "Connected": "ተገናኝቷል",
+  "Not connected": "አልተገናኘም",
+  "Not installed": "አልተጫነም",
+  "Only reads": "ማንበብ ብቻ",
+  "Changes things": "አንዳች ይለውጣል",
+  "Deletes things": "አንዳች ይሰርዛል",
+  "Connecting adds Piri to the agent's own settings. The agent starts Piri itself, so nothing has to stay open, and it follows the switches under Tools and Connection.": "ማገናኘት Piri-ን በወኪሉ የራሱ ቅንብሮች ውስጥ ይጨምራል። ወኪሉ Piri-ን ራሱ ስለሚጀምር ምንም ክፍት መሆን አያስፈልገውም፤ በመሣሪያዎች እና ግንኙነት ውስጥ ያሉ ማብሪያዎችንም ይከተላል።",
+  "Choose the tools an agent can use. Read-only hides every tool that changes something, whatever is chosen here.": "ወኪል ሊጠቀምባቸው የሚችሉ መሣሪያዎችን ይምረጡ። ማንበብ ብቻ እዚህ የተመረጠው ምንም ቢሆን አንዳች የሚለውጥ እያንዳንዱን መሣሪያ ይደብቃል።"
 }

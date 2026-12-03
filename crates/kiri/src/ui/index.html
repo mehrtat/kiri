@@ -4992,9 +4992,19 @@ function mcpPane() {
     ...(m.network ? [] : [[tr("From another computer"), `ssh -N -L ${m.port}:127.0.0.1:${m.port} you@this-computer`]]),
   ] : [];
   const sw = (k, label, hint) => `<label class="toggle"><input type="checkbox" data-mcpset="${k}"${m[k] ? " checked" : ""}> <span>${label}</span></label><span class="d">${hint}</span>`;
-  return `<div class="pane"><h3>MCP</h3>${head}
-      <span class="pact">${sw("enabled", tr("Turn on"), "")}</span></div>
-    ${m.error ? `<p class="muted" role="alert" style="color:var(--red-text)">${esc(m.error)}</p>` : ""}
+  const tab = ui.mcpTab || "clients";
+  const tabs = `<div class="pref"><span class="pact">${[["clients", tr("Clients")], ["tools", tr("Tools")], ["connection", tr("Connection")]].map(([id, label]) => `<button class="btn${tab === id ? " primary" : ""}" data-mcptab="${id}" aria-current="${tab === id}">${label}</button>`).join("")}</span></div>`;
+  /* A product's name is a name in any language: it is marked as English text so a translated page doesn't count it as untranslated. */
+  const name = (t) => `<bdi lang="en">${esc(t)}</bdi>`;
+  const cl = ui.mcpClients;
+  const clients = `<p class="muted">${tr("Connecting adds Piri to the agent's own settings. The agent starts Piri itself, so nothing has to stay open, and it follows the switches under Tools and Connection.")}</p>`
+    + (ui.mcpClientErr ? `<p class="muted" role="alert" style="color:var(--red-text)">${esc(ui.mcpClientErr)}</p>` : "")
+    + (cl ? cl.map((c) => `<div class="pref"><span class="t">${name(c.name)}</span><span class="d">${c.connected ? tr("Connected") : c.installed ? tr("Not connected") : tr("Not installed")}</span>
+      <span class="pact"><button class="btn${c.connected ? "" : " primary"}" data-mcpclient="${esc(c.id)}" data-on="${c.connected ? "0" : "1"}"${ui.mcpBusy || (!c.connected && !c.installed) ? " disabled" : ""}>${c.connected ? tr("Disconnect") : tr("Connect")}</button></span></div>`).join("") : `<p class="muted">${tr("Loading…")}</p>`);
+  const tools = `<p class="muted">${tr("Choose the tools an agent can use. Read-only hides every tool that changes something, whatever is chosen here.")}</p>`
+    + (m.tools || []).map((t) => `<div class="pref"><span class="t"><span class="mono">${esc(t.name)}</span></span><span class="d">${t.destructive ? tr("Deletes things") : t.writes ? tr("Changes things") : tr("Only reads")}</span>
+      <span class="pact"><label class="toggle"><input type="checkbox" data-mcptool="${esc(t.name)}"${t.enabled ? " checked" : ""}> <span>${tr("On")}</span></label></span></div>`).join("");
+  const connection = `
     <div class="pref"><span class="t">${tr("Read-only")}</span><span class="d">${tr("The agent can look (lists, inspect, logs) but not run, stop, remove or pull anything.")}</span>
       <span class="pact">${sw("read_only", tr("Read-only"), "")}</span></div>
     <div class="pref"><span class="t">${tr("Port")}</span><span class="d">${tr("The server answers on {url}.", { url: mono(url) })}</span>
@@ -5004,7 +5014,11 @@ function mcpPane() {
     <div class="pref"><span class="t">${tr("Token")}</span><span class="d">${tr("Every request must carry it as a bearer token. Anyone who has it can control your containers: keep it private.")}</span>
       <span class="pact"><span class="mono">${esc(shown)}</span> <button class="btn" data-mcpshow>${ui.mcpShow ? tr("Hide") : tr("Show")}</button>${token ? copyBtn(token, "token") : ""}<button class="btn" data-mcpreset>${tr("New token")}</button></span></div>
     ${snippets.map(([label, text]) => `<div class="pref"><span class="t">${esc(label)}</span><pre class="mono" style="white-space:pre-wrap;word-break:break-all;margin:6px 0;user-select:all">${esc(ui.mcpShow ? text : text.split(token).join("•••"))}</pre>${copyBtn(text, "command")}</div>`).join("")}
-    <p class="muted">${m.enabled ? (m.running ? tr("Running while this window is open.") : tr("Not running.")) : tr("Off.")}</p></div>`;
+    <p class="muted">${m.enabled ? (m.running ? tr("Running while this window is open.") : tr("Not running.")) : tr("Off.")}</p>`;
+  return `<div class="pane"><h3>MCP</h3>${head}
+      <span class="pact">${sw("enabled", tr("Turn on"), "")}</span></div>
+    ${m.error ? `<p class="muted" role="alert" style="color:var(--red-text)">${esc(m.error)}</p>` : ""}
+    ${tabs}${tab === "clients" ? clients : tab === "tools" ? tools : connection}</div>`;
 }
 
 function routerPortsPref() {
@@ -5450,6 +5464,7 @@ function renderSettings() {
     if (save) save.disabled = !rpChanged();
   });
   for (const el of c.querySelectorAll("[data-mcpset]")) el.addEventListener("change", () => send("setmcp", { value: { [el.dataset.mcpset]: el.checked } }));
+  for (const el of c.querySelectorAll("[data-mcptool]")) el.addEventListener("change", () => send("setmcp", { value: { tool: el.dataset.mcptool, on: el.checked } }));
   $("mcp-port")?.addEventListener("input", (ev) => { ui.mcpPort = ev.target.value; const b = document.querySelector("#content [data-mcpport]"); if (b) b.disabled = !ui.mcpPort || +ui.mcpPort === ui.mcp?.port; });
   $("reg-server")?.addEventListener("input", (ev) => { ui.reg.server = ev.target.value; regHintShow(); });
   document.querySelectorAll("#content [data-imp]").forEach((cb) => cb.addEventListener("change", (ev) => {
@@ -5501,7 +5516,7 @@ function show(view) {
   if (view === "compose") { cmp.open = null; cmp.asked = 0; cmpAsk(); }
   if (view === "usb") usbPoll();
   if (view === "share") { send("shares"); send("shareusage"); shPoll(); }
-  if (view === "settings") { if (!fontLists.families.length) send("fonts"); send("about"); send("logins"); send("resources"); send("storage"); send("dockersock"); send("proxy"); send("vmnet"); send("buildersettings"); send("nativebuild"); send("shellpath"); send("registryconfig"); send("routerports"); if (prefs.tab === "mcp") send("mcp"); if (!ui.imp.sources) send("importsources"); if (prefs.tab === "diagnostics") diagOpen(); }
+  if (view === "settings") { if (!fontLists.families.length) send("fonts"); send("about"); send("logins"); send("resources"); send("storage"); send("dockersock"); send("proxy"); send("vmnet"); send("buildersettings"); send("nativebuild"); send("shellpath"); send("registryconfig"); send("routerports"); if (prefs.tab === "mcp") { send("mcp"); send("mcpclients"); } if (!ui.imp.sources) send("importsources"); if (prefs.tab === "diagnostics") diagOpen(); }
   render();
   // From the top, as a container's or pod's page opens: leaving a page scrolled
   // down (a long Terminal or Logs tab) otherwise opened the next view below its rows.
@@ -9592,6 +9607,7 @@ window.kiri = {
       case "importdone": if (ctx.card?.total) { ctx.card.finished = true; drawCtxCard(); } ui.imp.running = false; ui.imp.summary = e.failed ? tr("Imported {done}; {failed} failed (hover “Failed” for why).", { done: e.done, failed: e.failed }) : trn(e.done, "Imported {n} item.", "Imported {n} items."); send("inventory", { name: ui.imp.source }); toast(e.failed ? "error" : "ok", ui.imp.summary); drawImportModal(); break;
       case "routerports": ui.rports = e; ui.rpDraft = {}; render(); break;
       case "mcp": ui.mcp = e; ui.mcpPort = undefined; render(); break;
+      case "mcpclients": ui.mcpClients = e.clients; ui.mcpClientErr = e.error || ""; ui.mcpBusy = null; render(); break;
       case "proxy": ui.proxy = e; ui.pxDraft = { ...(e.settings || {}) }; if (ui.view === "settings") render(); break;
       case "registryconfig": {
         // A list with edits not yet saved keeps them: saving the other list,
@@ -9764,7 +9780,7 @@ $("content").addEventListener("click", (ev) => {
   else if ((el = t("[data-g]"))) projectAsk(el.dataset.project, el.dataset.g);
   else if ((el = t("[data-group]"))) toggleGroup(el);
   else if (composeClick(t)) {}
-  else if ((el = t("[data-stab]"))) { prefs.tab = el.dataset.stab; if (prefs.tab === "about") { send("about"); send("nativebuild"); } if (prefs.tab === "storage") send("storage"); if (prefs.tab === "mcp") send("mcp"); if (prefs.tab === "network") { send("proxy"); send("dockersock"); send("vmnet"); } if (prefs.tab === "builds") { send("buildwith"); send("buildersettings"); send("nativebuild"); } if (prefs.tab === "appearance") send("shellpath"); if (prefs.tab === "registries") { send("logins"); send("registryconfig"); } if (prefs.tab === "diagnostics") diagOpen(); render(); }
+  else if ((el = t("[data-stab]"))) { prefs.tab = el.dataset.stab; if (prefs.tab === "about") { send("about"); send("nativebuild"); } if (prefs.tab === "storage") send("storage"); if (prefs.tab === "mcp") { send("mcp"); send("mcpclients"); } if (prefs.tab === "network") { send("proxy"); send("dockersock"); send("vmnet"); } if (prefs.tab === "builds") { send("buildwith"); send("buildersettings"); send("nativebuild"); } if (prefs.tab === "appearance") send("shellpath"); if (prefs.tab === "registries") { send("logins"); send("registryconfig"); } if (prefs.tab === "diagnostics") diagOpen(); render(); }
   else if (t("[data-stpick]")) { ui.stErr = ""; send("storagepick"); }
   else if (t("[data-streclaim]")) {
     if (WIN) {
@@ -9866,6 +9882,8 @@ $("content").addEventListener("click", (ev) => {
   else if ((el = t("[data-img]"))) openImage(el.dataset.img);
   else if (t("[data-mcpshow]")) { ui.mcpShow = !ui.mcpShow; render(); }
   else if (t("[data-mcpreset]")) send("resetmcptoken");
+  else if ((el = t("[data-mcptab]"))) { ui.mcpTab = el.dataset.mcptab; if (ui.mcpTab === "clients") send("mcpclients"); render(); }
+  else if ((el = t("[data-mcpclient]")) && !el.disabled) { ui.mcpBusy = el.dataset.mcpclient; ui.mcpClientErr = ""; send("mcpconnect", { value: { id: el.dataset.mcpclient, on: el.dataset.on === "1" } }); render(); }
   else if ((el = t("[data-mcpport]")) && !el.disabled) send("setmcp", { value: { port: +ui.mcpPort } });
   else if ((el = t("[data-copy]"))) {
     send("copy", { name: el.dataset.copy }); copiedBtn(el);

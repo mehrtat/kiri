@@ -2076,5 +2076,17 @@
   "New token": "Token mới",
   "Running while this window is open.": "Chạy khi cửa sổ này còn mở.",
   "Not running.": "Không chạy.",
-  "Off.": "Tắt."
+  "Off.": "Tắt.",
+  "Clients": "Máy khách",
+  "Tools": "Công cụ",
+  "Connection": "Kết nối",
+  "Connect": "Kết nối",
+  "Connected": "Đã kết nối",
+  "Not connected": "Chưa kết nối",
+  "Not installed": "Chưa cài đặt",
+  "Only reads": "Chỉ đọc",
+  "Changes things": "Thay đổi dữ liệu",
+  "Deletes things": "Xóa dữ liệu",
+  "Connecting adds Piri to the agent's own settings. The agent starts Piri itself, so nothing has to stay open, and it follows the switches under Tools and Connection.": "Kết nối sẽ thêm Piri vào cài đặt riêng của tác tử. Tác tử tự khởi động Piri nên không cần để gì mở, và tuân theo các công tắc trong Công cụ và Kết nối.",
+  "Choose the tools an agent can use. Read-only hides every tool that changes something, whatever is chosen here.": "Chọn các công cụ mà tác tử được dùng. Chỉ đọc ẩn mọi công cụ có thay đổi gì đó, bất kể chọn gì ở đây."
 }

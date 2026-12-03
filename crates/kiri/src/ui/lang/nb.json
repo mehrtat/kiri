@@ -2076,5 +2076,17 @@
   "New token": "Nytt token",
   "Running while this window is open.": "Kjører så lenge dette vinduet er åpent.",
   "Not running.": "Kjører ikke.",
-  "Off.": "Av."
+  "Off.": "Av.",
+  "Clients": "Klienter",
+  "Tools": "Verktøy",
+  "Connection": "Tilkobling",
+  "Connect": "Koble til",
+  "Connected": "Tilkoblet",
+  "Not connected": "Ikke tilkoblet",
+  "Not installed": "Ikke installert",
+  "Only reads": "Leser bare",
+  "Changes things": "Endrer ting",
+  "Deletes things": "Sletter ting",
+  "Connecting adds Piri to the agent's own settings. The agent starts Piri itself, so nothing has to stay open, and it follows the switches under Tools and Connection.": "Når du kobler til, legges Piri til i agentens egne innstillinger. Agenten starter Piri selv, så ingenting må stå åpent, og den følger bryterne under Verktøy og Tilkobling.",
+  "Choose the tools an agent can use. Read-only hides every tool that changes something, whatever is chosen here.": "Velg verktøyene en agent kan bruke. Skrivebeskyttet skjuler alle verktøy som endrer noe, uansett hva som er valgt her."
 }

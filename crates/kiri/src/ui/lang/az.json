@@ -2076,5 +2076,17 @@
   "New token": "Yeni token",
   "Running while this window is open.": "Bu pəncərə açıq olduqca işləyir.",
   "Not running.": "İşləmir.",
-  "Off.": "Söndürülüb."
+  "Off.": "Söndürülüb.",
+  "Clients": "Müştərilər",
+  "Tools": "Alətlər",
+  "Connection": "Bağlantı",
+  "Connect": "Qoş",
+  "Connected": "Qoşulub",
+  "Not connected": "Qoşulmayıb",
+  "Not installed": "Quraşdırılmayıb",
+  "Only reads": "Yalnız oxuyur",
+  "Changes things": "Nəyisə dəyişir",
+  "Deletes things": "Nəyisə silir",
+  "Connecting adds Piri to the agent's own settings. The agent starts Piri itself, so nothing has to stay open, and it follows the switches under Tools and Connection.": "Qoşmaq Piri agentin öz ayarlarına əlavə edir. Agent Piri-ni özü işə salır, ona görə heç nə açıq qalmalı deyil və Alətlər ilə Bağlantıdakı açarlara tabe olur.",
+  "Choose the tools an agent can use. Read-only hides every tool that changes something, whatever is chosen here.": "Agentin istifadə edə biləcəyi alətləri seçin. Yalnız oxumaq burada nə seçilməsindən asılı olmayaraq, nəyisə dəyişən hər aləti gizlədir."
 }

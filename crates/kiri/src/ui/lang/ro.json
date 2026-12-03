@@ -2076,5 +2076,17 @@
   "New token": "Token nou",
   "Running while this window is open.": "Rulează cât timp această fereastră este deschisă.",
   "Not running.": "Nu rulează.",
-  "Off.": "Oprit."
+  "Off.": "Oprit.",
+  "Clients": "Clienți",
+  "Tools": "Instrumente",
+  "Connection": "Conexiune",
+  "Connect": "Conectează",
+  "Connected": "Conectat",
+  "Not connected": "Neconectat",
+  "Not installed": "Neinstalat",
+  "Only reads": "Doar citește",
+  "Changes things": "Modifică lucruri",
+  "Deletes things": "Șterge lucruri",
+  "Connecting adds Piri to the agent's own settings. The agent starts Piri itself, so nothing has to stay open, and it follows the switches under Tools and Connection.": "Conectarea adaugă Piri în setările agentului. Agentul pornește singur Piri, așa că nimic nu trebuie să rămână deschis, și urmează comutatoarele din Instrumente și Conexiune.",
+  "Choose the tools an agent can use. Read-only hides every tool that changes something, whatever is chosen here.": "Alege instrumentele pe care le poate folosi un agent. Doar citire ascunde orice instrument care modifică ceva, indiferent ce alegi aici."
 }

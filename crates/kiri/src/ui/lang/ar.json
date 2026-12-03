@@ -2076,5 +2076,17 @@
   "New token": "رمز جديد",
   "Running while this window is open.": "يعمل ما دامت هذه النافذة مفتوحة.",
   "Not running.": "لا يعمل.",
-  "Off.": "متوقف."
+  "Off.": "متوقف.",
+  "Clients": "العملاء",
+  "Tools": "الأدوات",
+  "Connection": "الاتصال",
+  "Connect": "اتصال",
+  "Connected": "متصل",
+  "Not connected": "غير متصل",
+  "Not installed": "غير مثبّت",
+  "Only reads": "يقرأ فقط",
+  "Changes things": "يغيّر أشياء",
+  "Deletes things": "يحذف أشياء",
+  "Connecting adds Piri to the agent's own settings. The agent starts Piri itself, so nothing has to stay open, and it follows the switches under Tools and Connection.": "يضيف الاتصال Piri إلى إعدادات الوكيل نفسه. يشغّل الوكيل Piri بنفسه فلا يلزم إبقاء شيء مفتوحًا، ويتبع المفاتيح في الأدوات والاتصال.",
+  "Choose the tools an agent can use. Read-only hides every tool that changes something, whatever is chosen here.": "اختر الأدوات التي يمكن للوكيل استخدامها. يخفي وضع القراءة فقط كل أداة تغيّر شيئًا، مهما اخترت هنا."
 }

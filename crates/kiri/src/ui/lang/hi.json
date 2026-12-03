@@ -2076,5 +2076,17 @@
   "New token": "नया टोकन",
   "Running while this window is open.": "जब तक यह विंडो खुली है तब तक चल रहा है।",
   "Not running.": "चल नहीं रहा।",
-  "Off.": "बंद।"
+  "Off.": "बंद।",
+  "Clients": "क्लाइंट",
+  "Tools": "टूल",
+  "Connection": "कनेक्शन",
+  "Connect": "कनेक्ट करें",
+  "Connected": "कनेक्टेड",
+  "Not connected": "कनेक्ट नहीं",
+  "Not installed": "इंस्टॉल नहीं",
+  "Only reads": "केवल पढ़ता है",
+  "Changes things": "कुछ बदलता है",
+  "Deletes things": "कुछ हटाता है",
+  "Connecting adds Piri to the agent's own settings. The agent starts Piri itself, so nothing has to stay open, and it follows the switches under Tools and Connection.": "कनेक्ट करने पर Piri एजेंट की अपनी सेटिंग में जुड़ जाता है। एजेंट Piri को खुद शुरू करता है, इसलिए कुछ खुला रखना ज़रूरी नहीं, और वह टूल और कनेक्शन के स्विच का पालन करता है।",
+  "Choose the tools an agent can use. Read-only hides every tool that changes something, whatever is chosen here.": "वे टूल चुनें जो एजेंट इस्तेमाल कर सकता है। केवल-पढ़ने वाला मोड हर उस टूल को छिपा देता है जो कुछ बदलता है, यहाँ कुछ भी चुना हो।"
 }

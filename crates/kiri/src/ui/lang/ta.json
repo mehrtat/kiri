@@ -2076,5 +2076,17 @@
   "New token": "புதிய டோக்கன்",
   "Running while this window is open.": "இந்த சாளரம் திறந்திருக்கும் வரை இயங்குகிறது.",
   "Not running.": "இயங்கவில்லை.",
-  "Off.": "அணைக்கப்பட்டது."
+  "Off.": "அணைக்கப்பட்டது.",
+  "Clients": "கிளையன்ட்கள்",
+  "Tools": "கருவிகள்",
+  "Connection": "இணைப்பு",
+  "Connect": "இணை",
+  "Connected": "இணைக்கப்பட்டது",
+  "Not connected": "இணைக்கப்படவில்லை",
+  "Not installed": "நிறுவப்படவில்லை",
+  "Only reads": "படிக்க மட்டும்",
+  "Changes things": "எதையாவது மாற்றும்",
+  "Deletes things": "எதையாவது நீக்கும்",
+  "Connecting adds Piri to the agent's own settings. The agent starts Piri itself, so nothing has to stay open, and it follows the switches under Tools and Connection.": "இணைத்தால் Piri முகவரின் சொந்த அமைப்புகளில் சேர்க்கப்படும். முகவர் Piri-ஐத் தானே தொடங்குவதால் எதுவும் திறந்திருக்க வேண்டியதில்லை, மேலும் கருவிகள், இணைப்பு ஆகியவற்றின் சுவிட்சுகளைப் பின்பற்றும்.",
+  "Choose the tools an agent can use. Read-only hides every tool that changes something, whatever is chosen here.": "ஒரு முகவர் பயன்படுத்தக்கூடிய கருவிகளைத் தேர்ந்தெடுங்கள். படிக்க மட்டும் என்பது இங்கே எதைத் தேர்ந்தாலும், எதையாவது மாற்றும் ஒவ்வொரு கருவியையும் மறைக்கும்."
 }

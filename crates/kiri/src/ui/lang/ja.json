@@ -2076,5 +2076,17 @@
   "New token": "新しいトークン",
   "Running while this window is open.": "このウィンドウが開いている間、動作します。",
   "Not running.": "動作していません。",
-  "Off.": "オフ。"
+  "Off.": "オフ。",
+  "Clients": "クライアント",
+  "Tools": "ツール",
+  "Connection": "接続",
+  "Connect": "接続",
+  "Connected": "接続済み",
+  "Not connected": "未接続",
+  "Not installed": "未インストール",
+  "Only reads": "読み取りのみ",
+  "Changes things": "変更を行う",
+  "Deletes things": "削除を行う",
+  "Connecting adds Piri to the agent's own settings. The agent starts Piri itself, so nothing has to stay open, and it follows the switches under Tools and Connection.": "接続すると、エージェント自身の設定に Piri が追加されます。エージェントが Piri を自分で起動するので、何も開いておく必要はなく、「ツール」と「接続」のスイッチに従います。",
+  "Choose the tools an agent can use. Read-only hides every tool that changes something, whatever is chosen here.": "エージェントが使えるツールを選びます。「読み取り専用」は、ここでの選択に関わらず、何かを変更するツールをすべて隠します。"
 }

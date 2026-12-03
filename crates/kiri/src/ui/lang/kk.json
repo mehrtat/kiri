@@ -2076,5 +2076,17 @@
   "New token": "Жаңа токен",
   "Running while this window is open.": "Бұл терезе ашық тұрғанда жұмыс істейді.",
   "Not running.": "Жұмыс істемейді.",
-  "Off.": "Өшірулі."
+  "Off.": "Өшірулі.",
+  "Clients": "Клиенттер",
+  "Tools": "Құралдар",
+  "Connection": "Байланыс",
+  "Connect": "Қосу",
+  "Connected": "Қосылған",
+  "Not connected": "Қосылмаған",
+  "Not installed": "Орнатылмаған",
+  "Only reads": "Тек оқиды",
+  "Changes things": "Нәрсені өзгертеді",
+  "Deletes things": "Нәрсені жояды",
+  "Connecting adds Piri to the agent's own settings. The agent starts Piri itself, so nothing has to stay open, and it follows the switches under Tools and Connection.": "Қосу Piri-ді агенттің өз параметрлеріне қосады. Агент Piri-ді өзі іске қосады, сондықтан ешнәрсе ашық тұруы шарт емес, және ол Құралдар мен Байланыстағы қосқыштарды ұстанады.",
+  "Choose the tools an agent can use. Read-only hides every tool that changes something, whatever is chosen here.": "Агент қолдана алатын құралдарды таңдаңыз. «Тек оқу» мұнда не таңдалса да, бірдеңені өзгертетін барлық құралды жасырады."
 }

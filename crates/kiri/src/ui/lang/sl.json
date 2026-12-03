@@ -2076,5 +2076,17 @@
   "New token": "Nov žeton",
   "Running while this window is open.": "Deluje, dokler je to okno odprto.",
   "Not running.": "Ne deluje.",
-  "Off.": "Izklopljeno."
+  "Off.": "Izklopljeno.",
+  "Clients": "Odjemalci",
+  "Tools": "Orodja",
+  "Connection": "Povezava",
+  "Connect": "Poveži",
+  "Connected": "Povezano",
+  "Not connected": "Ni povezano",
+  "Not installed": "Ni nameščeno",
+  "Only reads": "Samo bere",
+  "Changes things": "Spreminja stvari",
+  "Deletes things": "Briše stvari",
+  "Connecting adds Piri to the agent's own settings. The agent starts Piri itself, so nothing has to stay open, and it follows the switches under Tools and Connection.": "S povezovanjem se Piri doda v agentove nastavitve. Agent Piri zažene sam, zato nič ne sme ostati odprto, in upošteva stikala pod Orodja in Povezava.",
+  "Choose the tools an agent can use. Read-only hides every tool that changes something, whatever is chosen here.": "Izberite orodja, ki jih agent sme uporabljati. Samo za branje skrije vsako orodje, ki kaj spreminja, ne glede na izbiro tukaj."
 }

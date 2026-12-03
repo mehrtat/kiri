@@ -2076,5 +2076,17 @@
   "New token": "Nouveau jeton",
   "Running while this window is open.": "Actif tant que cette fenêtre est ouverte.",
   "Not running.": "Inactif.",
-  "Off.": "Désactivé."
+  "Off.": "Désactivé.",
+  "Clients": "Clients",
+  "Tools": "Outils",
+  "Connection": "Connexion",
+  "Connect": "Connecter",
+  "Connected": "Connecté",
+  "Not connected": "Non connecté",
+  "Not installed": "Non installé",
+  "Only reads": "Lit seulement",
+  "Changes things": "Modifie des choses",
+  "Deletes things": "Supprime des choses",
+  "Connecting adds Piri to the agent's own settings. The agent starts Piri itself, so nothing has to stay open, and it follows the switches under Tools and Connection.": "Connecter ajoute Piri aux réglages de l'agent. L'agent lance Piri lui-même : rien ne doit rester ouvert, et il suit les interrupteurs de Outils et Connexion.",
+  "Choose the tools an agent can use. Read-only hides every tool that changes something, whatever is chosen here.": "Choisissez les outils qu'un agent peut utiliser. Lecture seule masque tout outil qui modifie quelque chose, quel que soit le choix ici."
 }

@@ -2076,5 +2076,17 @@
   "New token": "新權杖",
   "Running while this window is open.": "此視窗開啟期間執行。",
   "Not running.": "未執行。",
-  "Off.": "已關閉。"
+  "Off.": "已關閉。",
+  "Clients": "用戶端",
+  "Tools": "工具",
+  "Connection": "連線",
+  "Connect": "連線",
+  "Connected": "已連線",
+  "Not connected": "未連線",
+  "Not installed": "未安裝",
+  "Only reads": "只讀取",
+  "Changes things": "會變更內容",
+  "Deletes things": "會刪除內容",
+  "Connecting adds Piri to the agent's own settings. The agent starts Piri itself, so nothing has to stay open, and it follows the switches under Tools and Connection.": "連線會把 Piri 加入代理程式自己的設定。代理程式會自行啟動 Piri，因此不必保持任何視窗開啟，並遵循「工具」和「連線」中的開關。",
+  "Choose the tools an agent can use. Read-only hides every tool that changes something, whatever is chosen here.": "選擇代理程式可以使用的工具。無論這裡如何選擇，「唯讀」都會隱藏所有會變更內容的工具。"
 }

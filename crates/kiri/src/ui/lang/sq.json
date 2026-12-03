@@ -2076,5 +2076,17 @@
   "New token": "Shenjë e re",
   "Running while this window is open.": "Punon për sa kohë ky dritare është e hapur.",
   "Not running.": "Nuk punon.",
-  "Off.": "Joaktiv."
+  "Off.": "Joaktiv.",
+  "Clients": "Klientët",
+  "Tools": "Mjetet",
+  "Connection": "Lidhja",
+  "Connect": "Lidh",
+  "Connected": "I lidhur",
+  "Not connected": "Pa u lidhur",
+  "Not installed": "I painstaluar",
+  "Only reads": "Vetëm lexon",
+  "Changes things": "Ndryshon gjëra",
+  "Deletes things": "Fshin gjëra",
+  "Connecting adds Piri to the agent's own settings. The agent starts Piri itself, so nothing has to stay open, and it follows the switches under Tools and Connection.": "Lidhja shton Piri-n te cilësimet e vetë agjentit. Agjenti e nis vetë Piri-n, ndaj asgjë nuk duhet të mbetet e hapur, dhe ndjek çelësat te Mjetet dhe Lidhja.",
+  "Choose the tools an agent can use. Read-only hides every tool that changes something, whatever is chosen here.": "Zgjidhni mjetet që mund të përdorë një agjent. Vetëm lexim fsheh çdo mjet që ndryshon diçka, çfarëdo që zgjidhet këtu."
 }
