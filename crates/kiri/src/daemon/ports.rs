@@ -261,72 +261,82 @@ pub struct PublishedPort {
     pub host_port: u16,
 }
 
-static WINDOWS_HOST_IPS: Mutex<Option<BTreeSet<IpAddr>>> = Mutex::new(None);
+static WINDOWS_HOST_IPS: Mutex<Option<KnownHostIps>> = Mutex::new(None);
 static LAST_IPCONFIG_PROBE: Mutex<Option<Instant>> = Mutex::new(None);
 
+/// The Windows host interface addresses the daemon knows of.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct KnownHostIps {
+    addresses: BTreeSet<IpAddr>,
+    /// `kiri-win` sent this list, so an address missing from it is not the
+    /// host's.
+    from_windows: bool,
+}
+
+impl KnownHostIps {
+    /// A list as `kiri-win` sent it (online or offline). Loopback is always
+    /// included, and `from_windows` stays true even when the PC is offline
+    /// and reports only loopback addresses.
+    fn reported_by_windows(ips: &[String]) -> Self {
+        let loopback = [IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)];
+        let mut addresses = BTreeSet::from(loopback);
+        addresses.extend(
+            ips.iter().filter_map(|s| parse_host_ip(s)).filter(|ip| !ip.is_unspecified() && !ip.is_multicast()),
+        );
+        Self { addresses, from_windows: true }
+    }
+}
+
 /// Parses a bare or bracketed IPv4/IPv6 host address, stripping any `%scope`
-/// suffix and canonicalizing IPv4-mapped IPv6 addresses.
+/// suffix and canonicalising IPv4-mapped IPv6 addresses.
 pub fn parse_host_ip(s: &str) -> Option<IpAddr> {
     let bare = s.trim().strip_prefix('[').and_then(|i| i.strip_suffix(']')).unwrap_or(s.trim());
     let bare = bare.split('%').next().unwrap_or(bare);
+    let bare = bare.strip_prefix('[').and_then(|i| i.strip_suffix(']')).unwrap_or(bare);
     bare.parse::<IpAddr>().ok().map(|a| a.to_canonical())
 }
 
 /// Records the Windows host interface IPs pushed by `kiri-win` and persists
 /// them in the daemon state directory when the list changes so container
-/// starts after a daemon restart still recognize Windows interface addresses.
+/// starts after a daemon restart still recognise Windows interface addresses.
 pub fn set_windows_host_ips(ips: &[String]) {
-    let mut set = BTreeSet::from([
-        IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
-        IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
-    ]);
-    for s in ips {
-        if let Some(ip) = parse_host_ip(s)
-            && !ip.is_unspecified()
-            && !ip.is_multicast()
-        {
-            set.insert(ip);
-        }
-    }
+    let dir = super::state_dir().ok();
+    set_windows_host_ips_in(&WINDOWS_HOST_IPS, dir.as_deref(), ips);
+}
+
+fn set_windows_host_ips_in(
+    known: &Mutex<Option<KnownHostIps>>,
+    state_dir: Option<&std::path::Path>,
+    ips: &[String],
+) {
+    let reported = KnownHostIps::reported_by_windows(ips);
+    let list: Vec<String> = reported.addresses.iter().map(ToString::to_string).collect();
     {
-        let mut guard = WINDOWS_HOST_IPS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = known.lock().unwrap_or_else(|e| e.into_inner());
         if guard.is_none() {
-            *guard = load_persisted_windows_host_ips();
+            *guard = load_persisted_windows_host_ips_from(state_dir);
         }
-        if guard.as_ref() == Some(&set) {
+        if guard.as_ref() == Some(&reported) {
             return;
         }
-        *guard = Some(set.clone());
+        *guard = Some(reported);
     }
-    if let Ok(dir) = super::state_dir() {
-        let list: Vec<String> = set.iter().map(ToString::to_string).collect();
-        if let Ok(bytes) = serde_json::to_vec(&list) {
-            let tmp = dir.join("win-host-ips.json.tmp");
-            let path = dir.join("win-host-ips.json");
-            if std::fs::write(&tmp, bytes).is_ok() {
-                let _ = std::fs::rename(&tmp, &path);
-            }
+    if let Some(dir) = state_dir
+        && let Ok(bytes) = serde_json::to_vec(&list)
+    {
+        let tmp = dir.join("win-host-ips.json.tmp");
+        let path = dir.join("win-host-ips.json");
+        if std::fs::write(&tmp, bytes).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
         }
     }
 }
 
-fn load_persisted_windows_host_ips() -> Option<BTreeSet<IpAddr>> {
-    let path = super::state_dir().ok()?.join("win-host-ips.json");
+fn load_persisted_windows_host_ips_from(state_dir: Option<&std::path::Path>) -> Option<KnownHostIps> {
+    let path = state_dir?.join("win-host-ips.json");
     let bytes = std::fs::read(path).ok()?;
     let list: Vec<String> = serde_json::from_slice(&bytes).ok()?;
-    let mut set = BTreeSet::from([
-        IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
-        IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
-    ]);
-    for s in &list {
-        if let Some(ip) = parse_host_ip(s)
-            && !ip.is_unspecified()
-            && !ip.is_multicast()
-        {
-            set.insert(ip);
-        }
-    }
-    Some(set)
+    Some(KnownHostIps::reported_by_windows(&list))
 }
 
 /// Extracts Windows host interface IPv4 and IPv6 addresses from `ipconfig.exe`
@@ -385,8 +395,75 @@ pub fn parse_ipconfig_addrs(output: &str) -> BTreeSet<IpAddr> {
     set
 }
 
+/// Pure check for whether Windows PE interop can execute inside this WSL 2
+/// distro without hanging for 10 s in `/init` (`UtilAcceptVsock` timeout):
+/// `/etc/wsl.conf` must not disable `[interop]`, at least one `WSLInterop`
+/// `binfmt_misc` handler must be `enabled`, and an interop socket must exist
+/// (`$WSL_INTEROP` or `/run/WSL/*_interop`).
+fn wsl_interop_enabled_in(
+    wsl_conf: Option<&str>,
+    binfmt_rules: &[Option<&str>],
+    has_env_socket: bool,
+    run_wsl_entries: Option<&[&str]>,
+) -> bool {
+    if let Some(conf) = wsl_conf {
+        let mut in_interop = false;
+        for raw in conf.lines() {
+            let line = raw.split('#').next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            if let Some(sec) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                in_interop = sec.trim().eq_ignore_ascii_case("interop");
+                continue;
+            }
+            if in_interop
+                && let Some((k, v)) = line.split_once('=')
+                && k.trim().eq_ignore_ascii_case("enabled")
+                && matches!(v.trim().to_ascii_lowercase().as_str(), "false" | "0" | "no" | "off")
+            {
+                return false;
+            }
+        }
+    }
+    let binfmt_ok = binfmt_rules
+        .iter()
+        .flatten()
+        .any(|rule| rule.lines().next().map(str::trim) == Some("enabled"));
+    if !binfmt_ok {
+        return false;
+    }
+    has_env_socket
+        || run_wsl_entries.is_some_and(|names| names.iter().any(|n| n.ends_with("_interop")))
+}
+
+fn wsl_interop_enabled() -> bool {
+    let wsl_conf = std::fs::read_to_string("/etc/wsl.conf").ok();
+    let r1 = std::fs::read_to_string("/proc/sys/fs/binfmt_misc/WSLInterop").ok();
+    let r2 = std::fs::read_to_string("/proc/sys/fs/binfmt_misc/WSLInterop-late").ok();
+    let has_env_socket = std::env::var_os("WSL_INTEROP")
+        .is_some_and(|p| !p.is_empty() && std::path::Path::new(&p).exists());
+    let entries: Option<Vec<String>> = std::fs::read_dir("/run/WSL").ok().map(|rd| {
+        rd.flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect()
+    });
+    let entry_refs: Option<Vec<&str>> = entries
+        .as_ref()
+        .map(|v| v.iter().map(String::as_str).collect());
+    wsl_interop_enabled_in(
+        wsl_conf.as_deref(),
+        &[r1.as_deref(), r2.as_deref()],
+        has_env_socket,
+        entry_refs.as_deref(),
+    )
+}
+
 fn probe_windows_host_ips_from_wsl() -> Option<BTreeSet<IpAddr>> {
     let wsl = super::binds::wsl()?;
+    if !wsl_interop_enabled() {
+        return None;
+    }
     {
         let mut last = LAST_IPCONFIG_PROBE.lock().unwrap_or_else(|e| e.into_inner());
         if last.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
@@ -413,24 +490,48 @@ pub fn is_windows_host_ip(ip: &str) -> bool {
     if addr.is_unspecified() || addr.is_multicast() {
         return false;
     }
+    lookup_host_ip(&WINDOWS_HOST_IPS, addr, probe_windows_host_ips_from_wsl)
+}
+
+/// Looks `addr` up in what is known, and runs `probe` only while `kiri-win`
+/// has sent no list. In NAT mode WSL's own address is never on that list, and
+/// where interop is off, as in Kiri's distro, `ipconfig.exe` takes 10 s to
+/// fail.
+fn lookup_host_ip(
+    known: &Mutex<Option<KnownHostIps>>,
+    addr: IpAddr,
+    probe: impl FnOnce() -> Option<BTreeSet<IpAddr>>,
+) -> bool {
+    let dir = super::state_dir().ok();
+    lookup_host_ip_in(known, dir.as_deref(), addr, probe)
+}
+
+fn lookup_host_ip_in(
+    known: &Mutex<Option<KnownHostIps>>,
+    state_dir: Option<&std::path::Path>,
+    addr: IpAddr,
+    probe: impl FnOnce() -> Option<BTreeSet<IpAddr>>,
+) -> bool {
     {
-        let mut guard = WINDOWS_HOST_IPS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = known.lock().unwrap_or_else(|e| e.into_inner());
         if guard.is_none() {
-            *guard = load_persisted_windows_host_ips();
+            *guard = load_persisted_windows_host_ips_from(state_dir);
         }
-        if let Some(set) = guard.as_ref()
-            && set.contains(&addr)
-        {
-            return true;
+        if let Some(ips) = guard.as_ref() {
+            let listed = ips.addresses.contains(&addr);
+            if listed || ips.from_windows {
+                return listed;
+            }
         }
     }
-    if let Some(probed) = probe_windows_host_ips_from_wsl() {
-        let mut guard = WINDOWS_HOST_IPS.lock().unwrap_or_else(|e| e.into_inner());
-        let set = guard.get_or_insert_with(BTreeSet::new);
-        set.extend(probed);
-        return set.contains(&addr);
-    }
-    false
+    // Not under the lock: the probe waits for a Windows program.
+    let Some(probed) = probe() else {
+        return false;
+    };
+    let mut guard = known.lock().unwrap_or_else(|e| e.into_inner());
+    let ips = guard.get_or_insert_with(KnownHostIps::default);
+    ips.addresses.extend(probed);
+    ips.addresses.contains(&addr)
 }
 
 /// The WSL 2 distro's primary internal IPv4 address (`eth0` / default route
@@ -578,7 +679,12 @@ impl Drop for Forwards {
 /// close, and stopping the listener would wait forever.
 pub(super) fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
     let mut fds = [0; 2];
-    // SAFETY: `fds` has room for the two descriptors pipe writes.
+    // SAFETY: `fds` has room for the two descriptors pipe2/pipe writes.
+    #[cfg(target_os = "linux")]
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    #[cfg(not(target_os = "linux"))]
     if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
         return Err(io::Error::last_os_error());
     }
@@ -643,7 +749,17 @@ fn bind_socket(addr: SocketAddr, udp: bool) -> io::Result<OwnedFd> {
 }
 
 fn bind_socket_on_if(addr: SocketAddr, udp: bool, bind_lo0: bool) -> io::Result<OwnedFd> {
-    let (family, ty) = (if addr.is_ipv6() { libc::AF_INET6 } else { libc::AF_INET }, if udp { libc::SOCK_DGRAM } else { libc::SOCK_STREAM });
+    let family = if addr.is_ipv6() { libc::AF_INET6 } else { libc::AF_INET };
+    let base_ty = if udp { libc::SOCK_DGRAM } else { libc::SOCK_STREAM };
+    // Close-on-exec, as std's sockets are: a child the daemon starts while
+    // the port is published (the kiri-forge worker, a credential helper)
+    // would otherwise keep a copy and hold the port after its container is
+    // gone (#1089). Linux sets it atomically with the socket; F_SETFD covers
+    // macOS (which has no SOCK_CLOEXEC) as well.
+    #[cfg(target_os = "linux")]
+    let ty = base_ty | libc::SOCK_CLOEXEC;
+    #[cfg(not(target_os = "linux"))]
+    let ty = base_ty;
     // SAFETY: plain socket creation; owned at once.
     let fd = unsafe { libc::socket(family, ty, 0) };
     if fd < 0 {
@@ -651,6 +767,11 @@ fn bind_socket_on_if(addr: SocketAddr, udp: bool, bind_lo0: bool) -> io::Result<
     }
     // SAFETY: `fd` is fresh and ours.
     let sock = unsafe { OwnedFd::from_raw_fd(fd) };
+    // SAFETY: F_SETFD on a descriptor we own; prevents daemon subprocesses
+    // such as `kiri-forge worker` from inheriting published-port sockets (#1089).
+    if unsafe { libc::fcntl(sock.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
     let one: libc::c_int = 1;
     let set = |level, opt| {
         // SAFETY: setsockopt with an int of the stated size.
@@ -1693,16 +1814,27 @@ pub fn serve_host_bound(stream: kiri_vmm::VsockStream) {
 }
 
 fn host_bound(stream: kiri_vmm::VsockStream) -> io::Result<()> {
-    let mut from_guest = std::fs::File::from(stream.fd.try_clone()?);
+    let res = host_bound_fd(stream.fd.as_raw_fd(), super::domains::routes, host_loopback(), |p| super::mirror::port() == Some(p));
+    shutdown_fd(stream.fd.as_raw_fd(), libc::SHUT_RDWR);
+    drop(stream);
+    res
+}
+
+fn host_bound_fd(
+    guest_fd: std::os::fd::RawFd,
+    router: impl Fn(u16) -> bool,
+    loopback_on: bool,
+    kiris_own: impl Fn(u16) -> bool,
+) -> io::Result<()> {
     let mut header = [0u8; 6];
-    from_guest.read_exact(&mut header)?;
+    read_exact_timeout(guest_fd, &mut header, EGRESS_CONNECT)?;
     let ip = std::net::Ipv4Addr::new(header[0], header[1], header[2], header[3]);
     let port = u16::from_be_bytes([header[4], header[5]]);
-    if !host_bound_allowed(ip, port, super::domains::routes) {
+    if !host_bound_allowed(ip, port, router) {
         crate::diag::warn!("refused a host-bound connection; only 127.0.0.1 is relayed, and never to a container-domain router", to = format!("{ip}:{port}"));
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "not relayed"));
     }
-    if !loopback_relayed(host_loopback(), port, |p| super::mirror::port() == Some(p)) {
+    if !loopback_relayed(loopback_on, port, kiris_own) {
         // Once a daemon: a CI job probing host.docker.internal would fill the log.
         if !LOOPBACK_REFUSAL_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
             crate::diag::info!("refused a container's connection to this Mac's loopback: KIRI_HOST_LOOPBACK is off (logged once)", port = port);
@@ -1712,20 +1844,8 @@ fn host_bound(stream: kiri_vmm::VsockStream) -> io::Result<()> {
     // Refused or unreachable: dropping closes the container's connection,
     // which is what it would see from a real host too.
     let target = dial_loopback(port)?;
-    target.set_nodelay(true)?;
-    let mut to_guest = std::fs::File::from(stream.fd.try_clone()?);
-    let mut target_read = target.try_clone()?;
-    let mut target_write = target;
-    let down = std::thread::Builder::new().name("kiri-host-bound-down".into()).spawn(move || {
-        let _ = copy(&mut target_read, &mut to_guest);
-        // SAFETY: half-closing a socket we own.
-        unsafe { libc::shutdown(to_guest.as_raw_fd(), libc::SHUT_WR) };
-    })?;
-    let _ = copy(&mut from_guest, &mut target_write);
-    let _ = target_write.shutdown(Shutdown::Write);
-    let _ = down.join();
-    drop(stream);
-    Ok(())
+    relayed_tcp(&target)?;
+    relay_guest_target(guest_fd, target.as_raw_fd())
 }
 
 /// The Mac's loopback at `port`: IPv4, then IPv6 for a server on `::1` only (#258).
@@ -1855,34 +1975,23 @@ pub fn serve_egress(stream: kiri_vmm::VsockStream) {
 }
 
 fn egress(stream: kiri_vmm::VsockStream) -> io::Result<()> {
-    vsock_stall(stream.fd.as_raw_fd())?;
-    let mut from_guest = std::fs::File::from(stream.fd.try_clone()?);
-    let mut header = [0u8; 6];
-    from_guest.read_exact(&mut header)?;
-    let ip = std::net::Ipv4Addr::new(header[0], header[1], header[2], header[3]);
-    let port = u16::from_be_bytes([header[4], header[5]]);
-    if !egress_target_allowed(ip, port) {
-        crate::diag::warn!("refused an outbound egress connection to a restricted address", to = format!("{ip}:{port}"));
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "egress target not allowed"));
-    }
-    let target = TcpStream::connect_timeout(&SocketAddr::from((ip, port)), EGRESS_CONNECT)?;
-    relayed_tcp(&target)?;
-    let mut to_guest = std::fs::File::from(stream.fd.try_clone()?);
-    let mut target_read = target.try_clone()?;
-    let mut target_write = target;
-    let down = std::thread::Builder::new().name("kiri-egress-down".into()).spawn(move || {
-        let how = match pass_on(copy(&mut target_read, &mut to_guest)) {
-            Shutdown::Write => libc::SHUT_WR,
-            _ => libc::SHUT_RDWR,
-        };
-        // SAFETY: shutting down a socket we own.
-        unsafe { libc::shutdown(to_guest.as_raw_fd(), how) };
-    })?;
-    let up = copy(&mut from_guest, &mut target_write);
-    let _ = target_write.shutdown(pass_on(up));
-    let _ = down.join();
+    let guest_fd = stream.fd.as_raw_fd();
+    let res = (|| -> io::Result<()> {
+        let mut header = [0u8; 6];
+        read_exact_timeout(guest_fd, &mut header, EGRESS_CONNECT)?;
+        let ip = std::net::Ipv4Addr::new(header[0], header[1], header[2], header[3]);
+        let port = u16::from_be_bytes([header[4], header[5]]);
+        if !egress_target_allowed(ip, port) {
+            crate::diag::warn!("refused an outbound egress connection to a restricted address", to = format!("{ip}:{port}"));
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "egress target not allowed"));
+        }
+        let target = TcpStream::connect_timeout(&SocketAddr::from((ip, port)), EGRESS_CONNECT)?;
+        relayed_tcp(&target)?;
+        relay_guest_target(guest_fd, target.as_raw_fd())
+    })();
+    shutdown_fd(guest_fd, libc::SHUT_RDWR);
     drop(stream);
-    Ok(())
+    res
 }
 
 /// Whether `name` is a tunnel interface that macOS `InternetSharing` does not
@@ -1984,17 +2093,40 @@ pub fn parse_macos_routes(buf: &[u8], ifname_of: impl Fn(u16) -> Option<String>)
 ///   table contributes `0.0.0.0/0` when it is a `/32` (or `/0`)
 ///   point-to-point tunnel (NECP policy-routed VPN), or its own subnet when
 ///   it has a `1..=31` netmask.
+/// Tunnel prefixes that require host egress relay and narrower unscoped
+/// non-tunnel prefixes (`en0`, `en7`, `bridge0`, etc.) that override broader
+/// split-tunnel routes on macOS (#1085).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MacosEgressPlan {
+    pub tunnel_routes: Vec<([u8; 4], u8)>,
+    pub bypass_routes: Vec<([u8; 4], u8)>,
+}
+
+#[cfg(test)]
 pub fn parse_macos_routes_with_tunnels(
     buf: &[u8],
     ifname_of: impl Fn(u16) -> Option<String>,
     active_tunnels: &[ActiveTunnel],
 ) -> Vec<([u8; 4], u8)> {
+    parse_macos_egress_plan(buf, ifname_of, active_tunnels).tunnel_routes
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn parse_macos_egress_plan(
+    buf: &[u8],
+    ifname_of: impl Fn(u16) -> Option<String>,
+    active_tunnels: &[ActiveTunnel],
+) -> MacosEgressPlan {
     const RTM_HDR_LEN: usize = 92;
     const RTM_VERSION: u8 = 5;
     const RTF_UP: i32 = 0x1;
     const RTF_HOST: i32 = 0x4;
+    const RTF_REJECT: i32 = 0x8;
     const RTF_LLINFO: i32 = 0x400;
+    const RTF_BLACKHOLE: i32 = 0x1000;
     const RTF_WASCLONED: i32 = 0x20000;
+    const RTF_BROADCAST: i32 = 0x400000;
+    const RTF_MULTICAST: i32 = 0x800000;
     const RTF_IFSCOPE: i32 = 0x1000000;
     const AF_INET_U8: u8 = libc::AF_INET as u8;
 
@@ -2002,6 +2134,7 @@ pub fn parse_macos_routes_with_tunnels(
     const _: () = assert!(std::mem::size_of::<libc::rt_msghdr>() == RTM_HDR_LEN);
 
     let mut entries: Vec<([u8; 4], u8, String, bool)> = Vec::new();
+    let mut non_tunnel_raw: Vec<([u8; 4], u8)> = Vec::new();
     let mut off = 0;
     while off + RTM_HDR_LEN <= buf.len() {
         let msglen = u16::from_ne_bytes([buf[off], buf[off + 1]]) as usize;
@@ -2066,14 +2199,19 @@ pub fn parse_macos_routes_with_tunnels(
             mask_prefix.unwrap_or(0)
         };
         let Some(ifname) = ifname_of(ifindex).filter(|s| !s.is_empty()) else { continue };
-        if !is_tunnel_iface(&ifname) {
-            continue;
-        }
         let net = mask_ipv4(dst_ip, prefix);
         if is_tunnel_route_skippable(net, prefix) {
             continue;
         }
-        entries.push((net, prefix, ifname, is_ifscope));
+        if is_tunnel_iface(&ifname) {
+            entries.push((net, prefix, ifname, is_ifscope));
+        } else if !is_ifscope
+            && prefix > 0
+            && !ifname.starts_with("lo")
+            && flags & (RTF_REJECT | RTF_BLACKHOLE | RTF_BROADCAST | RTF_MULTICAST) == 0
+        {
+            non_tunnel_raw.push((net, prefix));
+        }
     }
 
     let is_active_tunnel = |name: &str| active_tunnels.iter().any(|t| t.name == name && is_tunnel_iface(&t.name) && is_routable_tunnel_ipv4(t.ip));
@@ -2121,7 +2259,31 @@ pub fn parse_macos_routes_with_tunnels(
             }
         }
     }
-    collapse_cidrs(routes)
+    let mut tunnel_routes = collapse_cidrs(routes.iter().copied());
+    // When split-tunnel prefixes (`prefix > 0`, no full-tunnel `/0`) are active,
+    // keep any unscoped non-tunnel subnet (`en0` `10.0.1.0/24`) that is strictly
+    // more specific than a covering tunnel prefix (`utun4` `10.0.0.0/12`, #1085)
+    // and not covered by an equal-or-narrower tunnel route.
+    let bypass_routes = if tunnel_routes.is_empty() || tunnel_routes.iter().any(|&(_, p)| p == 0) {
+        Vec::new()
+    } else {
+        let kept = non_tunnel_raw.into_iter().filter(|&(b_net, b_prefix)| {
+            tunnel_routes.iter().any(|&(t_net, t_prefix)| t_prefix < b_prefix && cidr_contains(t_net, t_prefix, b_net))
+                && !routes.iter().any(|&(t_net, t_prefix)| t_prefix >= b_prefix && cidr_contains(t_net, t_prefix, b_net))
+        });
+        collapse_cidrs(kept)
+    };
+    if !bypass_routes.is_empty() {
+        for &(t_net, t_prefix) in &routes {
+            if bypass_routes.iter().any(|&(b_net, b_prefix)| b_prefix < t_prefix && cidr_contains(b_net, b_prefix, t_net))
+                && !tunnel_routes.contains(&(t_net, t_prefix))
+            {
+                tunnel_routes.push((t_net, t_prefix));
+            }
+        }
+        tunnel_routes.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    }
+    MacosEgressPlan { tunnel_routes, bypass_routes }
 }
 
 /// Whether `identifier` is a split-tunnel/mesh packet-tunnel extension known to
@@ -2421,11 +2583,23 @@ fn parse_cidr_str(s: &str) -> Option<([u8; 4], u8)> {
 /// - `has_net_ext`: whether an active third-party macOS NetworkExtension filter/proxy is enabled
 /// - `tunnel_routes`: IPv4 prefixes routed over tunnel interfaces (`utun*`, `ipsec*`, `ppp*`, `gpd*`, `feth*`)
 /// - `is_macos`: whether the host is macOS
+#[cfg(test)]
 pub fn host_egress_routes_with_nat(
     env_mode: Option<&str>,
     shared_nat: bool,
     has_net_ext: bool,
     tunnel_routes: &[([u8; 4], u8)],
+    is_macos: bool,
+) -> Vec<String> {
+    host_egress_routes_with_bypass(env_mode, shared_nat, has_net_ext, tunnel_routes, &[], is_macos)
+}
+
+pub fn host_egress_routes_with_bypass(
+    env_mode: Option<&str>,
+    shared_nat: bool,
+    has_net_ext: bool,
+    tunnel_routes: &[([u8; 4], u8)],
+    bypass_routes: &[([u8; 4], u8)],
     is_macos: bool,
 ) -> Vec<String> {
     let mode = env_mode.map(str::trim).unwrap_or("auto");
@@ -2436,11 +2610,30 @@ pub fn host_egress_routes_with_nat(
         return vec!["0.0.0.0/0".into()];
     }
     if mode.contains('/') {
-        let parsed: Vec<([u8; 4], u8)> = mode.split(',').filter_map(parse_cidr_str).collect();
-        return collapse_cidrs(parsed)
+        let mut inc = Vec::new();
+        let mut exc = Vec::new();
+        for tok in mode.split(',') {
+            let tok = tok.trim();
+            if let Some(rest) = tok.strip_prefix('!') {
+                if let Some(c) = parse_cidr_str(rest) {
+                    exc.push(c);
+                }
+            } else if let Some(c) = parse_cidr_str(tok) {
+                inc.push(c);
+            }
+        }
+        let mut out: Vec<String> = collapse_cidrs(inc)
             .into_iter()
             .map(|(ip, p)| format!("{}.{}.{}.{}/{p}", ip[0], ip[1], ip[2], ip[3]))
             .collect();
+        if !out.is_empty() {
+            out.extend(
+                collapse_cidrs(exc)
+                    .into_iter()
+                    .map(|(ip, p)| format!("!{}.{}.{}.{}/{p}", ip[0], ip[1], ip[2], ip[3])),
+            );
+        }
+        return out;
     }
     if !is_macos {
         return Vec::new();
@@ -2450,10 +2643,27 @@ pub fn host_egress_routes_with_nat(
     }
     let mut all = tunnel_routes.to_vec();
     all.push(FAKE_IP_CIDR);
-    collapse_cidrs(all)
+    let mut collapsed = collapse_cidrs(all);
+    if !bypass_routes.is_empty() {
+        for &(t_net, t_prefix) in tunnel_routes {
+            if bypass_routes.iter().any(|&(b_net, b_prefix)| b_prefix < t_prefix && cidr_contains(b_net, b_prefix, t_net))
+                && !collapsed.contains(&(t_net, t_prefix))
+            {
+                collapsed.push((t_net, t_prefix));
+            }
+        }
+        collapsed.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    }
+    let mut out: Vec<String> = collapsed
         .into_iter()
         .map(|(ip, p)| format!("{}.{}.{}.{}/{p}", ip[0], ip[1], ip[2], ip[3]))
-        .collect()
+        .collect();
+    out.extend(
+        bypass_routes
+            .iter()
+            .map(|&(ip, p)| format!("!{}.{}.{}.{}/{p}", ip[0], ip[1], ip[2], ip[3])),
+    );
+    out
 }
 
 #[cfg(test)]
@@ -2580,18 +2790,25 @@ fn macos_active_ipv4_tunnels() -> Vec<ActiveTunnel> {
 pub fn current_egress_routes() -> Vec<String> {
     let env_mode = std::env::var("KIRI_HOST_EGRESS").ok();
     #[cfg(target_os = "macos")]
-    let (has_ext, tunnel_routes) = {
+    let (has_ext, plan) = {
         let ext = std::fs::read("/Library/SystemExtensions/db.plist")
             .ok()
             .is_some_and(|b| has_active_network_extension(&b));
         let active_tunnels = macos_active_ipv4_tunnels();
         let dump = dump_macos_route_table().unwrap_or_default();
-        let routes = parse_macos_routes_with_tunnels(&dump, macos_ifname, &active_tunnels);
-        (ext, routes)
+        let plan = parse_macos_egress_plan(&dump, macos_ifname, &active_tunnels);
+        (ext, plan)
     };
     #[cfg(not(target_os = "macos"))]
-    let (has_ext, tunnel_routes) = (false, Vec::new());
-    host_egress_routes_with_nat(env_mode.as_deref(), shared_nat_active(), has_ext, &tunnel_routes, cfg!(target_os = "macos"))
+    let (has_ext, plan) = (false, MacosEgressPlan::default());
+    host_egress_routes_with_bypass(
+        env_mode.as_deref(),
+        shared_nat_active(),
+        has_ext,
+        &plan.tunnel_routes,
+        &plan.bypass_routes,
+        cfg!(target_os = "macos"),
+    )
 }
 
 /// Sends the initial egress routes to `vm` and, on macOS, watches `PF_ROUTE`
@@ -2642,6 +2859,10 @@ fn watch_macos_routes(weak: std::sync::Weak<VmLink>, mut last: Vec<String>) {
                     // Drain any burst of route messages before dumping once.
                     // SAFETY: non-blocking recv into a local buffer.
                     while unsafe { libc::recv(s.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len(), libc::MSG_DONTWAIT) } > 0 {}
+                    // Refresh `scutil --dns` split-DNS resolvers immediately when
+                    // a VPN connects or disconnects, even if a security network
+                    // extension already kept `current_egress_routes()` at 0.0.0.0/0 (#1067).
+                    super::dns::invalidate_scutil_cache();
                 }
             }
             None => std::thread::sleep(Duration::from_secs(2)),
@@ -3183,26 +3404,14 @@ pub(crate) fn clear_preferred_ssh_auth_sock() {
 /// One container connection to the SSH agent, relayed to the Mac's agent.
 pub fn serve_ssh_agent(stream: kiri_vmm::VsockStream) {
     let _ = std::thread::Builder::new().name("kiri-ssh-agent".into()).spawn(move || {
-        let Some(agent) = ssh_auth_sock_candidates_for(true)
+        let guest_fd = stream.fd.as_raw_fd();
+        if let Some(agent) = ssh_auth_sock_candidates_for(true)
             .into_iter()
             .find_map(|path| std::os::unix::net::UnixStream::connect(path).ok())
-        else {
-            return;
-        };
-        let (Ok(mut agent_read), Ok(from_guest), Ok(to_guest)) = (agent.try_clone(), stream.fd.try_clone(), stream.fd.try_clone()) else {
-            return;
-        };
-        let mut from_guest = std::fs::File::from(from_guest);
-        let mut to_guest = std::fs::File::from(to_guest);
-        let mut agent_write = agent;
-        let down = std::thread::spawn(move || {
-            let _ = copy(&mut agent_read, &mut to_guest);
-            // SAFETY: half-closing a socket we own.
-            unsafe { libc::shutdown(to_guest.as_raw_fd(), libc::SHUT_WR) };
-        });
-        let _ = copy(&mut from_guest, &mut agent_write);
-        let _ = agent_write.shutdown(Shutdown::Write);
-        let _ = down.join();
+        {
+            let _ = relay_guest_target(guest_fd, agent.as_raw_fd());
+        }
+        shutdown_fd(guest_fd, libc::SHUT_RDWR);
         drop(stream);
     });
 }
@@ -3258,6 +3467,247 @@ fn set_nonblocking_cloexec(fd: std::os::fd::RawFd) -> io::Result<()> {
 fn shutdown_fd(fd: std::os::fd::RawFd, how: libc::c_int) {
     // SAFETY: caller owns or keeps `fd` alive for the duration of the relay.
     unsafe { libc::shutdown(fd, how) };
+}
+
+/// Grace window after the host target closes its write side (`t_eof` with
+/// `t2g` drained) while the guest stream has not yet closed: on macOS
+/// `Virtualization.framework`, `shutdown(guest_fd, SHUT_WR)` is not forwarded
+/// across `VZVirtioSocketConnection` until `VsockStream` is dropped (#1077).
+/// Waiting briefly while `guest_fd` is idle lets any actively streaming client
+/// upload continue without truncation, gives `Virtualization.framework` time
+/// to drain the XPC socketpair into the guest virtio ring, and tears down idle
+/// half-open streams promptly so neither threads nor descriptors leak.
+const POST_TARGET_EOF_GRACE: Duration = Duration::from_millis(200);
+
+fn read_exact_timeout(fd: std::os::fd::RawFd, buf: &mut [u8], timeout: Duration) -> io::Result<()> {
+    set_nonblocking_cloexec(fd)?;
+    let deadline = Instant::now() + timeout;
+    let mut got = 0;
+    while got < buf.len() {
+        // SAFETY: `buf[got..]` is writable and `fd` is owned by the caller.
+        let n = unsafe { libc::read(fd, buf[got..].as_mut_ptr().cast(), buf.len() - got) };
+        if n > 0 {
+            got += n as usize;
+            continue;
+        }
+        if n == 0 {
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+        }
+        let e = io::Error::last_os_error();
+        match e.raw_os_error() {
+            Some(libc::EINTR) => continue,
+            Some(c) if c == libc::EAGAIN || c == libc::EWOULDBLOCK => {}
+            _ => return Err(e),
+        }
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "timed out reading guest relay header"));
+        }
+        let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+        let wait_ms = rem.as_millis().clamp(1, 5_000) as libc::c_int;
+        // SAFETY: polling single descriptor owned by the caller.
+        let r = unsafe { libc::poll(&mut pfd, 1, wait_ms) };
+        if r < 0 {
+            let pe = io::Error::last_os_error();
+            if pe.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(pe);
+        }
+        if r == 0 && Instant::now() >= deadline {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "timed out reading guest relay header"));
+        }
+    }
+    Ok(())
+}
+
+/// Single-thread `O_NONBLOCK` `poll()` bidirectional relay between a guest
+/// `VsockStream` descriptor and a host TCP or Unix stream, with zero `dup()`s
+/// of either descriptor (#1077).
+fn relay_guest_target(guest_fd: std::os::fd::RawFd, target_fd: std::os::fd::RawFd) -> io::Result<()> {
+    relay_guest_target_with(guest_fd, target_fd, TCP_STALL, POST_TARGET_EOF_GRACE)
+}
+
+fn relay_guest_target_with(
+    guest_fd: std::os::fd::RawFd,
+    target_fd: std::os::fd::RawFd,
+    stall: Duration,
+    post_target_eof_grace: Duration,
+) -> io::Result<()> {
+    const CAP: usize = 64 * 1024;
+    set_nonblocking_cloexec(guest_fd)?;
+    set_nonblocking_cloexec(target_fd)?;
+
+    let mut g2t: VecDeque<u8> = VecDeque::with_capacity(CAP);
+    let mut t2g: VecDeque<u8> = VecDeque::with_capacity(CAP);
+    let mut g_eof = false;
+    let mut t_eof = false;
+    let mut g_shut_wr = false;
+    let mut t_shut_wr = false;
+    let mut t_write_closed = false;
+    let mut g2t_stall: Option<Instant> = None;
+    let mut t2g_stall: Option<Instant> = None;
+    let mut t_eof_idle_since: Option<Instant> = None;
+    let mut tmp = [0u8; 32 * 1024];
+
+    loop {
+        if (g_eof || t_write_closed) && g2t.is_empty() && t_eof && t2g.is_empty() {
+            break;
+        }
+        if t_eof && t2g.is_empty() && g2t.is_empty() && !g_eof && !t_write_closed {
+            if t_eof_idle_since.is_none() {
+                t_eof_idle_since = Some(Instant::now());
+            }
+        } else {
+            t_eof_idle_since = None;
+        }
+
+        let mut earliest_rem: Option<Duration> = None;
+        let mut update_rem = |rem: Duration| {
+            earliest_rem = Some(match earliest_rem {
+                Some(cur) => cur.min(rem),
+                None => rem,
+            });
+        };
+        if !t2g.is_empty()
+            && let Some(since) = t2g_stall
+        {
+            update_rem(stall.saturating_sub(since.elapsed()));
+        }
+        if !g2t.is_empty()
+            && !t_write_closed
+            && let Some(since) = g2t_stall
+        {
+            update_rem(stall.saturating_sub(since.elapsed()));
+        }
+        if let Some(since) = t_eof_idle_since {
+            update_rem(post_target_eof_grace.saturating_sub(since.elapsed()));
+        }
+        let timeout_ms: libc::c_int = match earliest_rem {
+            Some(rem) if rem.is_zero() => break,
+            Some(rem) => rem.as_millis().clamp(1, 5_000) as libc::c_int,
+            None => -1,
+        };
+
+        let mut g_ev: libc::c_short = 0;
+        if !g_eof && !t_write_closed && g2t.len() < CAP {
+            g_ev |= libc::POLLIN;
+        }
+        if !t2g.is_empty() {
+            g_ev |= libc::POLLOUT;
+        }
+
+        let mut t_ev: libc::c_short = 0;
+        if !t_eof && t2g.len() < CAP {
+            t_ev |= libc::POLLIN;
+        }
+        if !g2t.is_empty() && !t_write_closed {
+            t_ev |= libc::POLLOUT;
+        }
+
+        if g_ev == 0 && t_ev == 0 {
+            break;
+        }
+
+        let mut fds = [
+            libc::pollfd {
+                fd: if g_ev != 0 { guest_fd } else { -1 },
+                events: g_ev,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: if t_ev != 0 { target_fd } else { -1 },
+                events: t_ev,
+                revents: 0,
+            },
+        ];
+        // SAFETY: polling owned descriptors (or -1 when inactive).
+        let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout_ms) };
+        if n < 0 {
+            let e = io::Error::last_os_error();
+            if e.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            break;
+        }
+
+        let mut guest_dead = false;
+        let mut pushed_g2t = false;
+        let mut pushed_t2g = false;
+
+        if !g_eof && !t_write_closed && g2t.len() < CAP && fds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
+            let before = g2t.len();
+            match drain_nonblock(guest_fd, &mut g2t, CAP, &mut tmp) {
+                Ok(eof) => {
+                    g_eof = eof;
+                    pushed_g2t = g2t.len() > before;
+                }
+                Err(_) => guest_dead = true,
+            }
+        }
+
+        if !t_eof && t2g.len() < CAP && fds[1].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
+            let before = t2g.len();
+            match drain_nonblock(target_fd, &mut t2g, CAP, &mut tmp) {
+                Ok(eof) => {
+                    t_eof = eof;
+                    pushed_t2g = t2g.len() > before;
+                }
+                Err(_) => t_eof = true,
+            }
+        }
+
+        if !g2t.is_empty() && !t_write_closed && (pushed_g2t || fds[1].revents & (libc::POLLOUT | libc::POLLHUP | libc::POLLERR) != 0) {
+            match flush_nonblock(target_fd, &mut g2t, CAP) {
+                Ok(wrote) => {
+                    if g2t.is_empty() {
+                        g2t_stall = None;
+                    } else if wrote > 0 || g2t_stall.is_none() {
+                        g2t_stall = Some(Instant::now());
+                    }
+                }
+                Err(_) => {
+                    t_write_closed = true;
+                    g2t.clear();
+                    g2t_stall = None;
+                }
+            }
+        }
+
+        if !guest_dead && !t2g.is_empty() && (pushed_t2g || fds[0].revents & (libc::POLLOUT | libc::POLLHUP | libc::POLLERR) != 0) {
+            match flush_nonblock(guest_fd, &mut t2g, CAP) {
+                Ok(wrote) => {
+                    if t2g.is_empty() {
+                        t2g_stall = None;
+                    } else if wrote > 0 || t2g_stall.is_none() {
+                        t2g_stall = Some(Instant::now());
+                    }
+                }
+                Err(_) => guest_dead = true,
+            }
+        }
+
+        if guest_dead {
+            break;
+        }
+
+        if pushed_g2t {
+            t_eof_idle_since = None;
+        }
+
+        if g_eof && g2t.is_empty() && !t_shut_wr && !t_write_closed {
+            shutdown_fd(target_fd, libc::SHUT_WR);
+            t_shut_wr = true;
+        }
+        if t_eof && t2g.is_empty() && !g_shut_wr {
+            shutdown_fd(guest_fd, libc::SHUT_WR);
+            g_shut_wr = true;
+        }
+    }
+
+    shutdown_fd(target_fd, libc::SHUT_RDWR);
+    shutdown_fd(guest_fd, libc::SHUT_RDWR);
+    Ok(())
 }
 
 /// Non-blocking drain into `buf` up to `cap`; returns `Ok(true)` on EOF.
@@ -3611,6 +4061,45 @@ mod tests {
         assert!(!loopback_relayed(false, 5432, mirror), "off: a Mac service is refused");
         assert!(loopback_relayed(false, 5050, mirror), "off: Kiri's own mirror still answers builds");
         assert!(!loopback_relayed(false, 5050, |_| false), "off, with no mirror: nothing");
+    }
+
+    /// A published port's socket and wake pipe are close-on-exec, so a child
+    /// started while it is published (the kiri-forge worker) gets no copy, and
+    /// the port and wake pipe close cleanly once the daemon drops them (#1089).
+    #[test]
+    fn a_published_port_is_not_held_by_a_child_started_while_it_was_published() {
+        use std::io::Read;
+        use std::os::fd::AsRawFd;
+        let cloexec = |fd: &std::os::fd::OwnedFd| {
+            // SAFETY: F_GETFD on a descriptor we own.
+            let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFD) };
+            flags >= 0 && flags & libc::FD_CLOEXEC != 0
+        };
+        for (addr, udp) in [("127.0.0.1:0", false), ("127.0.0.1:0", true), ("[::1]:0", false), ("[::1]:0", true)] {
+            let Ok(fd) = super::bind_socket(addr.parse().unwrap(), udp) else { continue };
+            assert!(cloexec(&fd), "{addr} udp={udp}");
+        }
+        #[cfg(target_os = "macos")]
+        for udp in [false, true] {
+            assert!(cloexec(&super::bind_socket_on_if("127.0.0.1:0".parse().unwrap(), udp, true).unwrap()));
+        }
+
+        let (pipe_r, pipe_w) = super::pipe().unwrap();
+        assert!(cloexec(&pipe_r) && cloexec(&pipe_w));
+
+        let fd = super::bind_socket("127.0.0.1:0".parse().unwrap(), false).unwrap();
+        let port = std::net::TcpListener::from(fd.try_clone().unwrap()).local_addr().unwrap().port();
+        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        drop(fd);
+        drop(pipe_w);
+        let again = super::bind_socket(("127.0.0.1:".to_owned() + &port.to_string()).parse().unwrap(), false);
+        let mut pipe_file = std::fs::File::from(pipe_r);
+        let mut buf = [0u8; 1];
+        let eof = pipe_file.read(&mut buf);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(again.is_ok(), "port {port} still held by the child: {:?}", again.err());
+        assert_eq!(eof.unwrap(), 0, "wake pipe write end must not be inherited by child");
     }
 
     /// A Mac server on `::1` only (Node's `localhost`) is reached; one on
@@ -4077,6 +4566,105 @@ mod tests {
             super::host_egress_routes_for(Some("10.254.99.0/24"), false, &[], false),
             vec!["10.254.99.0/24"]
         );
+    }
+
+    #[test]
+    fn a_list_from_windows_answers_without_running_ipconfig() {
+        let probe = || panic!("ipconfig.exe must not run while Windows' list is known");
+        let online = std::sync::Mutex::new(Some(super::KnownHostIps::reported_by_windows(&["192.0.2.50".into()])));
+        assert!(super::lookup_host_ip_in(&online, None, "192.0.2.50".parse().unwrap(), probe));
+        assert!(super::lookup_host_ip_in(&online, None, "127.0.0.1".parse().unwrap(), probe));
+        assert!(!super::lookup_host_ip_in(&online, None, "198.51.100.1".parse().unwrap(), probe));
+
+        // Offline / Airplane-mode laptops report only loopback (or empty); kiri-win's
+        // report is still authoritative and must not trigger an ipconfig.exe probe.
+        for offline_ips in [&["127.0.0.1".to_owned(), "::1".to_owned()][..], &[][..]] {
+            let offline = std::sync::Mutex::new(Some(super::KnownHostIps::reported_by_windows(offline_ips)));
+            assert!(super::lookup_host_ip_in(&offline, None, "127.0.0.1".parse().unwrap(), probe));
+            assert!(super::lookup_host_ip_in(&offline, None, "::1".parse().unwrap(), probe));
+            assert!(!super::lookup_host_ip_in(&offline, None, "172.24.5.99".parse().unwrap(), probe));
+        }
+    }
+
+    #[test]
+    fn persisted_windows_host_ips_round_trip_without_running_ipconfig() {
+        let dir = std::env::temp_dir().join(format!(
+            "kiri-win-host-ips-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let writer = std::sync::Mutex::new(None);
+        super::set_windows_host_ips_in(
+            &writer,
+            Some(&dir),
+            &["192.0.2.50".into(), "[2001:db8::42]%12".into(), "0.0.0.0".into()],
+        );
+        assert!(dir.join("win-host-ips.json").is_file());
+
+        // After a daemon restart (`None` in memory), persisted win-host-ips.json answers directly.
+        let restarted = std::sync::Mutex::new(None);
+        let probe = || panic!("persisted win-host-ips.json must answer without probing ipconfig.exe");
+        assert!(super::lookup_host_ip_in(&restarted, Some(&dir), "192.0.2.50".parse().unwrap(), probe));
+        assert!(super::lookup_host_ip_in(&restarted, Some(&dir), "2001:db8::42".parse().unwrap(), probe));
+        assert!(super::lookup_host_ip_in(&restarted, Some(&dir), "127.0.0.1".parse().unwrap(), probe));
+        assert!(!super::lookup_host_ip_in(&restarted, Some(&dir), "172.24.5.99".parse().unwrap(), probe));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ipconfig_runs_while_windows_has_sent_no_list() {
+        let known = std::sync::Mutex::new(None);
+        let found: std::net::IpAddr = "192.0.2.50".parse().unwrap();
+        assert!(super::lookup_host_ip_in(&known, None, found, || Some([found].into())));
+        // What the probe found is kept: no second run for the same address.
+        assert!(super::lookup_host_ip_in(&known, None, found, || panic!("already known")));
+        assert!(!super::lookup_host_ip_in(&known, None, "198.51.100.1".parse().unwrap(), || None));
+    }
+
+    #[test]
+    fn wsl_interop_guard_skips_ipconfig_when_interop_is_disabled() {
+        let enabled_rule = "enabled\ninterpreter /init\nflags: P\noffset 0\nmagic 4d5a\n";
+        let disabled_rule = "disabled\ninterpreter /init\n";
+        let kiri_wsl_conf = "[boot]\nsystemd = false\n[interop]\n# No Windows binaries in Kiri Linux\nenabled = false\n";
+
+        // Kiri Linux has [interop] enabled = false in /etc/wsl.conf: even when
+        // another WSL distro registered binfmt_misc WSLInterop globally, PE
+        // launch must be skipped rather than waiting 10 s in /init.
+        assert!(!super::wsl_interop_enabled_in(
+            Some(kiri_wsl_conf),
+            &[Some(enabled_rule), None],
+            true,
+            Some(&["1_interop"]),
+        ));
+        for val in ["0", "no", "OFF"] {
+            let conf = format!("[interop]\nenabled = {val}\n");
+            assert!(!super::wsl_interop_enabled_in(Some(&conf), &[Some(enabled_rule)], true, None));
+        }
+
+        // Disabled or missing binfmt_misc handler, or missing interop socket, must also skip.
+        assert!(!super::wsl_interop_enabled_in(None, &[Some(disabled_rule), None], true, Some(&["1_interop"])));
+        assert!(!super::wsl_interop_enabled_in(None, &[None, None], true, Some(&["1_interop"])));
+        assert!(!super::wsl_interop_enabled_in(None, &[Some(enabled_rule)], false, Some(&["other.sock"])));
+        assert!(!super::wsl_interop_enabled_in(None, &[Some(enabled_rule)], false, None));
+
+        // User WSL distro with interop on (via $WSL_INTEROP or /run/WSL/1_interop) permits probing.
+        assert!(super::wsl_interop_enabled_in(
+            Some("[boot]\nsystemd=true\n"),
+            &[Some(enabled_rule), None],
+            false,
+            Some(&["1_interop"]),
+        ));
+        assert!(super::wsl_interop_enabled_in(
+            Some("[interop]\nenabled = true\n"),
+            &[None, Some(enabled_rule)],
+            true,
+            None,
+        ));
     }
 
     #[test]
@@ -5077,5 +5665,340 @@ tcp4       0      0  *.53                   *.*                    LISTEN      1
         assert_eq!(parse_macos_routes_with_tunnels(&[], |_| None, &[p2p]), vec![([0, 0, 0, 0], 0)]);
         let sub = ActiveTunnel { name: "utun8".into(), ip: [100, 64, 1, 5], prefix: 10, peer: None, point_to_point: false };
         assert_eq!(parse_macos_routes_with_tunnels(&[], |_| None, &[sub]), vec![([100, 64, 0, 0], 10)]);
+    }
+
+    fn open_fd_count_for_test() -> usize {
+        #[cfg(target_os = "macos")]
+        let dir = "/dev/fd";
+        #[cfg(not(target_os = "macos"))]
+        let dir = "/proc/self/fd";
+        std::fs::read_dir(dir).map(|it| it.count()).unwrap_or(0)
+    }
+
+    #[test]
+    fn host_bound_and_guest_target_relay_handle_half_close_without_leaking_fds_or_threads() {
+        use sha2::{Digest as _, Sha256};
+        use std::io::{Read as _, Write as _};
+        use std::net::{Shutdown, TcpListener};
+        use std::os::fd::AsRawFd as _;
+        use std::os::unix::net::UnixStream;
+        use std::time::{Duration, Instant};
+
+        // 1. Host server sends EOF-delimited HTTP response and closes first while guest
+        //    keeps its write half open (#1077): relay finishes promptly without hanging!
+        {
+            let srv = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = srv.local_addr().unwrap().port();
+            let srv_t = std::thread::spawn(move || {
+                let (mut conn, _) = srv.accept().unwrap();
+                let mut req = [0u8; 64];
+                let n = conn.read(&mut req).unwrap();
+                assert_eq!(&req[..n], b"GET / HTTP/1.1\r\nHost: host\r\n\r\n");
+                conn.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\npong\n").unwrap();
+                // Server closes first (`drop(conn)`), no Content-Length.
+            });
+
+            let (mut guest_client, guest_server) = UnixStream::pair().unwrap();
+            let mut hdr = [127, 0, 0, 1, 0, 0];
+            hdr[4..].copy_from_slice(&port.to_be_bytes());
+            guest_client.write_all(&hdr).unwrap();
+            guest_client.write_all(b"GET / HTTP/1.1\r\nHost: host\r\n\r\n").unwrap();
+
+            let t0 = Instant::now();
+            let relay_t = std::thread::spawn(move || {
+                super::host_bound_fd(guest_server.as_raw_fd(), |_| false, true, |_| false).unwrap();
+                super::shutdown_fd(guest_server.as_raw_fd(), libc::SHUT_RDWR);
+                drop(guest_server);
+            });
+            // Wait for relay_t BEFORE closing guest_client: old blocking `copy` hung forever here!
+            relay_t.join().unwrap();
+            assert!(t0.elapsed() < Duration::from_secs(2), "host-closes-first relay took {:?}", t0.elapsed());
+            srv_t.join().unwrap();
+
+            let mut resp = String::new();
+            guest_client.read_to_string(&mut resp).unwrap();
+            assert_eq!(resp, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\npong\n");
+            drop(guest_client);
+        }
+
+        // 2. Guest half-closes write first (`nc -N`) against a slow server that replies
+        //    after 3x `POST_TARGET_EOF_GRACE`: receives 100% of delayed response!
+        {
+            let srv = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = srv.local_addr().unwrap().port();
+            let expected: Vec<u8> = (0..131_072usize).map(|i| ((i * 13 + 7) % 251) as u8).collect();
+            let expected_srv = expected.clone();
+            let srv_t = std::thread::spawn(move || {
+                let (mut conn, _) = srv.accept().unwrap();
+                let mut req = Vec::new();
+                conn.read_to_end(&mut req).unwrap();
+                assert_eq!(req, b"request-before-fin\n");
+                std::thread::sleep(Duration::from_millis(160));
+                conn.write_all(&expected_srv).unwrap();
+            });
+
+            let (mut guest_client, guest_server) = UnixStream::pair().unwrap();
+            let relay_t = std::thread::spawn(move || {
+                super::host_bound_fd(guest_server.as_raw_fd(), |_| false, true, |_| false).unwrap();
+                super::shutdown_fd(guest_server.as_raw_fd(), libc::SHUT_RDWR);
+                drop(guest_server);
+            });
+            let mut hdr = [127, 0, 0, 1, 0, 0];
+            hdr[4..].copy_from_slice(&port.to_be_bytes());
+            guest_client.write_all(&hdr).unwrap();
+            guest_client.write_all(b"request-before-fin\n").unwrap();
+            guest_client.shutdown(Shutdown::Write).unwrap();
+
+            let mut got = Vec::new();
+            guest_client.read_to_end(&mut got).unwrap();
+            relay_t.join().unwrap();
+            srv_t.join().unwrap();
+            assert_eq!(got.len(), expected.len());
+            assert_eq!(Sha256::digest(&got), Sha256::digest(&expected));
+        }
+
+        // 3. Server half-closes write early (`shutdown(Write)`) while client actively
+        //    streams an upload across >200 ms: zero truncation of client upload!
+        {
+            let srv = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = srv.local_addr().unwrap().port();
+            let upload: Vec<u8> = (0..262_144usize).map(|i| ((i * 29 + 3) % 253) as u8).collect();
+            let upload_expect = upload.clone();
+            let srv_t = std::thread::spawn(move || {
+                let (mut conn, _) = srv.accept().unwrap();
+                conn.write_all(b"EARLY-BANNER\n").unwrap();
+                conn.shutdown(Shutdown::Write).unwrap();
+                let mut got_up = Vec::new();
+                conn.read_to_end(&mut got_up).unwrap();
+                assert_eq!(got_up.len(), upload_expect.len());
+                assert_eq!(Sha256::digest(&got_up), Sha256::digest(&upload_expect));
+            });
+
+            let (mut guest_client, guest_server) = UnixStream::pair().unwrap();
+            let relay_t = std::thread::spawn(move || {
+                super::host_bound_fd(guest_server.as_raw_fd(), |_| false, true, |_| false).unwrap();
+                super::shutdown_fd(guest_server.as_raw_fd(), libc::SHUT_RDWR);
+                drop(guest_server);
+            });
+            let mut hdr = [127, 0, 0, 1, 0, 0];
+            hdr[4..].copy_from_slice(&port.to_be_bytes());
+            guest_client.write_all(&hdr).unwrap();
+            for chunk in upload.chunks(32768) {
+                guest_client.write_all(chunk).unwrap();
+                std::thread::sleep(Duration::from_millis(3));
+            }
+            guest_client.shutdown(Shutdown::Write).unwrap();
+
+            let mut banner = String::new();
+            guest_client.read_to_string(&mut banner).unwrap();
+            assert_eq!(banner, "EARLY-BANNER\n");
+            relay_t.join().unwrap();
+            srv_t.join().unwrap();
+        }
+
+        // 4. Simultaneous 2 MiB bidirectional transfer preserves exact SHA-256 each way.
+        {
+            const BYTES: usize = 2 * 1024 * 1024;
+            let up_data: Vec<u8> = (0..BYTES).map(|i| ((i * 17 + 11) % 251) as u8).collect();
+            let down_data: Vec<u8> = (0..BYTES).map(|i| ((i * 31 + 5) % 249) as u8).collect();
+            let up_want = Sha256::digest(&up_data);
+            let down_want = Sha256::digest(&down_data);
+
+            let srv = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = srv.local_addr().unwrap().port();
+            let srv_t = std::thread::spawn(move || {
+                let (conn, _) = srv.accept().unwrap();
+                let mut cr = conn.try_clone().unwrap();
+                let mut cw = conn;
+                let writer = std::thread::spawn(move || {
+                    cw.write_all(&down_data).unwrap();
+                    cw.shutdown(Shutdown::Write).unwrap();
+                });
+                let mut got = Vec::with_capacity(BYTES);
+                cr.read_to_end(&mut got).unwrap();
+                writer.join().unwrap();
+                assert_eq!(got.len(), BYTES);
+                assert_eq!(Sha256::digest(&got), up_want);
+            });
+
+            let (guest_client, guest_server) = UnixStream::pair().unwrap();
+            let relay_t = std::thread::spawn(move || {
+                super::host_bound_fd(guest_server.as_raw_fd(), |_| false, true, |_| false).unwrap();
+                super::shutdown_fd(guest_server.as_raw_fd(), libc::SHUT_RDWR);
+                drop(guest_server);
+            });
+            let mut gr = guest_client.try_clone().unwrap();
+            let mut gw = guest_client;
+            let mut hdr = [127, 0, 0, 1, 0, 0];
+            hdr[4..].copy_from_slice(&port.to_be_bytes());
+            gw.write_all(&hdr).unwrap();
+            let uploader = std::thread::spawn(move || {
+                gw.write_all(&up_data).unwrap();
+                gw.shutdown(Shutdown::Write).unwrap();
+            });
+            let mut got_down = Vec::with_capacity(BYTES);
+            gr.read_to_end(&mut got_down).unwrap();
+            uploader.join().unwrap();
+            relay_t.join().unwrap();
+            srv_t.join().unwrap();
+            assert_eq!(got_down.len(), BYTES);
+            assert_eq!(Sha256::digest(&got_down), down_want);
+        }
+
+        // 5. Burst of 64 host-closes-first connections returns open fd count to baseline.
+        {
+            let srv = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = srv.local_addr().unwrap().port();
+            let srv_t = std::thread::spawn(move || {
+                for _ in 0..64 {
+                    let (mut conn, _) = srv.accept().unwrap();
+                    let mut buf = [0u8; 16];
+                    let _ = conn.read(&mut buf);
+                    conn.write_all(b"done\n").unwrap();
+                }
+            });
+
+            let fd_before = open_fd_count_for_test();
+            let mut handles = Vec::with_capacity(64);
+            for _ in 0..64 {
+                handles.push(std::thread::spawn(move || {
+                    let (mut guest_client, guest_server) = UnixStream::pair().unwrap();
+                    let relay = std::thread::spawn(move || {
+                        super::host_bound_fd(guest_server.as_raw_fd(), |_| false, true, |_| false).unwrap();
+                        super::shutdown_fd(guest_server.as_raw_fd(), libc::SHUT_RDWR);
+                        drop(guest_server);
+                    });
+                    let mut hdr = [127, 0, 0, 1, 0, 0];
+                    hdr[4..].copy_from_slice(&port.to_be_bytes());
+                    guest_client.write_all(&hdr).unwrap();
+                    guest_client.write_all(b"hi\n").unwrap();
+                    relay.join().unwrap();
+                    let mut out = String::new();
+                    guest_client.read_to_string(&mut out).unwrap();
+                    assert_eq!(out, "done\n");
+                }));
+            }
+            for h in handles {
+                h.join().unwrap();
+            }
+            srv_t.join().unwrap();
+            let fd_after = open_fd_count_for_test();
+            // Allow small jitter from parallel tests if run together; zero leaked fds from the 64 relays.
+            assert!(
+                fd_after <= fd_before + 4,
+                "open descriptors grew across 64 host-closes-first relays: before={fd_before}, after={fd_after}"
+            );
+        }
+    }
+
+    #[test]
+    fn bound_sockets_set_close_on_exec_and_release_port_across_child_spawn() {
+        use std::net::{SocketAddr, TcpListener};
+        use std::os::fd::AsRawFd;
+
+        let has_cloexec = |fd: std::os::fd::RawFd| unsafe { libc::fcntl(fd, libc::F_GETFD) & libc::FD_CLOEXEC != 0 };
+
+        let tcp4 = super::bind_socket("127.0.0.1:0".parse().unwrap(), false).unwrap();
+        assert!(has_cloexec(tcp4.as_raw_fd()), "TCPv4 listener must carry FD_CLOEXEC");
+        let udp4 = super::bind_socket("127.0.0.1:0".parse().unwrap(), true).unwrap();
+        assert!(has_cloexec(udp4.as_raw_fd()), "UDPv4 socket must carry FD_CLOEXEC");
+
+        if let Ok(tcp6) = super::bind_socket("[::1]:0".parse().unwrap(), false) {
+            assert!(has_cloexec(tcp6.as_raw_fd()), "TCPv6 listener must carry FD_CLOEXEC");
+        }
+        if let Ok(udp6) = super::bind_socket("[::1]:0".parse().unwrap(), true) {
+            assert!(has_cloexec(udp6.as_raw_fd()), "UDPv6 socket must carry FD_CLOEXEC");
+        }
+
+        let (low_fd, _) = super::bind_with_macos_low_loopback("127.0.0.1:0".parse().unwrap(), 0, false, |_| false).unwrap();
+        assert!(has_cloexec(low_fd.as_raw_fd()));
+        let listener = TcpListener::from(low_fd);
+        let port = listener.local_addr().unwrap().port();
+
+        // Spawn a long-lived child while `listener` is bound, drop `listener`,
+        // and confirm `127.0.0.1:<port>` rebinds immediately (#1089).
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        drop(listener);
+        assert!(child.try_wait().unwrap().is_none());
+        let rebound = super::bind_socket(SocketAddr::from(([127, 0, 0, 1], port)), false)
+            .expect("published port must rebind immediately while child process stays alive");
+        drop((rebound, tcp4, udp4));
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn narrower_non_tunnel_lan_prefix_bypasses_broader_tailscale_route() {
+        const RTF_UP: i32 = 0x1;
+        const RTF_GATEWAY: i32 = 0x2;
+        const RTF_HOST: i32 = 0x4;
+        const RTF_STATIC: i32 = 0x800;
+        const RTF_IFSCOPE: i32 = 0x1000000;
+
+        let ifname = |idx: u16| match idx {
+            1 => Some("en0".into()),
+            2 => Some("utun4".into()),
+            3 => Some("lo0".into()),
+            _ => None,
+        };
+
+        // Exact routing layout from #1085: Tailscale advertises `10.0.0.0/12` +
+        // `100.64.0.0/10` on `utun4`, while `en0` carries the local LAN subnet
+        // `10.0.1.0/24` (plus the Mac's own `/32` on `en0` and `lo0`).
+        let mut dump = Vec::new();
+        dump.extend_from_slice(&bsd_rtm(1, RTF_UP | RTF_GATEWAY | RTF_STATIC, [0, 0, 0, 0], Some(&[])));
+        dump.extend_from_slice(&bsd_rtm(2, RTF_UP | RTF_STATIC, [100, 64, 0, 0], Some(&[255, 192])));
+        dump.extend_from_slice(&bsd_rtm(2, RTF_UP | RTF_STATIC, [10, 0, 0, 0], Some(&[255, 240])));
+        dump.extend_from_slice(&bsd_rtm(1, RTF_UP | RTF_STATIC, [10, 0, 1, 0], Some(&[255, 255, 255])));
+        dump.extend_from_slice(&bsd_rtm(1, RTF_UP | RTF_HOST, [10, 0, 1, 5], None));
+        dump.extend_from_slice(&bsd_rtm(3, RTF_UP | RTF_HOST, [100, 100, 1, 2], None));
+        // Secondary interface-scoped route on `en0` (`RTF_IFSCOPE`) and disjoint LAN
+        // `192.168.1.0/24` must NOT produce spurious bypasses.
+        dump.extend_from_slice(&bsd_rtm(1, RTF_UP | RTF_IFSCOPE, [10, 0, 9, 0], Some(&[255, 255, 255])));
+        dump.extend_from_slice(&bsd_rtm(1, RTF_UP | RTF_STATIC, [192, 168, 1, 0], Some(&[255, 255, 255])));
+
+        let plan = super::parse_macos_egress_plan(&dump, ifname, &[]);
+        assert_eq!(plan.tunnel_routes, vec![([100, 64, 0, 0], 10), ([10, 0, 0, 0], 12)]);
+        assert_eq!(plan.bypass_routes, vec![([10, 0, 1, 0], 24)]);
+        assert_eq!(
+            super::host_egress_routes_with_bypass(None, true, false, &plan.tunnel_routes, &plan.bypass_routes, true),
+            vec!["100.64.0.0/10", "10.0.0.0/12", "198.18.0.0/15", "!10.0.1.0/24"]
+        );
+        // When `shared_nat` is disabled or a security NetworkExtension is active,
+        // full `0.0.0.0/0` host egress stays in effect without LAN bypasses.
+        assert_eq!(
+            super::host_egress_routes_with_bypass(None, false, false, &plan.tunnel_routes, &plan.bypass_routes, true),
+            vec!["0.0.0.0/0"]
+        );
+        assert_eq!(
+            super::host_egress_routes_with_bypass(None, true, true, &plan.tunnel_routes, &plan.bypass_routes, true),
+            vec!["0.0.0.0/0"]
+        );
+
+        // If `utun4` also carries an explicit `/32` inside `10.0.1.0/24` (`10.0.1.200/32`),
+        // that `/32` survives collapsing alongside `10.0.0.0/12` and `!10.0.1.0/24`.
+        dump.extend_from_slice(&bsd_rtm(2, RTF_UP | RTF_HOST, [10, 0, 1, 200], None));
+        let plan_with_host = super::parse_macos_egress_plan(&dump, ifname, &[]);
+        assert_eq!(
+            plan_with_host.tunnel_routes,
+            vec![([100, 64, 0, 0], 10), ([10, 0, 0, 0], 12), ([10, 0, 1, 200], 32)]
+        );
+        assert_eq!(plan_with_host.bypass_routes, vec![([10, 0, 1, 0], 24)]);
+        assert_eq!(
+            super::host_egress_routes_with_bypass(None, true, false, &plan_with_host.tunnel_routes, &plan_with_host.bypass_routes, true),
+            vec!["100.64.0.0/10", "10.0.0.0/12", "198.18.0.0/15", "10.0.1.200/32", "!10.0.1.0/24"]
+        );
+
+        // Explicit `KIRI_HOST_EGRESS` CIDR lists also accept `!cidr` exclusions.
+        assert_eq!(
+            super::host_egress_routes_with_bypass(Some("10.0.0.0/12,!10.0.1.0/24"), true, false, &[], &[], true),
+            vec!["10.0.0.0/12", "!10.0.1.0/24"]
+        );
     }
 }

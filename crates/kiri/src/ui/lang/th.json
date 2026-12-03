@@ -39,6 +39,7 @@
   "A single-node cluster (k3s) in one container. It takes about 20 s, longer the first time, while k3s downloads.": "คลัสเตอร์โหนดเดียว (k3s) ในคอนเทนเนอร์เดียว ใช้เวลาราว 20 วินาที ครั้งแรกจะนานกว่าเพราะต้องดาวน์โหลด k3s",
   "A small, fast container runtime.": "รันไทม์คอนเทนเนอร์ที่เล็กและเร็ว",
   "A tiny Linux made only for Kiri, built from Alpine. It stays out of sight and leaves with Kiri.": "Linux ขนาดจิ๋วที่สร้างมาเพื่อ Kiri โดยเฉพาะ สร้างจาก Alpine ทำงานอยู่เบื้องหลังและถูกลบไปพร้อมกับ Kiri",
+  "All changes": "การเปลี่ยนแปลงทั้งหมด",
   "API on {addr}": "API ที่ {addr}",
   "API server": "API server",
   "API server port": "พอร์ต API server",
@@ -113,6 +114,8 @@
   "Build with Kiri": "บิลด์ด้วย Kiri",
   "Build with Kiri.": "บิลด์ด้วย Kiri",
   "Build with Forge": "บิลด์ด้วย Forge",
+  "Got it": "เข้าใจแล้ว",
+  "You're on Kiri {version}.": "คุณกำลังใช้ Kiri {version}",
   "{cmd} makes images with Forge, Kiri's own build engine, instead of BuildKit. BuildKit stays available and takes any build Forge can't do yet.": "{cmd} สร้างอิมเมจด้วย Forge ซึ่งเป็นเอนจินบิลด์ของ Kiri เองแทน BuildKit โดย BuildKit ยังใช้ได้อยู่และรับงานบิลด์ใดๆ ที่ Forge ยังทำไม่ได้",
   "BuildKit starts if it's asleep.": "BuildKit จะเริ่มทำงานหากหลับอยู่",
   "BuildKit {size}": "BuildKit {size}",
@@ -804,6 +807,7 @@
   "Ran": "รันแล้ว",
   "Reachable at {addr}": "เข้าถึงได้ที่ {addr}",
   "Reachable at {url}": "เข้าถึงได้ที่ {url}",
+  "Read more on GitHub ↗": "อ่านเพิ่มเติมที่ GitHub ↗",
   "Read more on runkiri.com ↗": "อ่านเพิ่มเติมที่ runkiri.com ↗",
   "Reading build history…": "กำลังอ่านประวัติการบิลด์…",
   "Reading the image…": "กำลังอ่านอิมเมจ…",
@@ -1796,6 +1800,8 @@
   "This file's name uses {vars}. Kiri uses the folder's name, {name}, so it never puts a secret in a name.": "ชื่อของไฟล์นี้ใช้ {vars} Kiri ใช้ชื่อโฟลเดอร์ {name} เพื่อไม่ใส่ความลับไว้ในชื่อเลย",
   "Kiri doesn't know that action": "Kiri ไม่รู้จักการทำงานนั้น",
   "Kiri can't find this project's compose file.": "Kiri หาไฟล์ compose ของโปรเจกต์นี้ไม่พบ",
+  "Made without a compose file.": "สร้างโดยไม่มีไฟล์ compose",
+  "Logs, Start, Stop and Remove work.": "บันทึก เริ่ม หยุด และลบ ใช้งานได้",
   "ports": "พอร์ต",
   "Newest container created {time}": "คอนเทนเนอร์ล่าสุดสร้างเมื่อ {time}",
   "Compose file": "ไฟล์ Compose",
@@ -2053,5 +2059,8 @@
   "Running containers stay untouched": "คอนเทนเนอร์ที่ทำงานอยู่จะไม่ถูกกระทบ",
   "Not yet installed": "ยังไม่ได้ติดตั้ง",
   "What's new in Kiri Forge {version}": "มีอะไรใหม่ใน Kiri Forge {version}",
-  "Updates in place — no container or Kiri restart needed.": "อัปเดตในที่เดิม — ไม่ต้องรีสตาร์ทคอนเทนเนอร์หรือ Kiri"
+  "Updates in place — no container or Kiri restart needed.": "อัปเดตในที่เดิม — ไม่ต้องรีสตาร์ทคอนเทนเนอร์หรือ Kiri",
+  "Newest first": "ใหม่สุดก่อน",
+  "Oldest first": "เก่าสุดก่อน",
+  "This distro runs the engine.": "ดิสโทรนี้รันเอนจิน"
 }

@@ -56,7 +56,8 @@ mod hostrelay;
 #[cfg_attr(not(windows), allow(dead_code))]
 #[path = "../../kiri/src/dockerctx.rs"]
 mod dockerctx;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod win;
 // The window's USB view, through usbipd-win.
 #[cfg(windows)]
@@ -128,6 +129,9 @@ mod roots;
 mod share;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
+mod announce;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod update;
 // The engine's files put into WSL, and what a docker client is told when
 // the engine there cannot be reached: plain code, tested on any host.
@@ -194,6 +198,23 @@ fn main() -> std::process::ExitCode {
             Ok(()) => std::process::ExitCode::SUCCESS,
             Err(e) => {
                 serve::log(&format!("uninstall: kubectl context: {e}"));
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
+    // Uninstalling, too: remove Kiri-managed CLI plugins from
+    // %USERPROFILE%\.docker\cli-plugins and any legacy Kiri cliPluginsExtraDirs.
+    if std::env::args().any(|a| a == "--uninstall-plugins") {
+        let Some(dir) = dockerctx::docker_dir() else {
+            return std::process::ExitCode::SUCCESS;
+        };
+        let exe = std::env::current_exe().ok();
+        let local = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
+        let plugins = dockerctx::find_windows_cli_plugins(exe.as_deref(), local.as_deref());
+        return match dockerctx::uninstall_windows_cli_plugins(&dir, plugins.as_deref(), local.as_deref()) {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(e) => {
+                serve::log(&format!("uninstall: cli-plugins: {e}"));
                 std::process::ExitCode::FAILURE
             }
         };

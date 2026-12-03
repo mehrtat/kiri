@@ -39,6 +39,7 @@
   "A single-node cluster (k3s) in one container. It takes about 20 s, longer the first time, while k3s downloads.": "Ein Single-Node-Cluster (k3s) in einem Container. Dauert etwa 20 s, beim ersten Mal länger, während k3s lädt.",
   "A small, fast container runtime.": "Eine kleine, schnelle Container-Runtime.",
   "A tiny Linux made only for Kiri, built from Alpine. It stays out of sight and leaves with Kiri.": "Ein winziges Linux nur für Kiri, auf Basis von Alpine. Es bleibt unsichtbar und verschwindet mit Kiri.",
+  "All changes": "Alle Änderungen",
   "API on {addr}": "API auf {addr}",
   "API server": "API-Server",
   "API server port": "API-Server-Port",
@@ -113,6 +114,8 @@
   "Build with Kiri": "Mit Kiri bauen",
   "Build with Kiri.": "Mit Kiri bauen.",
   "Build with Forge": "Mit Forge bauen",
+  "Got it": "Verstanden",
+  "You're on Kiri {version}.": "Du nutzt jetzt Kiri {version}.",
   "{cmd} makes images with Forge, Kiri's own build engine, instead of BuildKit. BuildKit stays available and takes any build Forge can't do yet.": "{cmd} baut Images mit Forge, Kiris eigener Build-Engine, statt mit BuildKit. BuildKit bleibt verfügbar und übernimmt jeden Build, den Forge noch nicht kann.",
   "BuildKit starts if it's asleep.": "BuildKit startet, falls es schläft.",
   "BuildKit {size}": "BuildKit {size}",
@@ -804,6 +807,7 @@
   "Ran": "Ausgeführt",
   "Reachable at {addr}": "Erreichbar unter {addr}",
   "Reachable at {url}": "Erreichbar unter {url}",
+  "Read more on GitHub ↗": "Mehr auf GitHub ↗",
   "Read more on runkiri.com ↗": "Mehr auf runkiri.com ↗",
   "Reading build history…": "Lese Build-Verlauf…",
   "Reading the image…": "Lese das Image…",
@@ -1796,6 +1800,8 @@
   "This file's name uses {vars}. Kiri uses the folder's name, {name}, so it never puts a secret in a name.": "Der Name dieser Datei verwendet {vars}. Kiri verwendet den Namen des Ordners, {name}, damit nie ein Geheimnis in einem Namen steht.",
   "Kiri doesn't know that action": "Kiri kennt diese Aktion nicht",
   "Kiri can't find this project's compose file.": "Kiri findet die Compose-Datei dieses Projekts nicht.",
+  "Made without a compose file.": "Ohne Compose-Datei erstellt.",
+  "Logs, Start, Stop and Remove work.": "Logs, Starten, Stoppen und Entfernen funktionieren.",
   "ports": "Ports",
   "Newest container created {time}": "Neuester Container erstellt {time}",
   "Compose file": "Compose-Datei",
@@ -2053,5 +2059,8 @@
   "Running containers stay untouched": "Laufende Container bleiben unberührt",
   "Not yet installed": "Noch nicht installiert",
   "What's new in Kiri Forge {version}": "Neu in Kiri Forge {version}",
-  "Updates in place — no container or Kiri restart needed.": "Direktes Update — weder Container noch Kiri müssen neu starten."
+  "Updates in place — no container or Kiri restart needed.": "Direktes Update — weder Container noch Kiri müssen neu starten.",
+  "Newest first": "Neueste zuerst",
+  "Oldest first": "Älteste zuerst",
+  "This distro runs the engine.": "Diese Distribution führt die Engine aus."
 }
