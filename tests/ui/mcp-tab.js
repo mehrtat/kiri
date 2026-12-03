@@ -61,6 +61,19 @@ t("the Connection tab keeps the port, the other-computers switch and the token",
   eq(q("[data-mcpset]").map((c) => c.dataset.mcpset).sort(), ["enabled", "network", "read_only"], "switches");
   eq(q("[data-mcpshow]").length, 1, "token");
 });
+t("showing the token leaves the words beside it their width: the token has its own row", () => {
+  click(q('[data-mcptab="connection"]')[0]);
+  const row = () => q("[data-mcpshow]")[0].closest(".pref");
+  kiri.on({ type: "mcp", enabled: true, read_only: true, port: 8765, network: false, running: true, url: "http://127.0.0.1:8765/mcp", token: "a".repeat(64), error: null, tools });
+  const before = row().querySelector(".d").getBoundingClientRect().width;
+  click(q("[data-mcpshow]")[0]);
+  const tokenRow = row(), val = tokenRow.querySelector(".tokenval"), after = tokenRow.querySelector(".d").getBoundingClientRect().width;
+  eq(val.textContent, "a".repeat(64), "the token is shown");
+  if (after < before * 0.9) throw new Error(`the description shrank from ${before} to ${after}`);
+  if (val.getBoundingClientRect().bottom <= tokenRow.querySelector(".d").getBoundingClientRect().bottom - 1) throw new Error("the token is not on its own row");
+  if (val.scrollWidth > val.clientWidth + 1) throw new Error("the token overflows its row");
+  click(q("[data-mcpshow]")[0]);
+});
 t("back on Clients, the list is asked for again", () => {
   sent.length = 0;
   click(q('[data-mcptab="clients"]')[0]);

@@ -1115,6 +1115,8 @@ tr.row:hover td.actions .acts-row { background: linear-gradient(var(--fwd), tran
 .pref { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 20px; align-items: center; padding-bottom: 18px; border-bottom: 1px solid var(--line); }
 .pref .t { font-weight: 600; }
 .pref .d { color: var(--muted); font-size: var(--fs); grid-column: 1; min-width: 0; }
+/* A long value (the MCP token) takes its own row across the whole width: beside the buttons it squeezes the words next to it into a column. */
+.pref .tokenval { grid-column: 1 / -1; min-width: 0; overflow-wrap: anywhere; user-select: all; }
 .pref select { grid-row: 1 / span 2; grid-column: 2; height: 32px; width: 240px; padding: 0 10px; border-radius: 7px; border: 1px solid var(--line);
                background: var(--panel); color: var(--text); font: var(--fs) var(--ui-font); }
 /* Every other <select>: a button and its list (ssOpen); the select stays, hidden. */
@@ -5012,7 +5014,8 @@ function mcpPane() {
     <div class="pref"><span class="t">${tr("Other computers")}</span><span class="d">${tr("Listen on every network interface so an agent on another computer can connect. There is no encryption: the token and every answer cross the network in the clear. Prefer an SSH tunnel.")}</span>
       <span class="pact">${sw("network", tr("Allow other computers"), "")}</span></div>
     <div class="pref"><span class="t">${tr("Token")}</span><span class="d">${tr("Every request must carry it as a bearer token. Anyone who has it can control your containers: keep it private.")}</span>
-      <span class="pact"><span class="mono">${esc(shown)}</span> <button class="btn" data-mcpshow>${ui.mcpShow ? tr("Hide") : tr("Show")}</button>${token ? copyBtn(token, "token") : ""}<button class="btn" data-mcpreset>${tr("New token")}</button></span></div>
+      <span class="pact"><button class="btn" data-mcpshow>${ui.mcpShow ? tr("Hide") : tr("Show")}</button>${token ? copyBtn(token, "token") : ""}<button class="btn" data-mcpreset>${tr("New token")}</button></span>
+      <span class="mono tokenval">${esc(shown)}</span></div>
     ${snippets.map(([label, text]) => `<div class="pref"><span class="t">${esc(label)}</span><pre class="mono" style="white-space:pre-wrap;word-break:break-all;margin:6px 0;user-select:all">${esc(ui.mcpShow ? text : text.split(token).join("•••"))}</pre>${copyBtn(text, "command")}</div>`).join("")}
     <p class="muted">${m.enabled ? (m.running ? tr("Running while this window is open.") : tr("Not running.")) : tr("Off.")}</p>`;
   return `<div class="pane"><h3>MCP</h3>${head}
