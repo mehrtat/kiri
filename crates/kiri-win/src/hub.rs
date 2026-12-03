@@ -138,6 +138,16 @@ fn tags(repo: &str) -> Result<Vec<String>, String> {
     if repo.is_empty() || repo.starts_with('-') || repo.contains("..") || !repo.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-/".contains(&b)) {
         return Err("not a Docker Hub repository name".to_owned());
     }
+    // Through the engine first: Docker Hub's own API is refused where its
+    // registry is (Iran), and the engine goes on to Hub's mirrors then.
+    if let Ok(r) = crate::client::request("GET", &format!("/kiri/hub/tags?repo={}", crate::engine::path_escape(repo)), None)
+        && r.ok()
+    {
+        let tags: Vec<String> = r.json().as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_owned)).collect();
+        if !tags.is_empty() {
+            return Ok(order_tags(tags));
+        }
+    }
     let repo = if repo.contains('/') { repo.to_owned() } else { format!("library/{repo}") };
     let url = format!("https://hub.docker.com/v2/repositories/{repo}/tags?page_size=100&ordering=last_updated");
     let mut cmd = crate::win::tool("curl.exe");
@@ -273,7 +283,7 @@ fn fetch(kind: Kind, key: &str) -> Result<Value, String> {
 /// Answers the page with the cached answer, if any, then with a fresh one
 /// when the cached one is missing or stale. Runs on its own thread.
 pub fn ask(kind: Kind, key: String, emit: fn(String)) {
-    std::thread::spawn(move || {
+    crate::win::spawn_logged("kiri-hub", move || {
         let reply = |items: &Value, error: Option<&str>| json!({"type": "hub", "kind": kind.key(), "key": key, "items": items, "error": error}).to_string();
         let old = cached(kind, &key);
         if let Some((_, items)) = &old {

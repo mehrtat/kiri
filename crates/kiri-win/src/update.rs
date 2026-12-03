@@ -85,6 +85,9 @@ pub struct Release {
     /// The MSI's size, for the progress bar when the server does not say.
     #[serde(default)]
     pub size: u64,
+    /// A big release's announcement, drawn by the window (announce.rs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub announce: Option<serde_json::Value>,
 }
 
 /// Optional build-time 32-byte Ed25519 public key (64 hex characters).
@@ -395,6 +398,17 @@ pub fn latest() -> io::Result<Release> {
         verify_ed25519_with_key(pk, &rel)?;
     }
     Ok(rel)
+}
+
+/// A small file (an announcement's picture), at most `max` bytes.
+#[cfg(windows)]
+pub fn fetch_small(url: &str, max: u64) -> io::Result<Vec<u8>> {
+    // No -L: the address was checked; where a redirect leads was not.
+    let out = curl().args(["-fsS", "--max-time", "20", "--max-filesize", &max.to_string(), "--"]).arg(url).output()?;
+    if !out.status.success() || out.stdout.len() as u64 > max {
+        return Err(io::Error::other(first_line(&out.stderr, "could not fetch the picture")));
+    }
+    Ok(out.stdout)
 }
 
 /// The size the server says the file is, if it says.
@@ -1071,7 +1085,7 @@ fn update_state(state: &str, latest: Option<&str>, error: Option<String>) {
 
 #[cfg(windows)]
 pub fn check_now(manual: bool) {
-    std::thread::spawn(move || {
+    crate::win::spawn_logged("kiri-update-check", move || {
         if !manual {
             catch_up_engine();
         } else if let Some(v) = engine_version()
@@ -1079,7 +1093,7 @@ pub fn check_now(manual: bool) {
         {
             emit(json!({"type": "enginestale", "version": v}).to_string());
         }
-        std::thread::spawn(move || crate::engine::forge_check_bg(manual));
+        crate::win::spawn_logged("kiri-forge-check", move || crate::engine::forge_check_bg(manual));
         feed_check(manual);
     });
     recheck::start(|| {
@@ -1106,15 +1120,17 @@ fn feed_check(manual: bool) {
     }
     recheck::checked();
     match latest() {
-        Ok(r) if newer(&r.version, CURRENT) => {
+        Ok(mut r) if newer(&r.version, CURRENT) => {
+            crate::announce::prepare(&mut r);
             update_state("available", Some(&r.version), None);
             emit(json!({"type": "update", "release": r, "current": CURRENT, "manual": manual}).to_string());
         }
-        Ok(_) => {
+        Ok(r) => {
             update_state("uptodate", None, None);
             if manual {
                 emit(notice("ok", &trf("Kiri {version} is the newest version", &[("version", &CURRENT)])));
             }
+            crate::announce::after_update(r);
         }
         Err(e) => {
             update_state("error", None, Some(e.to_string()));
@@ -1131,7 +1147,7 @@ pub fn download_now() {
         return;
     }
     CANCEL.store(false, Ordering::Relaxed);
-    let _ = std::thread::Builder::new().name("kiri-update".into()).spawn(|| {
+    if !crate::win::spawn_logged("kiri-update", || {
         let result = latest().and_then(|r| {
             let mut last = Instant::now() - Duration::from_secs(1);
             download(
@@ -1152,7 +1168,9 @@ pub fn download_now() {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => r#"{"type":"updatecancelled"}"#.to_owned(),
             Err(e) => json!({"type": "updateerror", "error": e.to_string()}).to_string(),
         });
-    });
+    }) {
+        RUNNING.store(false, Ordering::SeqCst);
+    }
 }
 
 #[cfg(windows)]
@@ -1200,8 +1218,8 @@ pub(crate) fn output_within(cmd: &mut Command, limit: Duration) -> io::Result<st
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
     let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-    let drain = |pipe: Option<Box<dyn Read + Send>>| {
-        std::thread::spawn(move || {
+    let drain = |name: &str, pipe: Option<Box<dyn Read + Send>>| {
+        crate::win::spawn_thread(name, move || {
             let mut buf = Vec::new();
             if let Some(mut r) = pipe {
                 let _ = r.read_to_end(&mut buf);
@@ -1209,8 +1227,23 @@ pub(crate) fn output_within(cmd: &mut Command, limit: Duration) -> io::Result<st
             buf
         })
     };
-    let out_reader = drain(child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
-    let err_reader = drain(child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
+    let out_reader = match drain("kiri-cmd-stdout", child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>)) {
+        Ok(h) => h,
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(e);
+        }
+    };
+    let err_reader = match drain("kiri-cmd-stderr", child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>)) {
+        Ok(h) => h,
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = out_reader.join();
+            return Err(e);
+        }
+    };
     let ms = u32::try_from(limit.as_millis()).unwrap_or(u32::MAX - 1);
     let waited = unsafe { windows_sys::Win32::System::Threading::WaitForSingleObject(child.as_raw_handle() as _, ms) };
     if waited == WAIT_TIMEOUT {
@@ -1259,7 +1292,7 @@ pub fn catch_up_engine() {
 
 #[cfg(windows)]
 pub fn restart_engine_now() {
-    std::thread::spawn(restart_and_report);
+    crate::win::spawn_logged("kiri-engine-restart", restart_and_report);
 }
 
 #[cfg(windows)]

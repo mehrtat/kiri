@@ -118,8 +118,9 @@ impl Arch {
     /// architecture (so `cargo run` and the Apple Silicon build stay as they
     /// were), target/<triple>/<profile> when cross-built.
     fn host_bin(self, root: &Path, profile: Profile) -> PathBuf {
+        let base = target_dir(root);
         let p = profile.dir();
-        if self.native() { root.join("target").join(p).join("kiri") } else { root.join("target").join(self.host_target()).join(p).join("kiri") }
+        if self.native() { base.join(p).join("kiri") } else { base.join(self.host_target()).join(p).join("kiri") }
     }
 
     fn native(self) -> bool {
@@ -214,6 +215,13 @@ fn run(cmd: &mut Command) -> io::Result<()> {
     Ok(())
 }
 
+fn target_dir(root: &Path) -> PathBuf {
+    std::env::var_os("CARGO_TARGET_DIR")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("target"))
+}
+
 fn guest(root: &Path, arch: Arch) -> io::Result<()> {
     let target = arch.guest_target();
     // kiri-init is pure Rust: rust-lld links it against Rust's own musl, as
@@ -223,20 +231,148 @@ fn guest(root: &Path, arch: Arch) -> io::Result<()> {
         .current_dir(root)
         .env("CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER", "rust-lld")
         .args(["build", "--release", "-p", "kiri-init", "--target", target]))?;
-    let init = fs::read(root.join("target").join(target).join("release/kiri-init"))?;
+    let init = fs::read(target_dir(root).join(target).join("release/kiri-init"))?;
+    let tools = guest_fs_tools(root, arch)?;
 
     // Uncompressed on purpose: it is small, and the kernel skips decompression.
     let mut cpio = Cpio::default();
-    for dir in ["dev", "proc", "sys", "run", "tmp", "etc"] {
+    for dir in ["dev", "proc", "sys", "run", "tmp", "etc", "sbin", "lib", "usr", "usr/lib"] {
         cpio.dir(dir);
     }
     // The kernel opens /dev/console for PID 1 before any filesystem is mounted.
     cpio.char_dev("dev/console", 0o600, 5, 1);
     cpio.file("init", 0o755, &init);
+    for (dest, bytes) in &tools {
+        cpio.file(dest, 0o755, bytes);
+    }
     let path = arch.guest_out(root)?.join("initramfs.cpio");
     fs::write(&path, cpio.finish())?;
     println!("{} ({} KiB)", path.display(), fs::metadata(&path)?.len() / 1024);
     Ok(())
+}
+
+/// Fetches, SHA-256 checks and extracts the pinned Alpine `e2fsck`, `resize2fs`
+/// and musl runtime closure for `arch` into `(dest_in_initramfs, bytes)` pairs.
+fn guest_fs_tools(root: &Path, arch: Arch) -> io::Result<Vec<(&'static str, Vec<u8>)>> {
+    let (alpine_arch, pins) = match arch {
+        Arch::Arm64 => ("aarch64", cli_pins::GUEST_FS_TOOLS_AARCH64),
+        Arch::X86_64 => ("x86_64", cli_pins::GUEST_FS_TOOLS_X86_64),
+    };
+    let cache = shared_cli_cache(root)
+        .join(format!("alpine-{}", cli_pins::ALPINE_GUEST_BRANCH))
+        .join(alpine_arch);
+    let mut out = Vec::new();
+    for pin in pins {
+        let apk = fetch(&cache, pin.apk, &cli_pins::alpine_main_apk_url(alpine_arch, pin.apk))?;
+        verify(&apk, pin.sha256)?;
+        let tar_bytes = gunzip_all(&apk)?;
+        for &(src_member, dest) in pin.files {
+            let bytes = tar_extract_file(&tar_bytes, src_member)
+                .ok_or_else(|| io::Error::other(format!("{}: missing member {src_member}", apk.display())))?;
+            out.push((dest, bytes));
+        }
+    }
+    Ok(out)
+}
+
+/// Decompresses all concatenated gzip streams of `path` (such as an Alpine `.apk`).
+fn gunzip_all(path: &Path) -> io::Result<Vec<u8>> {
+    let out = Command::new("gzip").args(["-dc"]).arg(path).output()?;
+    if !out.status.success() {
+        return Err(io::Error::other(format!(
+            "gzip -dc {} failed: {}",
+            path.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    Ok(out.stdout)
+}
+
+/// Extracts a regular file `wanted` from a USTAR/PAX tar byte slice.
+fn tar_extract_file(tar: &[u8], wanted: &str) -> Option<Vec<u8>> {
+    let wanted = wanted.trim_start_matches("./");
+    let mut pos = 0usize;
+    let mut pax_path: Option<String> = None;
+    let mut gnu_long_name: Option<String> = None;
+    while pos + 512 <= tar.len() {
+        let hdr = &tar[pos..pos + 512];
+        pos += 512;
+        if hdr.iter().all(|&b| b == 0) {
+            break;
+        }
+        let size = parse_tar_octal(&hdr[124..136])?;
+        let padded = size.checked_add(511)? & !511;
+        let data = tar.get(pos..pos + size)?;
+        pos = pos.checked_add(padded)?;
+        let typeflag = hdr[156];
+        if typeflag == b'x' {
+            pax_path = parse_pax_path(data);
+            continue;
+        }
+        if typeflag == b'L' {
+            let end = data.iter().position(|&b| b == 0).unwrap_or(data.len());
+            gnu_long_name = std::str::from_utf8(&data[..end]).ok().map(str::to_owned);
+            continue;
+        }
+        if typeflag == b'g' {
+            continue;
+        }
+        let raw_name = pax_path
+            .take()
+            .or_else(|| gnu_long_name.take())
+            .or_else(|| parse_ustar_name(hdr))?;
+        let clean = raw_name.trim_start_matches("./");
+        if matches!(typeflag, 0 | b'0') && clean == wanted {
+            return Some(data.to_vec());
+        }
+    }
+    None
+}
+
+fn parse_tar_octal(field: &[u8]) -> Option<usize> {
+    if field.first().copied() == Some(0x80) {
+        let mut n = 0usize;
+        for &b in &field[1..] {
+            n = n.checked_shl(8)?.checked_add(usize::from(b))?;
+        }
+        return Some(n);
+    }
+    let end = field.iter().position(|&b| b == 0).unwrap_or(field.len());
+    let text = std::str::from_utf8(&field[..end]).ok()?.trim();
+    if text.is_empty() { Some(0) } else { usize::from_str_radix(text, 8).ok() }
+}
+
+fn parse_ustar_name(hdr: &[u8]) -> Option<String> {
+    fn nul_str(b: &[u8]) -> Option<&str> {
+        let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+        std::str::from_utf8(&b[..end]).ok()
+    }
+    let name = nul_str(&hdr[..100])?;
+    let is_ustar = &hdr[257..262] == b"ustar";
+    let prefix = if is_ustar { nul_str(&hdr[345..500])? } else { "" };
+    if prefix.is_empty() {
+        Some(name.to_owned())
+    } else {
+        Some(format!("{prefix}/{name}"))
+    }
+}
+
+fn parse_pax_path(mut data: &[u8]) -> Option<String> {
+    let mut found = None;
+    while !data.is_empty() {
+        let sp = data.iter().position(|&b| b == b' ')?;
+        let len: usize = std::str::from_utf8(&data[..sp]).ok()?.parse().ok()?;
+        if len <= sp + 1 || len > data.len() {
+            break;
+        }
+        let rec = &data[sp + 1..len];
+        let rec = rec.strip_suffix(b"\n").unwrap_or(rec);
+        if let Some(val) = rec.strip_prefix(b"path=") {
+            found = std::str::from_utf8(val).ok().map(str::to_owned);
+        }
+        data = &data[len..];
+    }
+    found
 }
 
 /// The arm64 kernel builds in the cached tree in the `kiri-kbuild` volume;
@@ -284,10 +420,55 @@ fn disk(root: &Path) -> io::Result<()> {
         "-c",
         "set -e; apt-get update -qq >/dev/null && apt-get install -y -qq e2fsprogs >/dev/null; \
          rm -f /out/data.img; truncate -s 64G /out/data.img; \
-         mkfs.ext4 -q -F -m 0 -L kiri-data -E lazy_itable_init=1,lazy_journal_init=1 /out/data.img",
+         mkfs.ext4 -q -F -m 0 -O ^sparse_super2 -L kiri-data -E lazy_itable_init=1,lazy_journal_init=1 /out/data.img",
     ]))?;
-    let meta = fs::metadata(out.join("data.img"))?;
-    println!("{} ({} GiB sparse)", out.join("data.img").display(), meta.len() >> 30);
+    let img = out.join("data.img");
+    verify_ext4_template(&img)?;
+    let meta = fs::metadata(&img)?;
+    println!("{} ({} GiB sparse)", img.display(), meta.len() >> 30);
+    Ok(())
+}
+
+/// Verifies that a freshly formatted `data.img` has a clean ext4 superblock
+/// with `resize_inode` enabled and `sparse_super2` disabled (so both offline
+/// `resize2fs` and online `EXT4_IOC_RESIZE_FS` work).
+fn verify_ext4_template(path: &Path) -> io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = fs::File::open(path)?;
+    f.seek(SeekFrom::Start(1024))?;
+    let mut sb = [0u8; 1024];
+    f.read_exact(&mut sb)?;
+    check_ext4_template_superblock(&sb, path)
+}
+
+fn check_ext4_template_superblock(sb: &[u8; 1024], path: &Path) -> io::Result<()> {
+    let magic = u16::from_le_bytes([sb[0x38], sb[0x39]]);
+    if magic != 0xEF53 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{}: unexpected ext4 superblock magic 0x{magic:04x}", path.display()),
+        ));
+    }
+    let state = u16::from_le_bytes([sb[0x3a], sb[0x3b]]);
+    if state & 0x0002 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{}: ext4 template superblock has error state 0x{state:04x}", path.display()),
+        ));
+    }
+    let compat = u32::from_le_bytes([sb[0x5c], sb[0x5d], sb[0x5e], sb[0x5f]]);
+    if compat & 0x0200 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{}: ext4 template must not enable sparse_super2 (compat 0x{compat:08x})", path.display()),
+        ));
+    }
+    if compat & 0x0010 == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{}: ext4 template is missing resize_inode (compat 0x{compat:08x})", path.display()),
+        ));
+    }
     Ok(())
 }
 
@@ -835,6 +1016,7 @@ fn ensure_pinned_forge(root: &Path, pair: &str, pin: (&str, &str)) -> io::Result
 /// target/lite/Kiri.app, without the docker CLI, Compose and buildx, which
 /// Kiri Lite downloads on first launch (src/tools.rs).
 fn app(root: &Path, arch: Arch, lite: bool, profile: Profile) -> io::Result<PathBuf> {
+    guest(root, arch)?;
     host(root, arch, profile)?;
     let version = env!("CARGO_PKG_VERSION");
     // Info.plist's versions are numbers only: a test build's 0.1.8-dev.42 is 0.1.8 there.
@@ -1143,9 +1325,140 @@ fn json_escape(s: &str) -> String {
     out
 }
 
+/// A release's announcement as the feed carries it: the file's JSON object,
+/// as written. It is checked to be whole JSON first: the feed is one JSON
+/// file, and a broken announcement would break updates for everyone.
+fn announce_json(text: &str) -> Result<&str, String> {
+    let t = text.trim();
+    let b = t.as_bytes();
+    if b.first() != Some(&b'{') {
+        return Err("an announcement is a JSON object".into());
+    }
+    let end = json_value(b, 0, 0)?;
+    if end != b.len() {
+        return Err(format!("text after the JSON object, at byte {end}"));
+    }
+    if !(t.contains("\"blocks\"") && (t.contains("\"narrow\"") || t.contains("\"wide\""))) {
+        return Err("an announcement has \"style\" (\"narrow\" or \"wide\") and \"blocks\"".into());
+    }
+    Ok(t)
+}
+
+/// Reads one JSON value starting at `i` and returns where it ends. xtask has
+/// no dependencies, so this is the whole reader: enough to say the text is
+/// JSON, nothing more.
+fn json_value(b: &[u8], i: usize, depth: usize) -> Result<usize, String> {
+    let ws = |mut i: usize| {
+        while b.get(i).is_some_and(|c| b" \t\r\n".contains(c)) {
+            i += 1;
+        }
+        i
+    };
+    let bad = |i: usize| format!("not JSON at byte {i}");
+    if depth > 32 {
+        return Err("nested too deep".into());
+    }
+    let i = ws(i);
+    match b.get(i) {
+        Some(b'{') | Some(b'[') => {
+            let (object, close) = (b[i] == b'{', if b[i] == b'{' { b'}' } else { b']' });
+            let mut j = ws(i + 1);
+            if b.get(j) == Some(&close) {
+                return Ok(j + 1);
+            }
+            loop {
+                if object {
+                    if b.get(j) != Some(&b'"') {
+                        return Err(bad(j));
+                    }
+                    j = ws(json_value(b, j, depth + 1)?);
+                    if b.get(j) != Some(&b':') {
+                        return Err(bad(j));
+                    }
+                    j += 1;
+                }
+                j = ws(json_value(b, j, depth + 1)?);
+                match b.get(j) {
+                    Some(b',') => j = ws(j + 1),
+                    Some(c) if *c == close => return Ok(j + 1),
+                    _ => return Err(bad(j)),
+                }
+            }
+        }
+        Some(b'"') => {
+            let mut j = i + 1;
+            loop {
+                match b.get(j) {
+                    Some(b'"') => return Ok(j + 1),
+                    Some(b'\\') => match b.get(j + 1) {
+                        Some(b'u') if b.get(j + 2..j + 6).is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit)) => j += 6,
+                        Some(c) if b"\"\\/bfnrt".contains(c) => j += 2,
+                        _ => return Err(bad(j)),
+                    },
+                    Some(c) if *c >= 0x20 => j += 1,
+                    _ => return Err(bad(j)),
+                }
+            }
+        }
+        Some(_) => {
+            for word in [&b"true"[..], b"false", b"null"] {
+                if b[i..].starts_with(word) {
+                    return Ok(i + word.len());
+                }
+            }
+            let mut j = i + usize::from(b[i] == b'-');
+            let digits = |mut j: usize| {
+                let from = j;
+                while b.get(j).is_some_and(u8::is_ascii_digit) {
+                    j += 1;
+                }
+                (j > from).then_some(j)
+            };
+            j = digits(j).ok_or_else(|| bad(i))?;
+            if b.get(j) == Some(&b'.') {
+                j = digits(j + 1).ok_or_else(|| bad(j))?;
+            }
+            if b.get(j).is_some_and(|c| *c == b'e' || *c == b'E') {
+                let k = j + 1 + usize::from(b.get(j + 1).is_some_and(|c| *c == b'+' || *c == b'-'));
+                j = digits(k).ok_or_else(|| bad(j))?;
+            }
+            Ok(j)
+        }
+        None => Err(bad(i)),
+    }
+}
+
+#[cfg(test)]
+mod announce_tests {
+    use super::announce_json;
+
+    #[test]
+    fn an_announcement_is_whole_json_with_a_style_and_blocks() {
+        let good = r#" {"style": "wide", "blocks": [{"type": "title", "text": "Kiri \"Forge\" \u00d7 2"}, {"type": "figures", "items": [{"value": "23×", "n": -1.5e3, "ok": true, "x": null}]}, []]} "#;
+        assert_eq!(announce_json(good).unwrap(), good.trim());
+        for bad in [
+            "",
+            "[]",
+            r#"{"style": "wide", "blocks": [}"#,
+            r#"{"style": "wide", "blocks": [1,]}"#,
+            r#"{"style": "wide", "blocks": []} trailing"#,
+            r#"{"style": "wide", "blocks": ["unclosed]}"#,
+            r#"{"style": "wide", "blocks": ["bad \x escape"]}"#,
+            r#"{"style": "wide" "blocks": []}"#,
+            r#"{"style": "loud", "blocks": []}"#,
+            r#"{"style": "wide"}"#,
+        ] {
+            assert!(announce_json(bad).is_err(), "{bad}");
+        }
+    }
+}
+
 /// What's new, for a feed (Mac's and Windows'): KIRI_RELEASE_NOTES names a
 /// Markdown file ("## New", "- a line") shown in the window's What's new;
-/// KIRI_RELEASE_NOTES_URL a runkiri.com page. Empty when neither is set.
+/// KIRI_RELEASE_NOTES_URL a runkiri.com page or the release on GitHub;
+/// KIRI_RELEASE_ANNOUNCE a JSON file, a big release's announcement (`style`
+/// "narrow" or "wide", and `blocks`: crates/kiri/src/ui/announce.rs). Empty
+/// when none is set.
 fn feed_notes() -> io::Result<String> {
     let mut extra = String::new();
     if let Ok(path) = std::env::var("KIRI_RELEASE_NOTES") {
@@ -1153,6 +1466,9 @@ fn feed_notes() -> io::Result<String> {
     }
     if let Ok(url) = std::env::var("KIRI_RELEASE_NOTES_URL") {
         extra += &format!(",\"notes_url\":\"{}\"", json_escape(&url));
+    }
+    if let Ok(path) = std::env::var("KIRI_RELEASE_ANNOUNCE") {
+        extra += &format!(",\"announce\":{}", announce_json(&fs::read_to_string(&path)?).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{path}: {e}")))?);
     }
     Ok(extra)
 }
@@ -1243,17 +1559,17 @@ mod tests {
     #[test]
     fn pinned_forge_urls_and_checksums_cover_all_targets() {
         let cases = [
-            ("darwin-arm64", cli_pins::FORGE_DARWIN_ARM64, "d8bd12ad8efa913c5cd058a48cc2b273b49e1602e58b2b05aa6ac7f781fd9c94"),
-            ("darwin-x86_64", cli_pins::FORGE_DARWIN_X86_64, "f66251c9afee2067d6a17b0c1895d059d478356d6e99ebe6876f94417d6e9e59"),
-            ("linux-aarch64", cli_pins::FORGE_LINUX_AARCH64, "90e77f671566ad8737f4d5195bd38469145befb837009268d8b95a0fbd2c10cf"),
-            ("linux-x86_64", cli_pins::FORGE_LINUX_X86_64, "7874f2d3ef8bd0caf42c553f899313f73a13792bd6fe8cee86cdeda424bf308e"),
+            ("darwin-arm64", cli_pins::FORGE_DARWIN_ARM64, "4adf4d9d83c18d215920472f382714bd8b70d7d98c65431609eb92343ce8f89d"),
+            ("darwin-x86_64", cli_pins::FORGE_DARWIN_X86_64, "a86c30b349ca3e3be6fed2bcbf4f95a0cc464cf5372b0772a74e4b9858a85925"),
+            ("linux-aarch64", cli_pins::FORGE_LINUX_AARCH64, "93c9314e678a431f8c911bfcdd9fd6ad143089292e3d2357b6136debb472bfa9"),
+            ("linux-x86_64", cli_pins::FORGE_LINUX_X86_64, "b8da0457c4dc5a3d794327e71e8974d0600aa0e225f66ed68c28dc590dbf7ae7"),
         ];
         for (pair, (ver, sum), want_sum) in cases {
-            assert_eq!(ver, "0.1.0");
+            assert_eq!(ver, "0.1.1");
             assert_eq!(sum, want_sum);
             assert_eq!(
                 cli_pins::forge_url(ver, pair),
-                format!("https://download.runkiri.com/forge/0.1.0/kiri-forge-0.1.0-{pair}.tar.gz")
+                format!("https://download.runkiri.com/forge/0.1.1/kiri-forge-0.1.1-{pair}.tar.gz")
             );
         }
     }
@@ -1287,5 +1603,59 @@ mod tests {
         assert!(!tgz.exists());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn guest_apk_pins_and_tar_extractor_cover_both_architectures() {
+        for (arch, pins) in [("aarch64", cli_pins::GUEST_FS_TOOLS_AARCH64), ("x86_64", cli_pins::GUEST_FS_TOOLS_X86_64)] {
+            let mut dests = Vec::new();
+            for pin in pins {
+                assert_eq!(pin.sha256.len(), 64, "{arch}: {}", pin.apk);
+                assert!(pin.sha256.bytes().all(|b| b.is_ascii_hexdigit()), "{arch}: {}", pin.apk);
+                let url = cli_pins::alpine_main_apk_url(arch, pin.apk);
+                assert!(url.starts_with("https://dl-cdn.alpinelinux.org/alpine/v3.24/main/"));
+                for &(_, dest) in pin.files {
+                    dests.push(dest);
+                }
+            }
+            assert!(dests.contains(&"sbin/e2fsck"));
+            assert!(dests.contains(&"sbin/resize2fs"));
+        }
+
+        let dir = std::env::temp_dir().join(format!("kiri-xtask-apk-tar-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("stage/sbin")).unwrap();
+        fs::write(dir.join("stage/sbin/e2fsck"), b"fake-e2fsck-binary").unwrap();
+        let tgz = dir.join("sample.tar.gz");
+        run(Command::new("tar").args(["-czf"]).arg(&tgz).arg("-C").arg(dir.join("stage")).arg("sbin/e2fsck")).unwrap();
+        let raw_tar = gunzip_all(&tgz).unwrap();
+        assert_eq!(tar_extract_file(&raw_tar, "sbin/e2fsck").as_deref(), Some(&b"fake-e2fsck-binary"[..]));
+        assert_eq!(tar_extract_file(&raw_tar, "sbin/missing"), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ext4_template_superblock_validator_checks_magic_state_and_features() {
+        let p = Path::new("data.img");
+        let mut sb = [0u8; 1024];
+        assert!(check_ext4_template_superblock(&sb, p).is_err(), "bad magic rejected");
+
+        sb[0x38..0x3a].copy_from_slice(&0xEF53u16.to_le_bytes());
+        sb[0x3a..0x3c].copy_from_slice(&0x0001u16.to_le_bytes());
+        sb[0x5c..0x60].copy_from_slice(&0x0010u32.to_le_bytes());
+        check_ext4_template_superblock(&sb, p).unwrap();
+
+        // sparse_super2 (0x0200) must be rejected.
+        sb[0x5c..0x60].copy_from_slice(&(0x0010u32 | 0x0200u32).to_le_bytes());
+        assert!(check_ext4_template_superblock(&sb, p).is_err());
+
+        // Missing resize_inode (0x0010) must be rejected.
+        sb[0x5c..0x60].copy_from_slice(&0u32.to_le_bytes());
+        assert!(check_ext4_template_superblock(&sb, p).is_err());
+
+        // Error state (0x0002) must be rejected.
+        sb[0x5c..0x60].copy_from_slice(&0x0010u32.to_le_bytes());
+        sb[0x3a..0x3c].copy_from_slice(&0x0003u16.to_le_bytes());
+        assert!(check_ext4_template_superblock(&sb, p).is_err());
     }
 }

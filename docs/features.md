@@ -178,7 +178,11 @@ Apple silicon and Intel Macs (macOS 14+), Windows 10 and 11 (x86-64 and Arm, thr
   alone (`kiri machine delete` removes it)
 - **The app**: `cargo xtask app` builds `Kiri.app` with the `docker` CLI,
   Compose and buildx inside; opening it runs `kiri setup` (docker context,
-  LaunchAgent, build builder) and the window; `kiri update` installs new
+  LaunchAgent, build builder, and linking Compose and buildx into
+  `~/.docker/cli-plugins` only when no plugin of that name is already
+  installed, leaving other engines' plugins untouched and removing any earlier
+  Kiri entry from `cliPluginsExtraDirs`; `kiri setup --uninstall` removes
+  Kiri's plugin links) and the window; `kiri update` installs new
   releases after checking their SHA-256 and signature
 - **Linux hosts**: the same `kiri` with no VM — the agent runs on the host's
   kernel (`cargo xtask linux`, `contrib/linux/kiri.service`); arm64 and
@@ -299,3 +303,15 @@ To trust a private certificate authority at a Kiri Share edge only, set `KIRI_SH
   to BuildKit for now, with a line saying why. Everything else is built
   by Forge as before. Forge will fetch git addresses itself in a later
   release.
+
+- **Linux: a stale user fontconfig cache (`~/.cache/fontconfig`) can stall
+  WebKit2GTK on first window launch.** On some Ubuntu-based desktops, stale
+  `~/.cache/fontconfig/*.cache-*` files cause WebKit2GTK's `WebKitWebProcess`
+  to spin in user space before first paint. If the local window page has not
+  loaded after 5 seconds while `~/.cache/fontconfig` is populated, `kiri ui`
+  logs a warning to `~/.kiri/logs/ui.log`, records a bypass stamp, and
+  restarts the window with an isolated cache in `~/.kiri/cache/ui` without
+  deleting your files (`kiri doctor` notes the active bypass). Run
+  `fc-cache -rf` (or move `~/.cache/fontconfig` aside) to rebuild your user
+  fontconfig cache for all desktop apps; Kiri retires the bypass automatically
+  once the cache changes.

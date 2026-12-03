@@ -643,10 +643,38 @@ pub fn cwd_inside_root() -> bool {
 /// Writes `msg` straight to `fd` and exits without unwinding or running any
 /// destructors. Only for the child between clone and exec.
 pub fn child_fail(fd: RawFd, what: &str, err: io::Error) -> ! {
-    let msg = format!("kiri: cannot start container: {}\n", one_line(&format!("{what}: {err}")));
+    let body = if what.is_empty() { err.to_string() } else { format!("{what}: {err}") };
+    let msg = format!("kiri: cannot start container: {}\n", one_line(&body));
     // SAFETY: writing a valid buffer to a descriptor we hold, then exiting.
     unsafe {
         libc::write(fd, msg.as_ptr().cast(), msg.len());
+        libc::_exit(127)
+    }
+}
+
+/// What a child says, before its exec, of a start Docker refuses with an
+/// error from the request itself (a user that names no entry; a container
+/// whose command is not found): the reason follows, worded as Docker words
+/// it, and the daemon's error is that reason alone. Nothing of it reaches
+/// the program's streams.
+pub const START_REFUSED: &str = "kiri: start refused: ";
+
+/// What runc puts before the reason a container's program could not be
+/// started.
+pub const CANNOT_START_PROCESS: &str = "unable to start container process: ";
+
+/// Reports a start Docker refuses (see `START_REFUSED`) on `fd` and exits
+/// 127. `fallback`: where to report it, as `child_fail` does, when nobody
+/// reads `fd` any more (the agent stopped waiting for this exec). Only for
+/// the child between clone and exec.
+pub fn child_refuse(fd: RawFd, why: &str, fallback: RawFd) -> ! {
+    let msg = format!("{START_REFUSED}{}\n", one_line(why));
+    // SAFETY: writing a valid buffer to descriptors we hold, then exiting.
+    unsafe {
+        if libc::write(fd, msg.as_ptr().cast(), msg.len()) < 0 && fallback != fd {
+            let msg = format!("kiri: cannot start container: {}\n", one_line(why));
+            libc::write(fallback, msg.as_ptr().cast(), msg.len());
+        }
         libc::_exit(127)
     }
 }

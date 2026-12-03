@@ -39,6 +39,7 @@
   "A single-node cluster (k3s) in one container. It takes about 20 s, longer the first time, while k3s downloads.": "Një klaster me një nyjë (k3s) në një kontejner. Zgjat rreth 20 s, më shumë herën e parë, ndërsa shkarkohet k3s.",
   "A small, fast container runtime.": "Një runtime kontejnerësh i vogël dhe i shpejtë.",
   "A tiny Linux made only for Kiri, built from Alpine. It stays out of sight and leaves with Kiri.": "Një Linux i vockël i bërë vetëm për Kiri, i ndërtuar nga Alpine. Rri i padukshëm dhe largohet bashkë me Kiri.",
+  "All changes": "Të gjitha ndryshimet",
   "API on {addr}": "API në {addr}",
   "API server": "Serveri API",
   "API server port": "Porta e serverit API",
@@ -113,6 +114,8 @@
   "Build with Kiri": "Ndërto me Kiri",
   "Build with Kiri.": "Ndërto me Kiri.",
   "Build with Forge": "Ndërto me Forge",
+  "Got it": "E kuptova",
+  "You're on Kiri {version}.": "Po përdorni Kiri {version}.",
   "{cmd} makes images with Forge, Kiri's own build engine, instead of BuildKit. BuildKit stays available and takes any build Forge can't do yet.": "{cmd} krijon imazhe me Forge, motorin e vetë Kiri për ndërtim, në vend të BuildKit. BuildKit mbetet i disponueshëm dhe merr çdo ndërtim që Forge nuk mund ta bëjë ende.",
   "BuildKit starts if it's asleep.": "BuildKit niset nëse është në gjumë.",
   "BuildKit {size}": "BuildKit {size}",
@@ -804,6 +807,7 @@
   "Ran": "U ekzekutua",
   "Reachable at {addr}": "E arritshme në {addr}",
   "Reachable at {url}": "E arritshme në {url}",
+  "Read more on GitHub ↗": "Lexoni më shumë në GitHub ↗",
   "Read more on runkiri.com ↗": "Lexoni më shumë në runkiri.com ↗",
   "Reading build history…": "Po lexohet historiku i ndërtimeve…",
   "Reading the image…": "Po lexohet imazhi…",
@@ -1796,6 +1800,8 @@
   "This file's name uses {vars}. Kiri uses the folder's name, {name}, so it never puts a secret in a name.": "Emri i këtij skedari përdor {vars}. Kiri përdor emrin e dosjes, {name}, që të mos vërë kurrë një sekret në një emër.",
   "Kiri doesn't know that action": "Kiri nuk e njeh këtë veprim",
   "Kiri can't find this project's compose file.": "Kiri nuk e gjen skedarin compose të këtij projekti.",
+  "Made without a compose file.": "Krijuar pa skedar compose.",
+  "Logs, Start, Stop and Remove work.": "Regjistrat, Nis, Ndalo dhe Hiq funksionojnë.",
   "ports": "portat",
   "Newest container created {time}": "Kontejneri më i ri u krijua {time}",
   "Compose file": "Skedari Compose",
@@ -2053,5 +2059,8 @@
   "Running containers stay untouched": "Kontejnerët aktivë nuk preken",
   "Not yet installed": "Ende i painstaluar",
   "What's new in Kiri Forge {version}": "Çfarë ka të re në Kiri Forge {version}",
-  "Updates in place — no container or Kiri restart needed.": "Përditësohet në vend — nuk ka nevojë të rinisen kontejnerët apo Kiri."
+  "Updates in place — no container or Kiri restart needed.": "Përditësohet në vend — nuk ka nevojë të rinisen kontejnerët apo Kiri.",
+  "Newest first": "Më të rejat në krye",
+  "Oldest first": "Më të vjetrat në krye",
+  "This distro runs the engine.": "Kjo shpërndarje ekzekuton motorin."
 }

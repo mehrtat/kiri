@@ -751,6 +751,8 @@ tr.warnrow .name > div:last-child { min-width: 0; } tr.warnrow :is(.wtitle, .sub
 .dhead .kbadge { inset-inline-end: -3px; bottom: -3px; }
 /* A digest in a name: set back, short; the whole one in its title. */
 .dg { color: var(--muted); font-weight: 400; } .dg .mono { font-size: .85em; }
+/* An ID standing where a name would (an image with no tag): mono and medium, never the heading's bold. */
+.idname { font: 500 .92em var(--mono-font); letter-spacing: 0; }
 .dhead .spacer { flex: 1; }
 .crumb { display: inline-flex; gap: 8px; align-items: baseline; color: var(--faint); }
 .crumb button { border: 0; background: none; color: var(--blue-light); font: inherit; padding: 0; cursor: pointer; }
@@ -1743,6 +1745,66 @@ tr.row:hover td.actions .acts-row { background: linear-gradient(var(--fwd), tran
 .wn-group li { position: relative; padding-inline-start: 30px; margin: 0; line-height: 1.45; animation: wn-line .2s ease-out both; animation-delay: calc(var(--i) * 15ms); }
 .wn-group li::before { content: ""; position: absolute; inset-inline-start: 10px; top: .62em; width: 4px; height: 4px; border-radius: 50%; background: var(--faint); }
 .wn-group code { font: var(--fs-small) var(--mono-font); padding: 1px 5px; border-radius: 4px; background: var(--raised); border: 1px solid var(--line); }
+/* A release's headline feature: its own panel above the lists, from a "## Featured: <title>" section in the notes. */
+.wn-feat { margin: 10px 0 2px; padding: 14px 14px 12px; border: 1px solid color-mix(in srgb, var(--moss) 34%, var(--line)); border-radius: 12px;
+           background: radial-gradient(130% 150% at 100% 0%, color-mix(in srgb, var(--moss) 13%, transparent), transparent 62%), var(--raised); }
+.wn-feat-t { display: flex; align-items: center; gap: 8px; font-size: var(--fs-head); font-weight: 650; letter-spacing: -.01em; line-height: 1.25; }
+.wn-feat-t i { flex: none; width: 22px; height: 22px; border-radius: 7px; display: grid; place-items: center; color: var(--moss); background: color-mix(in srgb, var(--moss) 16%, transparent); }
+.wn-feat-t svg { width: 14px; height: 14px; fill: currentColor; }
+.wn-feat p { color: var(--muted); line-height: 1.45; margin-top: 7px; }
+.wn-feat code, .wn-intro code { font: var(--fs-small) var(--mono-font); padding: 1px 5px; border-radius: 4px; background: var(--panel); border: 1px solid var(--line); }
+.wn-figs { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); margin-top: 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); }
+.wn-fig { display: grid; gap: 3px; padding: 9px 12px; min-width: 0; }
+.wn-fig + .wn-fig { border-inline-start: 1px solid var(--line); }
+.wn-fig .v { font: var(--fs-small) var(--mono-font); color: var(--muted); white-space: nowrap; }
+.wn-fig .v b { font-size: var(--fs-title); font-weight: 700; letter-spacing: -.02em; color: #E0B420; margin-inline-end: 4px; }
+.wn-fig .l { font-size: var(--fs-small); color: var(--text); line-height: 1.3; }
+@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) .wn-fig .v b { color: #8A6A00; } }
+:root[data-theme="light"] .wn-fig .v b { color: #8A6A00; }
+.wn-fignote { margin-top: 8px; color: var(--faint); font-size: var(--fs-small); line-height: 1.4; }
+.wn-intro { color: var(--muted); line-height: 1.45; margin: 0 0 8px; }
+.wn-feat-t i.mark svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+/* Under the figures: the command to try, and a link to the feature's page on runkiri.com. */
+.wn-try { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; margin-top: 10px; }
+.wn-try .lbl { color: var(--faint); font-size: var(--fs-small); }
+.wn-try .cmd { display: inline-flex; align-items: center; gap: 7px; font: var(--fs-small) var(--mono-font); padding: 5px 10px; border-radius: 7px; background: var(--panel); border: 1px solid var(--line); color: var(--text); }
+.wn-try .cmd::before { content: "$"; color: var(--moss); }
+.wn-try .more { margin-inline-start: auto; background: none; border: 0; padding: 0; color: var(--blue-light); font: inherit; font-size: var(--fs-small); cursor: pointer; }
+.wn-try .more:hover { text-decoration: underline; }
+/* A release's announcement (the feed's `announce`): narrow is a poster on the card, wide a sheet of its own. */
+.wn-poster { display: block; flex: none; width: 100%; height: auto; max-height: 300px; object-fit: cover; border-bottom: 1px solid var(--line); background: #0B0F13; }
+.wn-wide { position: relative; width: min(880px, calc(100% - 48px)); }
+.wn-wide .wn-poster { max-height: min(60vh, 500px); object-fit: contain; }
+.wn-wide > .close { position: absolute; z-index: 1; top: 12px; inset-inline-end: 12px; width: 28px; height: 28px; border: 0; border-radius: 50%; display: grid; place-items: center;
+  background: rgba(15, 20, 25, .62); color: #F2F0EB; cursor: pointer; }
+.wn-wide > .close:hover { background: rgba(15, 20, 25, .85); }
+.wn-ann { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px 30px; padding: 20px 24px 22px; overflow-y: auto; }
+.wn-ann.two { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); align-items: start; }
+.wn-ann .col { display: grid; gap: 10px; align-content: start; min-width: 0; }
+.wn-ann-k { font-size: var(--fs-small); font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--sun-text); }
+.wn-ann-t { font-size: var(--fs-title); line-height: 1.15; letter-spacing: -.015em; font-weight: 680; text-wrap: balance; }
+.wn-ann p { color: var(--muted); line-height: 1.5; }
+.wn-ann code { font: var(--fs-small) var(--mono-font); padding: 1px 5px; border-radius: 4px; background: var(--raised); border: 1px solid var(--line); }
+.wn-ann .wn-figs, .wn-ann .wn-try, .wn-ann .wn-fignote { margin-top: 0; }
+.wn-ann .wn-try .more { margin-inline-start: 0; }
+.wn-ann-l { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.wn-ann-l li { position: relative; padding-inline-start: 16px; color: var(--muted); line-height: 1.45; }
+.wn-ann-l li::before { content: ""; position: absolute; inset-inline-start: 2px; top: .6em; width: 5px; height: 5px; border-radius: 50%; background: #E0B420; }
+.wn-wide .wn-fig .v b { display: block; margin: 2px 0 0; }
+.wn-ann.narrow { padding: 14px 0 12px; gap: 10px; overflow: visible; border-bottom: 1px solid var(--line); }
+.wn-ann.narrow .wn-ann-t { font-size: var(--fs-head); }
+.wn-links { display: flex; align-items: center; gap: 16px; margin-inline-end: auto; }
+.wn-foot .wn-links .more { margin: 0; }
+.wn-back { justify-self: start; background: none; border: 0; padding: 10px 0 0; color: var(--blue-light); font: inherit; cursor: pointer; }
+.wn-back:hover { text-decoration: underline; }
+.wn-links .more svg, .wn-try .more svg { width: 14px; height: 14px; fill: currentColor; vertical-align: -2.5px; margin-inline-end: 5px; }
+@media (max-width: 720px) { .wn-ann.two { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 520px) {
+  .wn-foot { flex-wrap: wrap; }
+  .wn-figs { grid-auto-flow: row; }
+  .wn-fig + .wn-fig { border-inline-start: 0; border-top: 1px solid var(--line); }
+  .wn-fig .v { white-space: normal; }
+}
 .wn-foot { display: flex; align-items: center; gap: 8px; padding: 14px 22px; border-top: 1px solid var(--line); }
 .wn-foot .more { margin-inline-end: auto; background: none; border: 0; padding: 0; color: var(--blue-light); font: inherit; cursor: pointer; }
 .wn-foot .more:hover { text-decoration: underline; }
@@ -3618,7 +3680,7 @@ function openDetail(id) {
   if (ui.view !== ctrHome(c)) { const nav = navState(), was = nav.going; nav.going = true; try { show(ctrHome(c)); } finally { nav.going = was; } }
   closeDetail();
   const name = c.Names[0].replace(/^\//, "");
-  ui.detail = { id, name, tab: "overview", info: null, logsOn: false, follow: true, logFilter: "", logLevel: "",
+  ui.detail = { id, name, tab: "overview", info: null, logsOn: false, follow: true, logNewest: false, logFilter: "", logLevel: "",
                 term: { history: [], at: -1, user: "", host: "", cwd: "", probed: false, follow: true }, files: { path: "/", entries: null, selected: null, preview: null } };
   logEl.textContent = ""; logEl._shown = 0;
   termEl.querySelector("#term-out").textContent = "";
@@ -3746,12 +3808,14 @@ function levelOf(line) {
 }
 const shown = (div, f, lvl) => (!f || div.textContent.toLowerCase().includes(f)) && (!lvl || div.dataset.lvl === lvl);
 const LOG_LEVEL_OPTS = () => [["", tr("All levels")], ["error", tr("Error")], ["warn", tr("Warn")], ["info", tr("Info")], ["debug", tr("Debug")]];
-function logToolbarHtml({ prefix, filter, level, follow, left = "", right = "", reloadAttr = "", clearAttr }) {
+const logSortInner = (newest) => `${newest ? tr("Newest first") : tr("Oldest first")} <span aria-hidden="true">${newest ? "↓" : "↑"}</span>`;
+const logSortBtn = (newest, attr) => btn(logSortInner(newest), `${attr} aria-pressed="${Boolean(newest)}"`);
+function logToolbarHtml({ prefix, filter, level, follow, newest = false, sortAttr = "", left = "", right = "", reloadAttr = "", clearAttr }) {
   return `<div class="logbar">${left}<input class="field" id="${prefix}-filter" placeholder="${tr("Find in logs")}" spellcheck="false" value="${esc(filter)}">
     <select id="${prefix}-level" aria-label="${tr("Level")}">${LOG_LEVEL_OPTS().map(([v, l]) => `<option value="${v}"${level === v ? " selected" : ""}>${l}</option>`).join("")}</select>
     <span class="logcount" id="${prefix}-count"></span>
     <span class="spacer" style="flex:1"></span>
-    ${right}<label class="toggle"><input type="checkbox" id="${prefix}-follow"${follow ? " checked" : ""}> ${tr("Follow")}</label>${reloadAttr ? btn(tr("Reload"), reloadAttr) : ""}${btn(tr("Clear"), clearAttr)}</div>`;
+    ${right}<label class="toggle"><input type="checkbox" id="${prefix}-follow"${follow ? " checked" : ""}> ${tr("Follow")}</label>${sortAttr ? logSortBtn(newest, sortAttr) : ""}${reloadAttr ? btn(tr("Reload"), reloadAttr) : ""}${btn(tr("Clear"), clearAttr)}</div>`;
 }
 function updateLogCount(el, countId, d) {
   const cnt = $(countId);
@@ -3761,7 +3825,9 @@ function updateLogCount(el, countId, d) {
   cnt.textContent = d.logFilter || d.logLevel ? tr("{showing} of {all} lines", { showing: showing.toLocaleString(), all: all.toLocaleString() }) : tr("{all} lines", { all: all.toLocaleString() });
 }
 function appendLogParts(el, countId, d, partial, nextN, parts) {
-  const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+  const newest = Boolean(d.logNewest);
+  const pinned = newest ? el.scrollTop < 40 : el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+  const prevHeight = el.scrollHeight, prevTop = el.scrollTop;
   const filter = d.logFilter.toLowerCase(), level = d.logLevel;
   const frag = document.createDocumentFragment();
   let addedShown = 0;
@@ -3779,16 +3845,24 @@ function appendLogParts(el, countId, d, partial, nextN, parts) {
       div.dataset.n = nextN();
       if (shown(div, filter, level)) addedShown++;
       else div.classList.add("hide");
-      frag.append(div);
+      if (newest) frag.prepend(div);
+      else frag.append(div);
     }
   }
   el._shown = (el._shown ?? el.childElementCount) + addedShown;
-  el.append(frag);
+  if (newest) el.prepend(frag);
+  else el.append(frag);
   while (el.childElementCount > LOG_MAX) {
-    if (!el.firstElementChild.classList.contains("hide")) el._shown--;
-    el.firstElementChild.remove();
+    const drop = newest ? el.lastElementChild : el.firstElementChild;
+    if (!drop.classList.contains("hide")) el._shown--;
+    drop.remove();
   }
-  if (d.follow && atEnd || d.follow && parts.length > 50) el.scrollTop = el.scrollHeight;
+  if (newest) {
+    if (d.follow && (pinned || parts.length > 50)) el.scrollTop = 0;
+    else if (prevTop > 0) el.scrollTop = prevTop + (el.scrollHeight - prevHeight);
+  } else if (d.follow && pinned || d.follow && parts.length > 50) {
+    el.scrollTop = el.scrollHeight;
+  }
   updateLogCount(el, countId, d);
 }
 function applyLogFilter(el, countId, d) {
@@ -3802,12 +3876,27 @@ function applyLogFilter(el, countId, d) {
   el._shown = visCount;
   updateLogCount(el, countId, d);
 }
-function appendLogEnd(el, text) {
+function appendLogEnd(el, text, newest = false) {
   const div = document.createElement("div");
   div.className = "quiet";
   div.textContent = text;
   el._shown = (el._shown ?? el.childElementCount) + 1;
-  el.append(div);
+  if (newest) el.prepend(div);
+  else el.append(div);
+}
+function toggleLogSort(el, d, btnEl) {
+  if (!d) return;
+  d.logNewest = !d.logNewest;
+  if (el.childElementCount > 1) {
+    const frag = document.createDocumentFragment(), nodes = [...el.children];
+    for (let i = nodes.length - 1; i >= 0; i--) frag.append(nodes[i]);
+    el.append(frag);
+  }
+  if (btnEl) {
+    btnEl.setAttribute("aria-pressed", String(Boolean(d.logNewest)));
+    setHTML(btnEl, logSortInner(d.logNewest));
+  }
+  el.scrollTop = d.logNewest || !d.follow ? 0 : el.scrollHeight;
 }
 function clearLogConsole(el, countId, d, partial, resetN) {
   el.textContent = "";
@@ -3966,7 +4055,7 @@ function renderDetail() {
       ${up ? lbtn("restart", tr("Restart"), `data-c="restart" data-id="${esc(c.Id)}"`) : ""}
       ${up ? lbtn("stop", tr("Stop"), `data-c="stop" data-id="${esc(c.Id)}"`, "halt") : lbtn("play", tr("Start"), `data-c="start" data-id="${esc(c.Id)}"`, "go")}
       ${isKiriK8s(c) || project ? "" : lbtn("trash", tr("Remove"), `data-c="remove" data-id="${esc(c.Id)}"`, "danger")}
-      ${btn("⋯", `data-more="${esc(c.Id)}"${project ? ` data-noremove data-mfile="${pe}" data-svc="${esc(c.Labels?.["com.docker.compose.service"] || "")}"` : ""} title="${tr("More")}" aria-label="${tr("More actions for {name}", { name: esc(d.name) })}" aria-haspopup="menu"`, "more")}
+      ${btn("⋯", `data-more="${esc(c.Id)}"${project ? ` data-noremove${cmpProject(project)?.error === CMP_NO_COMPOSE_FILE ? "" : ` data-mfile="${pe}" data-svc="${esc(c.Labels?.["com.docker.compose.service"] || "")}"`}` : ""} title="${tr("More")}" aria-label="${tr("More actions for {name}", { name: esc(d.name) })}" aria-haspopup="menu"`, "more")}
     </span></div>
     ${c.State === "exited" && c.KiriOOMKilled ? oomLine(tr("Stopped: out of memory"), c.KiriFinishedAt ? tr("{time} ago, when the VM's {mem} ran out.", { time: since(c.KiriFinishedAt), mem: memText(ui.mem?.ceiling || 0) }) : tr("when the VM's {mem} ran out.", { mem: memText(ui.mem?.ceiling || 0) }),
       btn(tr("Start again"), `data-c="start" data-id="${esc(c.Id)}"`) + btn(tr("More memory"), "data-memmore")) : ""}
@@ -4005,14 +4094,14 @@ function renderDetail() {
     if (keepLogs) logCount();
     else {
       body.dataset.tab = "logs"; body.dataset.logs = c.Id; body._ovHtml = ""; body._fvHtml = ""; body._termBar = "";
-      body.innerHTML = logToolbarHtml({ prefix: "log", filter: d.logFilter, level: d.logLevel, follow: d.follow, clearAttr: "data-logclear" });
+      body.innerHTML = logToolbarHtml({ prefix: "log", filter: d.logFilter, level: d.logLevel, follow: d.follow, newest: d.logNewest, sortAttr: "data-logsort", clearAttr: "data-logclear" });
       body.append(logEl);
       logCount();
       $("log-filter").addEventListener("input", (ev) => { d.logFilter = ev.target.value; filterLogs(); });
       $("log-level").addEventListener("change", (ev) => { d.logLevel = ev.target.value; filterLogs(); });
-      $("log-follow").addEventListener("change", (ev) => { d.follow = ev.target.checked; if (d.follow) logEl.scrollTop = logEl.scrollHeight; });
-      if (d.follow) logEl.scrollTop = logEl.scrollHeight;
-      else if (d._logTop) logEl.scrollTop = d._logTop;
+      $("log-follow").addEventListener("change", (ev) => { d.follow = ev.target.checked; if (d.follow) logEl.scrollTop = d.logNewest ? 0 : logEl.scrollHeight; });
+      if (d.follow) logEl.scrollTop = d.logNewest ? 0 : logEl.scrollHeight;
+      else if (d._logTop != null) logEl.scrollTop = d._logTop;
     }
   } else if (d.tab === "terminal") {
     const toolbar = running
@@ -4107,19 +4196,28 @@ function filesView(d) {
 // A plain host name, as weburl.rs's plain_name: letters, digits, "-" and "_"
 // in dot-separated parts of 1 to 63, 253 in all, no dot or dash at either end.
 const plainName = (n) => n.length <= 253 && !/^[.-]|[.-]$/.test(n) && n.split(".").every((p) => /^[a-z0-9_-]{1,63}$/.test(p));
+// Same TLS host rule as crates/kiri/src/daemon/tls.rs's ours(): a Kiri suffix,
+// 253 bytes at most, every label 1 to 63 of [a-z0-9-] not starting or ending with "-".
+const tlsHost = (h) => {
+  const s = String(h || "").replace(/\.$/, "").toLowerCase();
+  return s.length > 0 && s.length <= 253 && /\.kiri\.local(?:host)?$/.test(s)
+    && s.split(".").every((l) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(l));
+};
 // A container's local address, or "" (no Open button, no chip) when its name
-// is not a plain host name: dev.kiri.domain is anyone's text. The Mac menu's
-// local_url (mod.rs) and the engine (own_name) apply the same rule.
+// is not a plain host name: dev.kiri.domain is anyone's text. When HTTPS is on,
+// names the TLS resolver refuses fall back to HTTP if the HTTP router serves.
+// The Mac menu's local_url (mod.rs) and the engine (own_name) apply the same rule.
 function localUrl(c, name) {
-  const scheme = ui.https ? "https" : "http", r = ui.rports?.[scheme];
-  if (r && (r.running === false || r.serving === false)) return "";
   const label = String(c.Labels?.["dev.kiri.domain"] || "").trim();
-  const project = c.Labels?.["com.docker.compose.project"];
+  const project = c.Labels?.["com.docker.compose.project"], service = c.Labels?.["com.docker.compose.service"];
   const host = (label ? label.split(",")[0].trim().toLowerCase().replace(/\.kiri\.local(host)?$/, "")
-    : project ? `${c.Labels["com.docker.compose.service"]}.${project}` : String(name || "")).toLowerCase();
+    : project && service ? `${service}.${project}` : String(name || "")).toLowerCase();
   if (!plainName(host)) return "";
+  const fqdn = `${host}.${ui.suffix}`;
+  const scheme = ui.https && tlsHost(fqdn) ? "https" : "http", r = ui.rports?.[scheme];
+  if (r && (r.running === false || r.serving === false)) return "";
   const pn = Number(r?.port), port = r && pn && r.port !== r.default ? `:${pn}` : "";
-  return `${scheme}://${host}.${ui.suffix}${port}`;
+  return `${scheme}://${fqdn}${port}`;
 }
 
 /* The tiny Kiri: the mark's body, lid and eyes. */
@@ -5001,7 +5099,7 @@ function wslPane() {
     <div class="seg" role="group" aria-label="${tr("Windows bind-mount file events")}"><button data-watchbinds="0" aria-pressed="${!watchOn}">${tr("Off")}</button><button data-watchbinds="1" aria-pressed="${watchOn}">${tr("On")}</button></div></div>`;
   const distros = Array.isArray(list)
     ? (list.length
-      ? list.map((w) => `<div class="pref"><span class="t">${esc(w.name)}</span><span class="d">${tr("docker, Compose and Docker-socket tools reach Kiri")}</span>
+      ? list.map((w) => `<div class="pref"><span class="t">${esc(w.name)}${w.engine ? ` <span class="tag k8s">${tr("Engine")}</span>` : ""}</span><span class="d">${w.engine ? `${tr("This distro runs the engine.")} ${tr("docker, Compose and Docker-socket tools reach Kiri")}` : tr("docker, Compose and Docker-socket tools reach Kiri")}</span>
     <div class="seg" role="group" aria-label="${esc(w.name)}"><button data-wsldistro="${esc(w.name)}" data-wslon="0" aria-pressed="${!w.on}">${tr("Off")}</button><button data-wsldistro="${esc(w.name)}" data-wslon="1" aria-pressed="${!!w.on}">${tr("On")}</button></div></div>`).join("")
       : `<p class="muted">${tr("No other WSL distros installed.")}</p>`)
     : WIN ? `<p class="muted">${tr("Loading…")}</p>` : "";
@@ -5685,7 +5783,8 @@ function groupedRows(items, o = {}) {
     rows.push(groupRow(project, members, o.group?.(project, members)));
     if (ui.collapsed.has(project)) return;
     const lead = o.lead?.(project, members) || [], more = o.extra?.(project, members) || [], k = lead.length, n = k + members.length + more.length;
-    rows.push(...lead.map((f, i) => f(i === n - 1)), ...members.map((m, i) => containerRow(m, k + i === n - 1 ? "last" : true, o.row)), ...more.map((f, i) => f(k + members.length + i === n - 1)));
+    const rowOpts = typeof o.row === "function" ? o.row(project) : o.row;
+    rows.push(...lead.map((f, i) => f(i === n - 1)), ...members.map((m, i) => containerRow(m, k + i === n - 1 ? "last" : true, rowOpts)), ...more.map((f, i) => f(k + members.length + i === n - 1)));
   };
   for (const c of items) {
     const project = c.Labels?.["com.docker.compose.project"];
@@ -5721,7 +5820,8 @@ function groupRow(project, members, o = {}) {
 
 function projectAction(project, action) {
   // In Compose: Compose itself, by the project's name: depends_on order, and Remove takes its network too.
-  const compose = ui.view === "compose" && !!cmpProject(project);
+  // A project made without a compose file has no service labels for Compose to match: act on its containers directly.
+  const p = cmpProject(project), compose = ui.view === "compose" && !!p && p.error !== CMP_NO_COMPOSE_FILE;
   groupActing(project, action, compose);
   if (compose) { send("composeaction", { name: project, value: { action } }); return render(); }
   const members = ui.containers.filter((c) => c.Labels?.["com.docker.compose.project"] === project);
@@ -5735,7 +5835,7 @@ function projectAction(project, action) {
 function groupActing(project, action, compose) {
   const was = Object.fromEntries(ui.containers.filter((c) => cmpOf(c) === project).map((c) => [c.Id, c.State + c.Status]));
   clearTimeout(ui.gacting.get(project)?.t);
-  ui.gacting.set(project, { action, was, t: setTimeout(() => { if (ui.gacting.delete(project)) render(); }, compose ? 300000 : 20000) });
+  ui.gacting.set(project, { action, compose, was, t: setTimeout(() => { if (ui.gacting.delete(project)) render(); }, compose ? 300000 : 20000) });
 }
 function groupActed(project) {
   for (const [p, a] of ui.gacting) {
@@ -5744,7 +5844,10 @@ function groupActed(project) {
     const done = project != null || (a.action === "remove" ? !ms.length : a.action === "stop" ? !ms.some(up)
       : a.action === "start" ? ms.length && ms.every(up) && !cmpUnmade(cmpProject(p)).length
       : Object.entries(a.was).filter(([, w]) => /^(running|paused)/.test(w)).every(([id, w]) => { const c = ms.find((x) => x.Id === id); return !c || c.State + c.Status !== w; }));
-    if (done) { clearTimeout(a.t); ui.gacting.delete(p); }
+    if (done) {
+      clearTimeout(a.t); ui.gacting.delete(p);
+      if (project == null && !a.compose && a.action === "remove" && ui.view === "compose") { cmp.asked = 0; toast("ok", tr("Removed {name}", { name: p })); }
+    }
   }
 }
 
@@ -5756,7 +5859,7 @@ function groupActed(project) {
 // What each service is made of (its logo, language and role) is the engine's work
 // (ui/composetech.rs); the page only draws it. Each logo goes into the page once,
 // as a <symbol>, and every tile points at it.
-const cmp = { list: null, asked: 0, opening: null, failed: null, open: null, tab: "structure", file: null, draft: null, plan: null, seq: 0, applying: null, logs: null, map: { z: null, focus: null, q: "" }, key: "", conflict: null, kept: null, unapplied: null, sig: "" };
+const cmp = { list: null, asked: 0, opening: null, failed: null, open: null, tab: "structure", file: null, draft: null, plan: null, seq: 0, applying: null, logs: null, logNewest: false, map: { z: null, focus: null, q: "" }, key: "", conflict: null, kept: null, unapplied: null, sig: "" };
 const LOGO_HEX = {};
 function cmpLogos(logos) {
   let host = document.getElementById("cmp-logos");
@@ -5796,7 +5899,7 @@ function cmpCounts(p) {
   return { all: cs.length, run: cs.filter((c) => c.State === "running").length };
 }
 // The services the page lists (Services tab): those with a container and those without; — when Kiri couldn't read the file.
-const cmpSvcCount = (p) => new Set([...ui.containers.filter((c) => cmpOf(c) === p.name).map((c) => c.Labels?.["com.docker.compose.service"]), ...cmpUnmade(p).map((s) => s.name)]).size || (p.error ? "—" : 0);
+const cmpSvcCount = (p) => new Set([...ui.containers.filter((c) => cmpOf(c) === p.name).map((c) => c.Labels?.["com.docker.compose.service"]).filter(Boolean), ...cmpUnmade(p).map((s) => s.name)]).size || (p.error ? "—" : 0);
 function cmpPill(p) {
   const pill = (k, full) => `<span class="pill ${k}" title="${esc(full)}">${esc(full)}</span>`;
   if (cmp.applying?.name === p.name) return pill("busy", tr("Applying…"));
@@ -5863,7 +5966,7 @@ function cmpOpen(name, focus = null) {
 // with no container, services with no container, a project's notices, by name, and its file.
 const cmpOf = (c) => c.Labels?.["com.docker.compose.project"];
 // A project's services with no container yet. By name, Compose can't list them.
-const cmpUnmade = (p) => (p?.byname ? [] : (p?.services || []).filter((s) => !ui.containers.some((c) => cmpOf(c) === p.name && c.Labels?.["com.docker.compose.service"] === s.name)));
+const cmpUnmade = (p) => (p?.byname ? [] : (p?.services || []).filter((s) => s.name && !ui.containers.some((c) => cmpOf(c) === p.name && c.Labels?.["com.docker.compose.service"] === s.name)));
 // A service with no container: a container's row, its tile the service's, its state Not created, its Start Apply's.
 // `member`: under its project in the list (its tree line; the row opens the project's Services tab); on that tab, none.
 function cmpSvcRow(p, s, member) {
@@ -5886,8 +5989,8 @@ function cmpSvcRow(p, s, member) {
 const CMP_INFILE = new Set(["reqUnset", "rejectReal", "yamlLine", "yamlIn", "yamlInc", "hiddenCheck", "nameSecret", "nameFolder"]);
 function cmpNotes(p) {
   const vars = (e) => e.errkey === "yamlIn" || e.errkey === "yamlInc" ? [] : [...new Set(Object.values(e.errargs || {}).flat().join(" ").match(/\$\{?[A-Za-z_]\w*|^[A-Za-z_]\w*$/g) || [])].map((v) => v.replace(/^\$\{?/, ""));
-  const out = [], add = (text, e = {}) => text && out.push({ text, info: e.errkey === "byName", file: CMP_INFILE.has(e.errkey), line: e.errkey === "yamlLine" ? +e.errargs?.n || 0 : 0, vars: vars(e) });
-  if (p.error) add(p.error === CMP_NO_FILE ? cmpNoFile(p.error) : p.error, p);
+  const out = [], add = (text, e = {}) => text && out.push({ text, info: e.errkey === "byName" || e.errkey === "noComposeFile" || e.error === CMP_NO_COMPOSE_FILE, file: CMP_INFILE.has(e.errkey), line: e.errkey === "yamlLine" ? +e.errargs?.n || 0 : 0, vars: vars(e) });
+  if (p.error) add(p.error === CMP_NO_FILE || p.error === CMP_NO_COMPOSE_FILE ? cmpNoFile(p.error) : p.error, p);
   if (p.warn && !p.error) add(cmpErr({ ...p.warn, error: p.warn.text }), p.warn);
   if (p.namewarn) add(cmpErr({ ...p.namewarn, error: p.namewarn.text }), p.namewarn);
   if (p.namefolder) add(cmpErr({ ...p.namefolder, error: p.namefolder.text }), p.namefolder);
@@ -5918,7 +6021,7 @@ function renderCompose() {
   const own = (name) => kept("compose").filter((c) => cmpOf(c) === name), drawn = new Set(items.map(cmpOf));
   const idle = projects.filter((p) => !drawn.has(p.name) && (unmade(p).length || (all && match(p.name) && !own(p.name).length))).map((p) => p.name);
   const rows = groupedRows(items, {
-    row: { view: "compose", remove: false, file: true },
+    row: (name) => ({ view: "compose", remove: false, file: cmpProject(name)?.error !== CMP_NO_COMPOSE_FILE }),
     // No container of a started project matches: its line still counts all of them; "not started" is for one with none.
     group: (name, ms) => { const p = cmpProject(name), cs = ms.length ? ms : own(name);
       return { view: "compose", gopen: true, idle: !cs.length && cmpUnmade(p).length ? cmpIdleStart() : "",
@@ -5934,7 +6037,10 @@ function renderCompose() {
 
 // The engine's words when a project's file is gone, or isn't one it will read: plain, and what still works.
 const CMP_NO_FILE = "Kiri can't find this project's compose file";
-const cmpNoFile = (e) => e === CMP_NO_FILE ? `${tr("Kiri can't find this project's compose file.")} ${tr("Its logs, Start, Stop and Remove still work.")}` : tr("The compose file isn't on this computer: {error}", { error: esc(e) });
+const CMP_NO_COMPOSE_FILE = "Made without a compose file";
+const cmpNoFile = (e) => e === CMP_NO_FILE ? `${tr("Kiri can't find this project's compose file.")} ${tr("Its logs, Start, Stop and Remove still work.")}`
+  : e === CMP_NO_COMPOSE_FILE ? `${tr("Made without a compose file.")} ${tr("Logs, Start, Stop and Remove work.")}`
+  : tr("The compose file isn't on this computer: {error}", { error: esc(e) });
 const CMP_TABS = [["structure", "Structure"], ["services", "Services"], ["file", "Compose file"], ["logs", "Logs"]];
 /* i18n */ void [tr("Structure"), tr("Services"), tr("Compose file"), tr("Logs")];
 const cmpDirty = () => cmp.file && cmp.draft != null && cmp.draft !== cmp.file.text;
@@ -5968,7 +6074,8 @@ function renderComposePage() {
   // A file read since that found it: the list's "can't find" is stale.
   // By name, the file's tab says it where the plan would be: not twice.
   const pw = cmpWarns(p).filter((w) => !(p.byname && cmp.tab === "file" && w === CMP_ERR.byName()));
-  const warn = p.error && !(p.error === CMP_NO_FILE && cmp.file && (!cmp.file.error || cmp.tab === "file")) ? `<p class="warn">${p.error === CMP_NO_FILE ? cmpNoFile(p.error) : tr("Kiri can't read the compose file: {error}", { error: esc(p.error) })}</p>${pw.map((w) => `<p class="warn">${esc(w)}</p>`).join("")}` : pw.map((w) => `<p class="warn">${esc(w)}</p>`).join("");
+  const noFileErr = p.error === CMP_NO_FILE || p.error === CMP_NO_COMPOSE_FILE;
+  const warn = p.error && !(noFileErr && cmp.file && (!cmp.file.error || cmp.tab === "file")) ? `<p class="${p.error === CMP_NO_COMPOSE_FILE ? "muted cmp-asedited" : "warn"}">${noFileErr ? cmpNoFile(p.error) : tr("Kiri can't read the compose file: {error}", { error: esc(p.error) })}</p>${pw.map((w) => `<p class="warn">${esc(w)}</p>`).join("")}` : pw.map((w) => `<p class="warn">${esc(w)}</p>`).join("");
   // The file's tab keeps its editor while the lists refresh: only the head, actions and warning change.
   if (cmp.key === key && $("cmp-tab")) {
     morph($("cmp-head"), head); morph($("cmp-tabs"), `${tabs}<span class="spacer"></span><span class="dacts" id="cmp-acts">${cmpActs()}</span>`); setHTML($("cmp-warn"), warn);
@@ -5985,7 +6092,7 @@ function renderComposePage() {
 }
 function cmpTab(p) {
   const el = $("cmp-tab");
-  if (cmp.tab === "structure" && p.byname && !p.services.length) morph(el, `<div class="empty"><p>${tr("No services")}</p></div>`);
+  if (cmp.tab === "structure" && (p.byname || p.error === CMP_NO_COMPOSE_FILE) && !p.services.length) morph(el, `<div class="empty"><p>${tr("No services")}</p></div>`);
   else if (cmp.tab === "structure") {
     const draft = (cmpDirty() || p.fresh) && cmp.plan?.services;
     const svcs = draft ? cmp.plan.services.map((s) => ({ ...s, tech: p.services.find((x) => x.name === s.name)?.tech })) : p.services;
@@ -6001,7 +6108,7 @@ function cmpTab(p) {
   } else if (cmp.tab === "services") {
     // The project's rows as the list draws them, without the project's own row: its containers, then its services with none.
     const f = cmp.sfilter, cs = sortBy(ui.containers.filter((c) => cmpOf(c) === p.name && (f === "all" || ctrState(c) === f)), "cmpsvcs", CONTAINER_SORT);
-    const rows = [...cs.map((c) => containerRow(c, false, { view: "compose", remove: false, file: true })), ...(f === "all" ? cmpUnmade(p).map((s) => cmpSvcRow(p, s, false)) : [])];
+    const rows = [...cs.map((c) => containerRow(c, false, { view: "compose", remove: false, file: p.error !== CMP_NO_COMPOSE_FILE })), ...(f === "all" ? cmpUnmade(p).map((s) => cmpSvcRow(p, s, false)) : [])];
     const svcHtml = rows.length ? `<table data-view="cmpsvcs"><thead><tr>${heads(CTR_COLS(), "cmpsvcs")}<th class="r">${tr("Actions")}</th></tr></thead><tbody>${rows.join("")}</tbody></table>` : `<div class="empty"><p>${tr("No services")}</p></div>`;
     if (svcHtml === el._svcHtml && el.firstElementChild) return;
     morph(el, svcHtml);
@@ -6010,15 +6117,18 @@ function cmpTab(p) {
   } else if (cmp.tab === "logs") {
     if (!cmp.logs) { send("composelogs", { name: p.name }); cmp.logs = { loading: true }; }
     const lines = cmp.logs.lines || [], svcs = [...new Set(lines.map((l) => l.svc))];
-    const logHtml = `<div class="logbar"><span class="spacer" style="flex:1"></span>${btn(tr("Refresh"), "data-cmplogs")}</div><div class="cmp-logs">${cmp.logs.loading ? `<p>${cmpSpin()}</p>` : cmp.logs.error ? `<p class="warn">${esc(cmp.logs.error)}</p>` : !lines.length ? `<p class="muted">${tr("No logs yet.")}</p>`
-      : lines.map((l) => `<div><span class="t">${esc(l.t.slice(11, 19))}</span><span class="svc" style="color:var(--c${svcs.indexOf(l.svc) % 5})" title="${esc(l.svc)}">${esc(l.svc)}</span>${esc(l.text)}</div>`).join("")}</div>`;
+    const shown = cmp.logNewest ? [...lines].reverse() : lines;
+    const logHtml = `<div class="logbar"><span class="spacer" style="flex:1"></span>${logSortBtn(cmp.logNewest, "data-cmplogsort")}${btn(tr("Refresh"), "data-cmplogs")}</div><div class="cmp-logs">${cmp.logs.loading ? `<p>${cmpSpin()}</p>` : cmp.logs.error ? `<p class="warn">${esc(cmp.logs.error)}</p>` : !shown.length ? `<p class="muted">${tr("No logs yet.")}</p>`
+      : shown.map((l) => `<div><span class="t">${esc(l.t.slice(11, 19))}</span><span class="svc" style="color:var(--c${svcs.indexOf(l.svc) % 5})" title="${esc(l.svc)}">${esc(l.svc)}</span>${esc(l.text)}</div>`).join("")}</div>`;
     if (logHtml === el._cmpLogHtml && el.querySelector(".cmp-logs")) return;
     const prev = el.querySelector(".cmp-logs"), lTop = prev?.scrollTop || 0, lLeft = prev?.scrollLeft || 0;
+    const sortFlipped = cmp._logSortFlip; cmp._logSortFlip = false;
     morph(el, logHtml);
     el._cmpLogHtml = logHtml;
     const now = el.querySelector(".cmp-logs");
     cmpFill(now);
-    if (prev && now) { now.scrollTop = lTop; now.scrollLeft = lLeft; }
+    if (sortFlipped && now) { now.scrollTop = 0; now.scrollLeft = lLeft; }
+    else if (prev && now) { now.scrollTop = lTop; now.scrollLeft = lLeft; }
   } else cmpFileTab(p, el);
 }
 
@@ -6169,7 +6279,7 @@ function cmpHl(text, saved, bad) {
 }
 function cmpFileTab(p, el) {
   if (!cmp.file) return setHTML(el, `<p>${cmpSpin()}</p>`);
-  if (cmp.file.error) return setHTML(el, `<p class="warn">${cmpNoFile(cmp.file.error)}</p>`);
+  if (cmp.file.error) return setHTML(el, `<p class="${cmp.file.error === CMP_NO_COMPOSE_FILE ? "muted" : "warn"}">${cmpNoFile(cmp.file.error)}</p>`);
   if (cmp.draft == null) cmp.draft = cmp.file.text;
   el.innerHTML = `<div id="cmp-conflict"></div><div class="cmp-file"><div class="outline" id="cmp-outline"></div>
     <div class="cmp-edcol"><div class="edhead">${svgOf("logs")}<span class="path" title="${esc(cmp.file.path)}">${esc(cmp.file.path)}</span><span class="state" id="cmp-edstate"></span></div>
@@ -6294,6 +6404,7 @@ const CMP_ERR = {
   noCli: () => tr("Kiri can't find the docker CLI. Restart Kiri to set it up again."),
   noAction: () => tr("Kiri doesn't know that action"),
   noFile: () => tr("Kiri can't find this project's compose file."),
+  noComposeFile: () => tr("Made without a compose file."),
   badImage: (a) => tr("The image name from {name} isn't valid", a),
   byName: () => tr("Kiri can't check this file's variables, so it manages this project by name. Apply changes from a terminal."),
   namesShown: () => tr("Names Docker shows may contain secret values."),
@@ -6310,10 +6421,12 @@ const CMP_ERR = {
 const cmpList = (xs) => { try { return new Intl.ListFormat(document.documentElement.lang || "en", { type: "conjunction" }).format(xs); } catch { return xs.join(", "); } };
 const cmpErr = (e) => (e?.errkey && Object.hasOwn(CMP_ERR, e.errkey)) ? CMP_ERR[e.errkey](e.errargs || {}) : (e?.error || "");
 function cmpEvent(e) {
-  // Said once, as the event comes in; "can't find this project's file" keeps its own words (cmpNoFile).
-  if (e.errkey && e.error !== CMP_NO_FILE) e.error = cmpErr(e);
-  for (const p of e.type === "composeprojects" ? e.projects || [] : []) if (p.errkey && p.error !== CMP_NO_FILE) p.error = cmpErr(p);
+  // Said once, as the event comes in; "can't find this project's file" and "made without a compose file" keep their own words (cmpNoFile).
+  const keepRaw = (x) => x === CMP_NO_FILE || x === CMP_NO_COMPOSE_FILE;
+  if (e.errkey && !keepRaw(e.error)) e.error = cmpErr(e);
+  for (const p of e.type === "composeprojects" ? e.projects || [] : []) if (p.errkey && !keepRaw(p.error)) p.error = cmpErr(p);
   if (e.type === "composeplan" && e.error?.text === CMP_NO_FILE) e.error.errkey = "noFile";
+  if (e.type === "composeplan" && e.error?.text === CMP_NO_COMPOSE_FILE) e.error.errkey = "noComposeFile";
   if (e.type === "composeplan" && e.error?.errkey) e.error.text = cmpErr({ ...e.error, error: e.error.text });
   // The same list again (each refresh sends it): nothing to draw.
   let same = false;
@@ -6353,7 +6466,7 @@ function cmpEvent(e) {
   if (e.type === "composeaction" && ui.gacting.has(e.name)) { groupActed(e.name); render(); }
   if (e.type === "composeaction" && e.error) toast("error", tr("Couldn't change {name}: {error}", { name: e.name, error: e.error }));
   else if (e.type === "composeaction" && e.removed) toast("ok", tr("Removed {name}", { name: e.name }));
-  else if (e.type === "composerestored" && e.name === cmp.open) { if (e.error) toast("error", e.error === CMP_NO_FILE ? CMP_ERR.noFile() : e.error); else { cmp.unapplied = null; cmp.file = null; cmp.key = ""; cmp.plan = null; } }
+  else if (e.type === "composerestored" && e.name === cmp.open) { if (e.error) toast("error", e.error === CMP_NO_FILE ? CMP_ERR.noFile() : e.error === CMP_NO_COMPOSE_FILE ? CMP_ERR.noComposeFile() : e.error); else { cmp.unapplied = null; cmp.file = null; cmp.key = ""; cmp.plan = null; } }
   else if (e.type === "composeplan" && e.name === cmp.open && e.seq === cmp.seq) {
     // The saved file runs as it says (put right by hand): no failed Apply is left to tell.
     if (e.runs && cmp.unapplied?.name === e.name) { cmp.unapplied = null; if (cmp.file) cmp.file.restore = false; }
@@ -6437,6 +6550,7 @@ function composeClick(t) {
     });
   }
   else if (t("[data-cmplogs]")) { cmp.logs = null; render(); }
+  else if (t("[data-cmplogsort]")) { cmp.logNewest = !cmp.logNewest; cmp._logSortFlip = true; render(); }
   else if ((el = t("[data-cmplogof]"))) openDetailLogs(el.dataset.cmplogof);
   else return false;
   return true;
@@ -6500,7 +6614,7 @@ function openMenu(button, id, project) {
   if (c.State === "running") items.push([tr("Pause"), `data-c="pause" data-id="${esc(id)}"`]);
   if (c.State === "paused") items.push([tr("Resume"), `data-c="unpause" data-id="${esc(id)}"`]);
   // A row drawn without Remove (Compose) has none here either; one of a project's can show its service in the file.
-  if (button.dataset.mfile != null) items.push([tr("Show in compose file"), `data-mfile="${esc(button.dataset.mfile)}" data-svc="${esc(button.dataset.svc || "")}"`]);
+  if (button.dataset.mfile != null && cmpProject(button.dataset.mfile)?.error !== CMP_NO_COMPOSE_FILE) items.push([tr("Show in compose file"), `data-mfile="${esc(button.dataset.mfile)}" data-svc="${esc(button.dataset.svc || "")}"`]);
   // kiri-k8s goes with Kubernetes, in Settings, not from here.
   if (!isKiriK8s(c) && button.dataset.noremove == null) items.push([tr("Remove"), `data-c="remove" data-id="${esc(id)}"`, "danger"]);
   showMenu(button, items);
@@ -6527,7 +6641,8 @@ function showMenu(button, items) {
 document.addEventListener("click", (ev) => {
   const item = ev.target.closest(".menu button");
   if (item) {
-    if (item.dataset.ports) openPorts(item.dataset.ports);
+    if (item.dataset.open) send("open", { name: item.dataset.open });
+    else if (item.dataset.ports) openPorts(item.dataset.ports);
     else if (item.dataset.c) containerAction(item.dataset.c, item.dataset.id);
     else if (item.dataset.g) projectAsk(item.dataset.project, item.dataset.g);
     else composeClick((q) => item.closest(q));
@@ -6758,24 +6873,31 @@ function stepTextSize(step) {
 /* The containers made from an image: Docker won't remove an image while one
    exists, running or not, since it couldn't start again without it. */
 const usersOf = (img) => ui.containers.filter((c) => c.ImageID === img.Id);
+/* The containers a volume or network is in use by: a volume through a
+   container's Mounts, a network by name or id in its NetworkSettings. */
+const volumeUsers = (v) => ui.containers.filter((c) => (c.Mounts || []).some((m) => m.Type === "volume" && m.Name === v.Name));
+const networkUsers = (n) => ui.containers.filter((c) => Object.entries(c.NetworkSettings?.Networks || {}).some(([k, ep]) => k === n.Name || k === n.Id || (n.Id && ep?.NetworkID === n.Id)));
 const cname = (c) => c.Names[0].replace(/^\//, "");
 /* Phosphor's cube, drawn as strokes so a light can run round its edge; `i`
    is a lit box's place in the list, for the spark's stagger. */
 const CUBE_E = "M128 24 216 72V184L128 232 40 184V72Z M40 72 128 120 216 72 M128 120V232";
 const cube = (st, i = 0) => `<svg class="cube ${st}" viewBox="0 0 256 256"${st === "run" ? ` style="--i:${Math.min(i, 14)}"` : ""} aria-hidden="true"><path class="f" d="M40 72 128 24 216 72 128 120Z"/><path class="e" d="${CUBE_E}"/>`
   + `${st === "run" ? '<path class="sp" pathLength="1" d="M128 24 216 72V184L128 232 40 184V72Z"/>' : ""}</svg>`;
-/* An image's Used by cell: "3 containers", then a box and count per state.
-   The words are its tooltip. `lit` counts the green boxes so far. */
-function usedCell(i, lit) {
-  const users = usersOf(i), n = users.length, by = { running: 0, stopped: 0, failed: 0 };
+/* A Used by cell: "3 containers", then a box and count per state. The words
+   are its tooltip, with the containers' names when asked. `lit` counts the
+   green boxes so far. */
+function usedByCell(users, lit, emptyTitle = "", withNames = false) {
+  const n = users.length, by = { running: 0, stopped: 0, failed: 0 };
   for (const c of users) by[ctrState(c)]++;
   const groups = [["running", "run"], ["stopped", "stop"], ["failed", "fail"]].filter(([s]) => by[s]);
   const ctrs = (k) => trn(k, "{n} container", "{n} containers");
-  if (!n) return `<td class="used" title="${tr("Not in use: no container was made from it")}"><div class="l1">${cube("off")}<span class="off">${tr("not in use")}</span></div></td>`;
+  if (!n) return `<td class="used"${emptyTitle ? ` title="${esc(emptyTitle)}"` : ""}><div class="l1">${cube("off")}<span class="off">${tr("not in use")}</span></div></td>`;
   const words = groups.map(([s]) => s === "running" ? trn(by[s], "{n} running container", "{n} running containers") : s === "stopped" ? trn(by[s], "{n} stopped container", "{n} stopped containers") : trn(by[s], "{n} failed container", "{n} failed containers")).join(" · ");
+  const names = withNames ? ` · ${tr("used by {names}", { names: users.map((c) => esc(cname(c))).join(", ") })}` : "";
   const boxes = groups.map(([s, k]) => `<span>${cube(k, k === "run" ? lit.n++ : 0)}${by[s]}</span>`).join("<i>·</i>");
-  return `<td class="used" title="${words}"><div class="l1">${ctrs(n)}</div><div class="l2">${boxes}</div></td>`;
+  return `<td class="used" title="${words}${names}"><div class="l1">${ctrs(n)}</div><div class="l2">${boxes}</div></td>`;
 }
+const usedCell = (i, lit) => usedByCell(usersOf(i), lit, tr("Not in use: no container was made from it"));
 
 /* Remove on an image: straight away when nothing uses it; otherwise a dialog
    that offers to remove the stopped containers with it, or says which running
@@ -6911,7 +7033,7 @@ function renderImages() {
       ${usedCell(i, lit)}
       <td class="mono muted col-id"><span class="sel">${esc(short(i.Id))}</span>${copyBtn(i.Id, tr("image ID"))}</td>
       <td class="r num">${size(i.Size)}</td>
-      <td class="muted col-created">${ago(i.Created)}</td>
+      <td class="muted col-created">${i.Created > 0 ? ago(i.Created) : ""}</td>
       <td class="muted">${i.Pulled ? ago(i.Pulled) : ""}</td>
       <td class="actions"><div class="acts-row">
         ${runBtn(name, true)}
@@ -6935,20 +7057,23 @@ function renderImageDetail() {
   const d = ui.imgd;
   const i = ui.images.find((x) => imgKey(x) === d.name || x.Id === d.name);
   if (!i) { ui.imgd = null; return render(); }
-  setHTML($("title"), `<span class="crumb"><button data-back>${tr("Images")}</button><span aria-hidden="true">›</span><span title="${esc(d.name)}">${refHtml(d.name)}</span></span>`);
+  // An image with no name goes by its ID's first 12, set as an ID (not as a bold name), the whole one on hover.
+  const bare = untagged(i), idName = `<span class="idname sel">${esc(short(i.Id))}</span>`;
+  setHTML($("title"), `<span class="crumb"><button data-back>${tr("Images")}</button><span aria-hidden="true">›</span><span title="${esc(bare ? i.Id : d.name)}">${bare ? idName : refHtml(d.name)}</span></span>`);
   $("subtitle").textContent = "";
   const users = usersOf(i), c = $("content");
+  const made = i.Created > 0 ? ` · ${tr("made {ago}", { ago: ago(i.Created) })}` : "";
   const html = `<div class="dhead">
       ${tile(i.icon)}
-      <div class="who"><b title="${esc(d.name)}">${refHtml(d.name, true)}</b><span class="muted">${rlm()}<span class="mono sel">${esc(short(i.Id))}</span>${copyBtn(i.Id, tr("image ID"))} · ${size(i.Size)} · ${tr("made {ago}", { ago: ago(i.Created) })}${users.length ? ` · <span title="${esc(users.map(cname).join(", "))}">${tr("used by {names}", { names: `${users.slice(0, 2).map((u) => esc(cname(u))).join(", ")}${users.length > 2 ? ` ${tr("+{n} more", { n: users.length - 2 })}` : ""}` })}</span>` : ""}</span></div>
+      <div class="who">${bare ? `<b title="${esc(i.Id)}">${idName}${copyBtn(i.Id, tr("image ID"))}</b>` : `<b title="${esc(d.name)}">${refHtml(d.name, true)}</b>`}<span class="muted">${bare ? tr("untagged") : `${rlm()}<span class="mono sel">${esc(short(i.Id))}</span>${copyBtn(i.Id, tr("image ID"))}`} · ${size(i.Size)}${made}${users.length ? ` · <span title="${esc(users.map(cname).join(", "))}">${tr("used by {names}", { names: `${users.slice(0, 2).map((u) => esc(cname(u))).join(", ")}${users.length > 2 ? ` ${tr("+{n} more", { n: users.length - 2 })}` : ""}` })}</span>` : ""}</span></div>
       <span class="spacer"></span>
-      <div class="acts-row">${runBtn(d.name, false)}${lbtn("pull", tr("Pull"), `data-pull="${esc(d.name)}" ${pulling(d.name) ? "disabled" : ""}`)}${lbtn("trash", tr("Remove"), `data-rmi="${esc(d.name)}"`, "danger")}</div>
+      <div class="acts-row">${runBtn(d.name, false)}${lbtn("pull", tr("Pull"), `data-pull="${esc(d.name)}" ${pulling(d.name) || bare ? "disabled" : ""}`)}${lbtn("trash", tr("Remove"), `data-rmi="${esc(d.name)}"`, "danger")}</div>
     </div>
     <div class="bl-tabs" role="tablist">
       <button role="tab" data-imgtab="layers" aria-selected="${d.tab !== "security"}">${tr("Layers")}</button>
       <button role="tab" data-imgtab="security" aria-selected="${d.tab === "security"}">${tr("Security")}</button>
     </div>
-    ${d.tab === "security" ? scanView(i, { own: tr("this image") }) : layersView(d.layers, null, { own: tr("Added in this image"), base: tr("From its base image") })}`;
+    ${d.tab === "security" ? scanView(i, { own: tr("this image") }) : layersView(d.layers, null, { own: tr("Added in this image"), base: tr("From its base image"), id: i.Id })}`;
   const imgdKey = `${d.name}|${d.tab || "layers"}|${ui.scanf.sev}|${ui.scanf.fix ? 1 : 0}|${ui.scanf.own ? 1 : 0}|${ui.scans.get(i.Id)?.open ?? ""}`;
   if (c.dataset.imgd === imgdKey && c.firstElementChild?.classList.contains("dhead")) {
     if (html === c._imgdHtml || hasSelectionIn(c)) return;
@@ -6993,6 +7118,7 @@ function volumeSizeCell(v) {
 const VOLUME_SORT = {
   name: (v) => v.Name || "",
   driver: (v) => v.Driver || "",
+  used: (v) => volumeUsers(v).length,
   size: (v) => { const s = volumeSizeOf(v); return typeof s === "number" && Number.isFinite(s) && s >= 0 ? s : -1; },
   created: (v) => (v.CreatedAt ? Date.parse(v.CreatedAt) || 0 : 0),
 };
@@ -7000,9 +7126,11 @@ function renderVolumes() {
   const items = sortBy(listed("volumes"), "volumes", VOLUME_SORT);
   if (!kept("volumes").length) return renderEmpty("volumes");
   if (!items.length) return noMatch();
-  table([[tr("Name"), "", "name"], [tr("Driver"), "", "driver"], [tr("Size"), "r", "size"], [tr("Created"), "", "created"]], items.map((v) => `<tr class="row${chosen("volumes", v)}" data-key="${esc(v.Name)}"${pickAt("volumes", v)}>
+  const lit = { n: 0 };
+  table([[tr("Name"), "", "name"], [tr("Driver"), "", "driver"], [tr("Used by"), "", "used"], [tr("Size"), "r", "size"], [tr("Created"), "", "created"]], items.map((v) => `<tr class="row${chosen("volumes", v)}" data-key="${esc(v.Name)}"${pickAt("volumes", v)}>
     ${pickCell("volumes", v)}<td><div class="name">${tile(null, "database")}<span class="${v.Name.length > 40 ? "mono" : ""}">${esc(v.Name.length > 40 ? short(v.Name) : v.Name)}</span></div></td>
     <td class="muted">${esc(v.Driver)}</td>
+    ${usedByCell(volumeUsers(v), lit, "", true)}
     ${volumeSizeCell(v)}
     <td class="muted">${v.CreatedAt ? ago(Date.parse(v.CreatedAt) / 1000) : ""}</td>
     <td class="actions"><div class="acts-row">${ibtn("trash", tr("Remove"), `data-rmvol="${esc(v.Name)}"`, "danger")}</div></td></tr>`), "volumes");
@@ -7160,9 +7288,11 @@ function renderNetworks() {
   const items = listed("networks");
   if (!kept("networks").length) return renderEmpty("networks");
   if (!items.length) return noMatch();
-  table([[tr("Name")], [tr("Driver")], [tr("Subnet")], [tr("Created")]], items.map((n) => `<tr class="row${chosen("networks", n)}" data-key="${esc(n.Id)}"${pickAt("networks", n)}>
+  const lit = { n: 0 };
+  table([[tr("Name")], [tr("Driver")], [tr("Used by")], [tr("Subnet")], [tr("Created")]], items.map((n) => `<tr class="row${chosen("networks", n)}" data-key="${esc(n.Id)}"${pickAt("networks", n)}>
     ${pickCell("networks", n)}<td><div class="name">${tile(null, "network")}${esc(n.Name)}</div></td>
     <td class="muted">${esc(n.Driver)}</td>
+    ${usedByCell(networkUsers(n), lit, "", true)}
     <td class="mono muted">${esc(n.IPAM?.Config?.[0]?.Subnet || "—")}</td>
     <td class="muted">${n.Created && !n.Created.startsWith("1970") ? ago(Date.parse(n.Created) / 1000) : ""}</td>
     <td class="actions"><div class="acts-row">${BUILTIN_NETS.has(n.Name) ? "" : ibtn("trash", tr("Remove"), `data-rmnet="${esc(n.Id)}"`, "danger")}</div></td></tr>`), "networks");
@@ -7363,7 +7493,7 @@ function layersView(L, plat, words) {
     ${group(words.own, `${trn(own.length, "{n} layer", "{n} layers")} · ${size(sum(own))}`, lines.filter(({ l }) => !l.base).map(({ l, i }) => row(l, i)))}
     ${group(words.base, `${trn(base.length, "{n} layer", "{n} layers")} · ${size(sum(base))}`, lines.filter(({ l }) => l.base).map(({ l, i }) => row(l, i)))}
     <div class="bl-lgroup bl-cfg"><div class="bl-lhead"><b>${tr("How it runs")}</b><span class="muted">${tr("the image's settings")}</span></div>
-      ${kv(tr("Runs"), esc(run.join(" ")))}${kv(tr("Working dir"), esc(c.workdir || ""))}${kv(tr("User"), esc(c.user || "root"))}
+      ${words.id ? kv("ID", `<span class="sel">${esc(words.id)}</span>${copyBtn(words.id, tr("image ID"))}`) : ""}${kv(tr("Runs"), esc(run.join(" ")))}${kv(tr("Working dir"), esc(c.workdir || ""))}${kv(tr("User"), esc(c.user || "root"))}
       ${kv(tr("Ports"), esc((c.ports || []).join(", ")))}${kv(tr("Volumes"), esc((c.volumes || []).join(", ")))}
       ${kv(tr("Health check"), esc((c.healthcheck || []).join(" ")))}${kv(tr("Stop signal"), esc(c.stopsignal || ""))}
       ${kv(tr("Environment"), env.map(esc).join("<br>"))}${kv(tr("Labels"), labels.map(([k, v]) => `${esc(k)}=${esc(v)}`).join("<br>"))}
@@ -7399,7 +7529,6 @@ function scanView(img, words) {
   const id = img.Id;
   let st = ui.scans.get(id);
   if (!st) { st = { history: null }; ui.scans.set(id, st); send("scanhistory", { name: id }); }
-  const label = img.RepoTags?.[0] || short(id);
   const err = st.error ? `<p class="sc-err">${esc(st.error)}</p>` : "";
   if (st.running) {
     const pct = st.phase === "scanner" ? st.pct : null;
@@ -7413,7 +7542,7 @@ function scanView(img, words) {
   }
   if (!st.history) return st.histErr ? `<p class="sc-err">${esc(st.histErr)}</p>` : `<div class="bl-loading muted">${tr("Reading the scans…")}</div>`;
   if (!st.history.length) return `<form class="sc-intro" data-scanform="${esc(id)}">
-      <div class="sc-introtop">${BL_ICON("shieldcheck")}<b>${tr("Scan {image} for known vulnerabilities", { image: esc(label) })}</b></div>
+      <div class="sc-introtop">${BL_ICON("shieldcheck")}<b>${tr("Scan {image} for known vulnerabilities", { image: imgLabelHtml(img) })}</b></div>
       <p class="muted">${tr("Kiri finds every package in the image (OS packages, language libraries and binaries) and checks each against a vulnerability database. No scans yet: run the first one.")}</p>
       ${scannerOptions(scannerFresh(id))}
       ${err}<div class="sc-go"><button type="submit" class="btn primary">${tr("Start scan")}</button></div></form>`;
@@ -7450,12 +7579,12 @@ function startScan(id) {
 }
 function chooseScanner(id) {
   const img = ui.images.find((i) => i.Id === id);
-  const label = img?.RepoTags?.[0] || short(id);
+  const label = img ? imgLabelHtml(img) : `<span class="idname">${esc(short(id))}</span>`;
   const fresh = scannerFresh(id);
   const scrim = document.createElement("div");
   scrim.className = "scrim";
   scrim.innerHTML = `<form class="dialog sc-pick" role="dialog" aria-modal="true" aria-labelledby="sc-pick-title">
-      <h3 id="sc-pick-title">${tr("Scan {image}", { image: esc(label) })}</h3>
+      <h3 id="sc-pick-title">${tr("Scan {image}", { image: label })}</h3>
       ${scannerOptions(fresh)}
       <div class="row-end"><span></span><span><button type="button" class="btn" data-close>${tr("Cancel")}</button> <button type="submit" class="btn primary">${tr("Start scan")}</button></span></div>
     </form>`;
@@ -7473,7 +7602,7 @@ function chooseScanner(id) {
 
 // One scan's findings, with a close back to the history.
 function scanResult(img, r, words, err) {
-  const id = img.Id, label = img.RepoTags?.[0] || short(id);
+  const id = img.Id, label = imgLabel(img);
   const f = ui.scanf;
   const counts = Object.fromEntries(SEVS.map((x) => [x, 0]));
   for (const v of r.vulns) counts[SEVS.includes(v.severity) ? v.severity : "Unknown"]++;
@@ -7556,11 +7685,12 @@ document.addEventListener("change", (ev) => {
 // Back to the window (it doesn't tick while hidden): ask at once rather than at the next 15 s.
 document.addEventListener("visibilitychange", () => { if (!document.hidden && ui.view === "builds" && ui.vm !== "stopped") send("builds"); });
 // While the view is open: every 15 s, or every 2 s during a build.
-setInterval(() => {
+function buildsPoll() {
   if (ui.view !== "builds" || document.hidden || ui.vm === "stopped") return;
   const busy = ui.bl.items?.some((x) => blKind(x.status) === "run");
   if (busy || (Date.now() / 1000 | 0) % 15 < 2) send("builds");
-}, 2000);
+}
+setInterval(buildsPoll, 2000);
 
 // Feedback goes to the repo's GitHub issues; the app's "open" handler allows exactly this address.
 const FEEDBACK_URL = "https://github.com/libracoder/kiri/issues/new";
@@ -7665,7 +7795,9 @@ function forgeState() {
     ? ((fc?.update_available ? fc.latest : "") || f?.update?.version || ui.forgeUpdatingTarget || "")
     : (fc ? (fc.update_available ? (fc.latest || "") : (!fc.checked && f?.update?.version ? f.update.version : "")) : (f?.update?.version || ""));
   const notes = (fc?.update_available ? fc.notes : f?.update?.notes) || "";
-  const notesUrl = (fc?.update_available ? fc.notes_url : f?.update?.notes_url) || "";
+  const fed = (fc?.update_available ? fc.notes_url : f?.update?.notes_url) || "";
+  /* A Forge feed that carries no notes and no page of its own: What's new leads to that release on GitHub. */
+  const notesUrl = NOTES_URL.test(fed) || notes.trim() || !/^[0-9A-Za-z.-]+$/.test(avail) ? fed : `https://github.com/libracoder/kiri-forge/releases/tag/v${avail}`;
   const sizeBytes = Number((fc?.update_available ? fc.size : f?.update?.size) || 0);
   return { n, f, fc, busy, cur, avail, notes, notesUrl, sizeBytes };
 }
@@ -7742,7 +7874,7 @@ function aboutUpdate(version) {
   } else if (u?.phase === "ready") {
     row = `<span>${tr("Kiri {version} is downloaded", { version: esc(u.version) })}</span>${btn(tr("Restart to update"), 'data-upd="restart"', "primary")}`;
   } else if (u?.phase === "available") {
-    const whatsNew = (u.notes || "").trim() || NOTES_URL.test(u.notesUrl) ? `<button class="linkbtn" data-upd="notes">${tr("What's new")}</button>` : "";
+    const whatsNew = (u.notes || "").trim() || NOTES_URL.test(u.notesUrl) || annParts(u.announce).any ? `<button class="linkbtn" data-upd="notes">${tr("What's new")}</button>` : "";
     row = `<span>${tr("Version {version}", { version: v })}</span><span class="updpill new">${tr("{version} available", { version: esc(u.version) })}</span>${btn(u.error ? tr("Try again") : tr("Download"), 'data-upd="download"', "primary")}${whatsNew}`;
   } else if (s?.state === "available") {
     row = `<span>${tr("Version {version}", { version: v })}</span><span class="updpill new">${tr("{version} available", { version: esc(s.latest) })}</span>${btn(tr("Show"), "data-updcheck", "primary")}`;
@@ -7765,7 +7897,8 @@ function aboutUpdate(version) {
 function renderUpdate() {
   renderStatus();
   if (ui.view === "settings" && (prefs.tab === "about" || prefs.tab === "builds")) render();
-  if (wnModal) {
+  /* An announcement shown after updating has nothing to download: it stays until it is closed. */
+  if (wnModal && wnKind !== "announce") {
     const go = wnModal.querySelector("[data-wngo]");
     const hasTarget = wnKind === "forge" ? (!!forgeState().avail || ui.forgeUpdating) : !!ui.upd;
     if (go && hasTarget) go.innerHTML = notesGo();
@@ -7785,7 +7918,7 @@ function renderUpdate() {
   } else if (ui.forgeJustUpdated && !ui.forgeJustUpdated.dismissed && !fs.avail) {
     el.innerHTML = card("ok", tr("Kiri Forge updated to {version}", { version: ui.forgeJustUpdated.version }), tr("Worker hot-swapped — no restart needed."), 'data-forgeupd="dismiss"', "");
   } else if (u && !u.hidden && u.phase === "available") {
-    const whatsNew = (u.notes || "").trim() || NOTES_URL.test(u.notesUrl) ? ` · <button data-upd="notes">${tr("What's new")}</button>` : "";
+    const whatsNew = (u.notes || "").trim() || NOTES_URL.test(u.notesUrl) || annParts(u.announce).any ? ` · <button data-upd="notes">${tr("What's new")}</button>` : "";
     const sub = `${tr("You have {version}", { version: esc(u.current || "") })}${whatsNew}${u.error ? `<div class="err">${tr("Couldn't download it: {error}", { error: esc(u.error) })}</div>` : ""}`;
     const dual = forgeWanted ? `<div class="dual-sep"><span>${tr("Forge {version} is also out (no restart)", { version: esc(fs.avail) })}</span>${btn(tr("Update Forge only"), "data-forgeupdate", "")}</div>` : "";
     el.innerHTML = card("up", tr("Kiri {version} is available", { version: u.version }), sub, 'data-upd="hide"', `<div class="row">
@@ -7885,7 +8018,7 @@ function updateAction(a) {
     case "snooze1": snooze(1); break;
     case "snooze7": snooze(7); break;
     case "skip": setPref("updateSkip", u.version); ui.upd = null; break;
-    case "notes": if ((u?.notes || "").trim()) openNotes("app"); else send("updatenotes", { name: u?.notesUrl || "" }); break;
+    case "notes": if ((u?.notes || "").trim() || annParts(u?.announce).any) openNotes("app"); else send("updatenotes", { name: u?.notesUrl || "" }); break;
     case "restart": startRestartOverlay("update", tr("Finish updating to Kiri {version}", { version: esc(u?.version || "") }), tr("Restarting…")); send("updaterestart"); break;
     case "engine": startRestartOverlay("engine", tr("Finish updating to Kiri {version}", { version: esc(ui.status?.version || "") }), tr("Restarting engine…")); send("restartengine"); ui.engineStale = null; break;
     case "enginelater": ui.staleHidden = true; break;
@@ -7896,35 +8029,124 @@ function updateAction(a) {
 
 /* What's new: the feed's notes, a small Markdown ("## New", "- a line", `code`,
    **bold**), in a window with Download. Without notes, the button opens notes_url. */
-const NOTES_URL = /^https:\/\/runkiri\.com\//;
+/* The same rule as the app's own check (notes_url_ok): a runkiri.com page, one of Kiri's releases on
+   GitHub, or Kiri Forge's repository there; plain path characters only, and no ".." to climb out. */
+const NOTES_URL = { test: (u) => typeof u === "string" && !u.includes("..") &&
+  /^https:\/\/(runkiri\.com\/[A-Za-z0-9\-._~\/#]*|github\.com\/libracoder\/kiri\/releases\/[A-Za-z0-9\-._~\/#]*|github\.com\/libracoder\/kiri-forge(\/[A-Za-z0-9\-._~\/#]*)?)$/.test(u) };
+// Read more names where it leads: the release on GitHub, or a runkiri.com page.
+const notesMore = (url) => NOTES_URL.test(url) ? `<button class="more" data-wn="more">${url.startsWith("https://github.com/") ? tr("Read more on GitHub ↗") : tr("Read more on runkiri.com ↗")}</button>` : `<span class="more"></span>`;
 const WN_GROUPS = [
   [/new|added|feature/i, "new", "sparkle"],
   [/fix/i, "fix", "wrench"],
   [/secur/i, "security", "shieldcheck"],
-  [/improv|better|faster|change/i, "better", "trendup"],
+  [/change/i, "better", "swap"],
+  [/improv|better|faster/i, "better", "trendup"],
 ];
-function notesHtml(md) {
-  const inline = (t) => esc(t).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+/* The Kiri Forge mark, as on runkiri.com. */
+const WN_ANVIL = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8.5h4V6h13.5v2.5c-2.9 0-4.7 1.5-5.2 4h-5.1C9.7 10.2 7.5 9.6 3 9.6z"/><path d="M10.6 12.5v3.2M14.9 12.5v3.2M7 19.5c.3-2.2 1.7-3.8 3.4-3.8h4.7c1.7 0 3.1 1.6 3.4 3.8z"/></svg>`;
+function notesHtml(md, noFeat) {
+  /* Code first, then bold up to the next pair of stars, so a lone star inside bold (`*.name`) stays bold. */
+  const inline = (t) => esc(t).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
   const groups = [];
   let g = null, i = 0;
   for (const line of md.split("\n")) {
-    const h = line.match(/^#{1,4}\s+(.+)/), text = line.replace(/^\s*[-*•]\s+/, "").trim();
-    if (h) groups.push((g = { title: h[1].trim(), items: [] }));
-    else if (text) { if (!g) groups.push((g = { title: "", items: [] })); g.items.push(text); }
+    const h = line.match(/^#{1,4}\s+(.+)/), bullet = /^\s*[-*•]\s+/.test(line), text = line.replace(/^\s*[-*•]\s+/, "").trim();
+    if (h) groups.push((g = { title: h[1].trim(), intro: [], items: [] }));
+    else if (text) {
+      if (!g) groups.push((g = { title: "", intro: [], items: [] }));
+      /* A plain sentence under a heading, before its first point, opens the section. */
+      if (!bullet && g.title && !g.items.length) g.intro.push(text); else g.items.push(text);
+    }
   }
-  return groups.filter((x) => x.items.length).map((x) => {
+  return groups.filter((x) => x.items.length || x.intro.length).map((x) => {
+    /* "## Featured: <title>": the release's headline feature. Its first point is the sentence,
+       "Label: [up to] **figure** rest" points are the figures, a last plain point is how they were measured. */
+    const feat = x.title.match(/^(?:featured|highlight)\s*[:\u2014-]\s*(.+)$/i);
+    if (feat && noFeat) return "";
+    if (feat) {
+      const figs = [], plain = []; let cmd = null, link = null;
+      for (const t of x.intro.concat(x.items)) {
+        const m = t.match(/^([^:*`]{1,40}):\s*([^*`]{0,16}?)\s*\*\*(.+?)\*\*\s*(.*)$/), c = t.match(/^([^:*`]{1,24}):\s*`([^`]+)`\.?$/), l = t.match(/^([^:*`]{1,40}):\s*(?:https:\/\/)?(runkiri\.com\/[\w\-.\/]*)$/);
+        if (m) figs.push(m); else if (c) cmd = c; else if (l) link = l; else plain.push(t);
+      }
+      const tryRow = cmd || link ? `<div class="wn-try">${cmd ? `<span class="lbl">${esc(cmd[1])}</span><span class="cmd">${esc(cmd[2])}</span>` : ""}${link ? `<button class="more" data-wn="featlink" data-url="https://${esc(link[2])}">${esc(link[1])} ↗</button>` : ""}</div>` : "";
+      const mark = /forge/i.test(feat[1]) ? `<i class="mark">${WN_ANVIL}</i>` : `<i><svg viewBox="0 0 256 256" aria-hidden="true"><path d="${PH.sparkle}"/></svg></i>`;
+      const note = figs.length && plain.length > 1 ? plain.pop() : "";
+      const side = figs.length ? `<div class="wn-figs">${figs.map((m) => `<div class="wn-fig"><span class="v">${m[2] ? `${esc(m[2])} ` : ""}<b>${esc(m[3])}</b>${esc(m[4])}</span><span class="l">${esc(m[1])}</span></div>`).join("")}</div>${note ? `<div class="wn-fignote">${inline(note)}</div>` : ""}` : "";
+      return `<section class="wn-feat"><div class="wn-feat-t">${mark}<span>${esc(feat[1])}</span></div>${plain.map((t) => `<p>${inline(t)}</p>`).join("")}${side}${tryRow}</section>`;
+    }
     const [, kind, icon] = WN_GROUPS.find(([re]) => re.test(x.title)) || [null, "other", "dot"];
     const head = x.title ? `<h4><i><svg viewBox="0 0 256 256" aria-hidden="true"><path d="${PH[icon]}"/></svg></i>${esc(x.title)}</h4>` : "";
-    return `<section class="wn-group wn-${kind}">${head}<ul>${x.items.map((t) => `<li style="--i:${i++}">${inline(t)}</li>`).join("")}</ul></section>`;
+    const intro = x.intro.map((t) => `<p class="wn-intro">${inline(t)}</p>`).join("");
+    return `<section class="wn-group wn-${kind}">${head}${intro}${x.items.length ? `<ul>${x.items.map((t) => `<li style="--i:${i++}">${inline(t)}</li>`).join("")}</ul>` : ""}</section>`;
   }).join("");
 }
 const WN_KIRI = `<svg class="wn-kiri" viewBox="0 0 64 64" aria-hidden="true"><g transform="translate(6 0) skewX(-10)"><clipPath id="wnlid"><rect x="22" y="12" width="34" height="40" rx="10"/></clipPath>
   <rect x="22" y="12" width="34" height="40" rx="10" fill="#E0B420"/><g clip-path="url(#wnlid)"><rect x="10" y="0" width="60" height="21.5" fill="#F2CF5B"/></g>
   <g fill="#0F1419"><ellipse cx="41.5" cy="29" rx="3.1" ry="3.6"/><ellipse cx="50.5" cy="29" rx="3.1" ry="3.6"/></g></g>
   <g class="speed" fill="currentColor" opacity=".55"><rect x="5" y="21.5" width="13" height="5" rx="2.5"/><rect x="1" y="32" width="15" height="5" rx="2.5"/><rect x="7" y="42.5" width="7" height="5" rx="2.5"/></g></svg>`;
+/* A release's announcement, from the feed's `announce`: a short list of parts drawn here. A part
+   this Kiri does not know is skipped, and a picture is shown only as a picture (a data: address
+   the app fetched and checked, ui/announce.rs). style "narrow" is a poster on the card, "wide" a
+   sheet of its own. */
+const ANN_IMG = /^data:image\/(png|jpeg|webp|svg\+xml);base64,[A-Za-z0-9+\/=]+$/;
+function annParts(a) {
+  const blocks = Array.isArray(a?.blocks) ? a.blocks.filter((b) => b && typeof b === "object") : [];
+  const str = (v) => (typeof v === "string" ? v : "");
+  const inline = (t) => esc(str(t)).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
+  const items = (b) => (Array.isArray(b.items) ? b.items : []);
+  const draw = {
+    title: (b) => !str(b.text) ? "" : `${str(b.label) ? `<div class="wn-ann-k">${esc(b.label)}</div>` : ""}<h3 class="wn-ann-t">${esc(str(b.text))}</h3>`,
+    text: (b) => (str(b.text) ? `<p>${inline(b.text)}</p>` : ""),
+    command: (b) => (str(b.text) ? `<div class="wn-try"><span class="cmd">${esc(b.text)}</span></div>` : ""),
+    list: (b) => (items(b).length ? `<ul class="wn-ann-l">${items(b).map((t) => `<li>${inline(t)}</li>`).join("")}</ul>` : ""),
+    figures: (b) => !items(b).length ? "" : `<div class="wn-figs">${items(b).slice(0, 3).map((f) => `<div class="wn-fig"><span class="v">${esc(str(f?.lead))}<b>${esc(str(f?.value))}</b></span><span class="l">${esc(str(f?.label))}</span></div>`).join("")}</div>`,
+    note: (b) => (str(b.text) ? `<div class="wn-fignote">${inline(b.text)}</div>` : ""),
+    button: (b) => (NOTES_URL.test(str(b.url)) && str(b.label) ? `<button class="more" data-wn="featlink" data-url="${esc(b.url)}">${b.url.startsWith("https://github.com/") ? `<svg viewBox="0 0 256 256" aria-hidden="true"><path d="${PH.github}"/></svg>` : ""}${esc(b.label)} ↗</button>` : ""),
+  };
+  /* Only the parts named above: a type such as "toString" must not reach what every object has. */
+  const known = (b) => typeof b.type === "string" && Object.hasOwn(draw, b.type);
+  const html = (list) => list.map((b) => draw[b.type](b)).join("");
+  const img = blocks.find((b) => b.type === "image" && ANN_IMG.test(str(b.data)));
+  const side = blocks.filter((b) => b.type === "figures" || b.type === "note");
+  const main = blocks.filter((b) => known(b) && b.type !== "button" && !side.includes(b));
+  const mainHtml = html(main), sideHtml = html(side);
+  return { wide: a?.style === "wide", any: !!(img || mainHtml || sideHtml), main: mainHtml, side: sideHtml, links: html(blocks.filter((b) => b.type === "button")),
+    img: img ? `<img class="wn-poster" src="${img.data}" alt="${esc(str(img.alt))}">` : "" };
+}
+/* What's new for a Kiri release: offered (`installed` false), or once after updating to it. */
+function notesCard(u, installed) {
+  const p = u.announce ? annParts(u.announce) : null, ann = p?.any ? p : null;
+  const x = `<button class="close" data-wn="close" aria-label="${tr("Close")}">${UPD_ICON.x}</button>`;
+  const vers = `${u.current && !installed ? `<span class="wn-ver old">${esc(u.current)}</span><span class="wn-arrow">→</span>` : ""}<span class="wn-ver new">${esc(u.version)}</span>`;
+  const title = tr("What's new in Kiri {version}", { version: esc(u.version) });
+  const sub = installed ? tr("You're on Kiri {version}.", { version: esc(u.version) }) : `${u.current ? `${tr("You have {version}.", { version: esc(u.current) })} ` : ""}${tr("Your containers keep running while it downloads.")}`;
+  const go = installed ? btn(tr("Got it"), 'data-wn="close"', "primary") : `${btn(tr("Later"), 'data-wn="close"')}<span data-wngo>${notesGo()}</span>`;
+  if (ann?.wide && wnView !== "all") {
+    return `<div class="wn-dialog wn-wide" role="dialog" aria-modal="true" aria-label="${title}">
+      ${x}${ann.img}
+      <div class="wn-ann${ann.side ? " two" : ""}"><div class="col"><div class="wn-vers">${vers}</div>${ann.main}</div>${ann.side ? `<div class="col">${ann.side}</div>` : ""}</div>
+      <div class="wn-foot"><span class="wn-links">${u.notes.trim() ? `<button class="more" data-wn="all">${tr("All changes")}</button>` : ""}${ann.links}</span>${go}</div>
+    </div>`;
+  }
+  const top = ann && !ann.wide && (ann.main || ann.side || ann.links) ? `<section class="wn-ann narrow">${ann.main}${ann.side}${ann.links ? `<div class="wn-try">${ann.links}</div>` : ""}</section>` : "";
+  return `<div class="wn-dialog" role="dialog" aria-modal="true" aria-labelledby="wn-title">
+    ${ann && !ann.wide ? ann.img : ""}
+    <div class="wn-hero">
+      ${x}
+      <div class="wn-stage">${WN_KIRI}<div class="wn-vers">${vers}<i class="wn-spark"></i><i class="wn-spark"></i><i class="wn-spark"></i><i class="wn-spark"></i></div></div>
+      <h3 id="wn-title">${title}</h3>
+      <p>${sub}</p>
+    </div>
+    <div class="wn-body">${ann?.wide ? `<button class="wn-back" data-wn="annback">← ${tr("Back")}</button>` : ""}${top}${notesHtml(u.notes, !!ann)}</div>
+    <div class="wn-foot">${notesMore(u.notesUrl)}${go}</div>
+  </div>`;
+}
+let wnView = "ann"; // a wide announcement, or "all": its full list of changes
 function openNotes(kind = "app") {
   wnModal?.remove();
-  wnKind = kind;
+  if (kind !== "announce") ui.ann = null;
+  wnKind = kind; wnView = "ann";
   wnModal = document.createElement("div");
   wnModal.className = "scrim";
   document.body.append(wnModal);
@@ -7933,9 +8155,11 @@ function openNotes(kind = "app") {
     const a = ev.target.closest("[data-wn]")?.dataset.wn;
     if (ev.target === wnModal || a === "close") return closeNotes();
     if (a === "more") {
-      const url = wnKind === "forge" ? forgeState().notesUrl : ui.upd?.notesUrl;
+      const url = wnKind === "forge" ? forgeState().notesUrl : (wnKind === "announce" ? ui.ann : ui.upd)?.notesUrl;
       if (url) send("updatenotes", { name: url });
     }
+    if (a === "all" || a === "annback") { wnView = a === "all" ? "all" : "ann"; drawNotes(); }
+    if (a === "featlink") { const url = ev.target.closest("[data-wn]").dataset.url; if (NOTES_URL.test(url)) send("updatenotes", { name: url }); }
     if (a === "forgeupdate") { closeNotes(); forgeAction("update"); }
     if (a === "download" || a === "restart") { closeNotes(); updateAction(a); }
   });
@@ -7953,7 +8177,10 @@ function notesGo() {
     : btn(tr("Download"), 'data-wn="download"', "primary");
 }
 function escNotes(ev) { if (ev.key === "Escape") closeNotes(); }
-function closeNotes() { wnModal?.remove(); wnModal = null; document.removeEventListener("keydown", escNotes); }
+function closeNotes() {
+  wnModal?.remove(); wnModal = null; document.removeEventListener("keydown", escNotes);
+  if (wnKind === "announce") ui.ann = null;
+}
 function drawNotes() {
   if (!wnModal) return closeNotes();
   if (wnKind === "forge") {
@@ -7967,22 +8194,13 @@ function drawNotes() {
         <p>${fs.cur ? `${tr("You have {version}.", { version: esc(fs.cur) })} ` : ""}${tr("Updates in place — no container or Kiri restart needed.")}</p>
       </div>
       <div class="wn-body">${notesHtml(fs.notes)}</div>
-      <div class="wn-foot">${NOTES_URL.test(fs.notesUrl) ? `<button class="more" data-wn="more">${tr("Read more on runkiri.com ↗")}</button>` : `<span class="more"></span>`}${btn(tr("Later"), 'data-wn="close"')}<span data-wngo>${notesGo()}</span></div>
+      <div class="wn-foot">${notesMore(fs.notesUrl)}${btn(tr("Later"), 'data-wn="close"')}<span data-wngo>${notesGo()}</span></div>
     </div>`;
     return;
   }
-  const u = ui.upd;
+  const installed = wnKind === "announce", u = installed ? ui.ann : ui.upd;
   if (!u) return closeNotes();
-  wnModal.innerHTML = `<div class="wn-dialog" role="dialog" aria-modal="true" aria-labelledby="wn-title">
-    <div class="wn-hero">
-      <button class="close" data-wn="close" aria-label="${tr("Close")}">${UPD_ICON.x}</button>
-      <div class="wn-stage">${WN_KIRI}<div class="wn-vers">${u.current ? `<span class="wn-ver old">${esc(u.current)}</span><span class="wn-arrow">→</span>` : ""}<span class="wn-ver new">${esc(u.version)}</span><i class="wn-spark"></i><i class="wn-spark"></i><i class="wn-spark"></i><i class="wn-spark"></i></div></div>
-      <h3 id="wn-title">${tr("What's new in Kiri {version}", { version: esc(u.version) })}</h3>
-      <p>${u.current ? `${tr("You have {version}.", { version: esc(u.current) })} ` : ""}${tr("Your containers keep running while it downloads.")}</p>
-    </div>
-    <div class="wn-body">${notesHtml(u.notes)}</div>
-    <div class="wn-foot">${NOTES_URL.test(u.notesUrl) ? `<button class="more" data-wn="more">${tr("Read more on runkiri.com ↗")}</button>` : `<span class="more"></span>`}${btn(tr("Later"), 'data-wn="close"')}<span data-wngo>${notesGo()}</span></div>
-  </div>`;
+  wnModal.innerHTML = notesCard(u, installed);
 }
 
 /* A redraw while a mouse button is down replaces the button under the
@@ -8902,7 +9120,7 @@ function dgWhen(iso, sentence) {
   const date = d.toLocaleDateString([], { day: "numeric", month: "short" });
   return sentence ? tr("on {date} at {time}", { date, time: hm }) : `${date} ${hm}`;
 }
-const dgTime = (iso) => { const d = dgDate(iso); return isNaN(d) ? iso : `${d.toLocaleTimeString([], { hour12: false })}.${String(d.getMilliseconds()).padStart(3, "0")}`; };
+const dgTime = (iso) => { const d = dgDate(iso); return Number.isNaN(d.getTime()) ? iso : `${d.toLocaleTimeString([], { hour12: false })}.${String(d.getMilliseconds()).padStart(3, "0")}`; };
 // The search, marked in a piece of a line.
 function dgMark(text) {
   if (!dg.find) return esc(text);
@@ -9327,8 +9545,22 @@ window.kiri = {
         if (ui.upd && ui.upd.phase !== "available") break;
         // The 6-hourly check finds the same release: a card closed until the next launch stays closed.
         if (!e.manual && ui.upd?.hidden && ui.upd.version === r.version) break;
-        ui.upd = { phase: "available", version: r.version, current: e.current, notes: r.notes || "", notesUrl: r.notes_url || "", hidden: false };
-        renderUpdate(); break;
+        ui.upd = { phase: "available", version: r.version, current: e.current, notes: r.notes || "", notesUrl: r.notes_url || "", announce: r.announce || null, hidden: false };
+        renderUpdate();
+        // A wide announcement takes the window once; after that it is behind What's new, like any release.
+        if (!e.manual && r.announce?.style === "wide" && prefs.announceOffered !== r.version && annParts(r.announce).any) { setPref("announceOffered", r.version); openNotes("app"); }
+        break;
+      }
+      case "announce": {
+        // Once after updating: what the feed announces for the Kiri now running.
+        const r = e.release;
+        if (ui.ann || wnModal || prefs.announceSeen === r.version) break;
+        // Nothing this Kiri can draw: remembered too, so it is not asked for again.
+        if (!annParts(r.announce).any) { setPref("announceSeen", r.version); break; }
+        ui.ann = { version: r.version, current: "", notes: r.notes || "", notesUrl: r.notes_url || "", announce: r.announce };
+        openNotes("announce");
+        // Shown once: remembered as soon as it shows, so quitting with it open does not bring it back.
+        setPref("announceSeen", r.version); break;
       }
       case "updateprogress":
         if (!ui.upd) break;
@@ -9476,7 +9708,7 @@ window.kiri = {
       case "stats": if (ui.detail?.id === e.id) { e.at = Date.now(); addSample(e); } break;
       case "stats-end": if (ui.detail?.id === e.id) ui.detail.statsOn = false; break;
       case "logs": if (ui.detail?.id === e.id) addLogs(e.parts); break;
-      case "logs-end": if (ui.detail?.id === e.id) { appendLogEnd(logEl, tr("— the log stream ended —")); ui.detail.logsOn = false; } break;
+      case "logs-end": if (ui.detail?.id === e.id) { appendLogEnd(logEl, tr("— the log stream ended —"), ui.detail.logNewest); ui.detail.logsOn = false; } break;
       case "exec-out": if (ui.detail?.id === e.id) streamExec(e); break;
       case "exec": if (ui.detail?.id === e.id) finishExec(e); break;
       case "files": if (ui.detail?.name === e.name) { Object.assign(ui.detail.files, { path: e.path, entries: e.entries, error: e.error, loading: false }); render(); } break;
@@ -9541,7 +9773,7 @@ $("content").addEventListener("click", (ev) => {
   }
   else if ((el = t("[data-more]"))) openMenu(el, el.dataset.more);
   else if ((el = t("[data-gmore]"))) openMenu(el, null, el.dataset.gmore);
-  else if ((el = t("[data-smore]"))) closeMenu() || showMenu(el, [[tr("Open project"), `data-gopen="${esc(el.dataset.smore)}"`], [tr("Show in compose file"), `data-mfile="${esc(el.dataset.smore)}" data-svc="${esc(el.dataset.svc)}"`]]);
+  else if ((el = t("[data-smore]"))) { closeMenu(); showMenu(el, [[tr("Open project"), `data-gopen="${esc(el.dataset.smore)}"`], [tr("Show in compose file"), `data-mfile="${esc(el.dataset.smore)}" data-svc="${esc(el.dataset.svc)}"`]]); }
   else if ((el = t("[data-gopen]"))) cmpOpen(el.dataset.gopen);
   else if ((el = t("[data-g]"))) projectAsk(el.dataset.project, el.dataset.g);
   else if ((el = t("[data-group]"))) toggleGroup(el);
@@ -9674,6 +9906,7 @@ $("content").addEventListener("click", (ev) => {
   else if ((el = t("[data-file]"))) { ui.detail.files.selected = el.dataset.file; ui.detail.files.preview = null; send("preview", { name: ui.detail.name, path: el.dataset.file }); render(); }
   else if ((el = t("[data-reveal]"))) send("reveal", { name: ui.detail.name, path: el.dataset.reveal });
   else if ((el = t("[data-terminal]"))) send("terminal", { name: ui.detail.name });
+  else if ((el = t("[data-logsort]"))) toggleLogSort(logEl, ui.detail, el);
   else if ((el = t("[data-logclear]"))) clearLogConsole(logEl, "log-count", ui.detail, ui.partial, () => { ui.logN = 0; });
   else if ((el = t("[data-save]"))) send("download", { name: ui.detail.name, path: el.dataset.save });
 });
@@ -9872,7 +10105,7 @@ function k8sOn(e) {
     case "k8slogs": if (d?.logKey === e.key) addKLogs(e.parts); break;
     case "k8slogs-end":
       if (d?.logKey === e.key) {
-        appendLogEnd(klogEl, d.previous ? tr("— the end of the run before the last restart —") : tr("— the log stream ended —"));
+        appendLogEnd(klogEl, d.previous ? tr("— the end of the run before the last restart —") : tr("— the log stream ended —"), d.logNewest);
         d.logsOn = false;
       }
       break;
@@ -10103,7 +10336,7 @@ const klogEl = makeLogConsole();
 function openPod(key, tab = "info") {
   closePod();
   const [ns, name] = key.split("/");
-  k8s.detail = { ns, name, tab: "info", container: "", previous: false, follow: true, logFilter: "", logLevel: "", logsOn: false, logKey: "" };
+  k8s.detail = { ns, name, tab: "info", container: "", previous: false, follow: true, logNewest: false, logFilter: "", logLevel: "", logsOn: false, logKey: "" };
   clearLogConsole(klogEl, "klog-count", k8s.detail, k8s.partial, () => { k8s.logN = 0; });
   if (tab === "logs") podTab("logs"); else render();
   $("content").scrollTop = 0;
@@ -10139,7 +10372,7 @@ function bindPodLogBar(d) {
   $("klog-previous")?.addEventListener("change", (ev) => { d.previous = ev.target.checked; podLogs(); });
   $("klog-filter").addEventListener("input", (ev) => { d.logFilter = ev.target.value; filterKLogs(); });
   $("klog-level").addEventListener("change", (ev) => { d.logLevel = ev.target.value; filterKLogs(); });
-  $("klog-follow").addEventListener("change", (ev) => { d.follow = ev.target.checked; if (d.follow) klogEl.scrollTop = klogEl.scrollHeight; });
+  $("klog-follow").addEventListener("change", (ev) => { d.follow = ev.target.checked; if (d.follow) klogEl.scrollTop = d.logNewest ? 0 : klogEl.scrollHeight; });
 }
 
 function renderPod() {
@@ -10184,11 +10417,11 @@ function renderPod() {
   const picker = p.containers.length > 1 ? `<select id="klog-container" aria-label="${tr("Container")}">${p.containers.map((c) => `<option${c.name === d.container ? " selected" : ""}>${esc(c.name)}</option>`).join("")}</select>` : "";
   const restarted = p.containers.find((c) => c.name === d.container)?.restarts > 0;
   const prevToggle = restarted || d.previous ? `<label class="toggle" title="${tr("The run before the container's last restart")}"><input type="checkbox" id="klog-previous"${d.previous ? " checked" : ""}> ${tr("Previous run")}</label>` : "";
-  const barSig = `${p.containers.map((c) => c.name).join("\0")}|${d.container}|${restarted || d.previous ? 1 : 0}`;
+  const barSig = `${p.containers.map((c) => c.name).join("\0")}|${d.container}|${restarted || d.previous ? 1 : 0}|${d.logNewest ? 1 : 0}`;
   const keepLogs = body.dataset.tab === "logs" && klogEl.parentNode === body;
   if (keepLogs) {
     if (barSig !== body._barSig && !$("klog-filter")?.matches(":focus")) {
-      body.firstElementChild.outerHTML = logToolbarHtml({ prefix: "klog", filter: d.logFilter, level: d.logLevel, follow: d.follow, left: picker, right: prevToggle, reloadAttr: "data-klogreload", clearAttr: "data-klogclear" });
+      body.firstElementChild.outerHTML = logToolbarHtml({ prefix: "klog", filter: d.logFilter, level: d.logLevel, follow: d.follow, newest: d.logNewest, sortAttr: "data-klogsort", left: picker, right: prevToggle, reloadAttr: "data-klogreload", clearAttr: "data-klogclear" });
       bindPodLogBar(d);
       body._barSig = barSig;
     }
@@ -10196,12 +10429,12 @@ function renderPod() {
     return;
   }
   body.dataset.tab = "logs"; body._infoHtml = ""; body._barSig = barSig;
-  body.innerHTML = logToolbarHtml({ prefix: "klog", filter: d.logFilter, level: d.logLevel, follow: d.follow, left: picker, right: prevToggle, reloadAttr: "data-klogreload", clearAttr: "data-klogclear" });
+  body.innerHTML = logToolbarHtml({ prefix: "klog", filter: d.logFilter, level: d.logLevel, follow: d.follow, newest: d.logNewest, sortAttr: "data-klogsort", left: picker, right: prevToggle, reloadAttr: "data-klogreload", clearAttr: "data-klogclear" });
   body.append(klogEl);
   klogCount();
   bindPodLogBar(d);
-  if (d.follow) klogEl.scrollTop = klogEl.scrollHeight;
-  else if (d._logTop) klogEl.scrollTop = d._logTop;
+  if (d.follow) klogEl.scrollTop = d.logNewest ? 0 : klogEl.scrollHeight;
+  else if (d._logTop != null) klogEl.scrollTop = d._logTop;
 }
 
 /* A container in a pod: its state in a word, as a pill, and since when. */
@@ -10535,6 +10768,7 @@ $("content").addEventListener("click", (ev) => {
   else if (t("[data-k8smanifests]")) send("k8s", { action: "manifests" });
   else if (t("[data-k8sdelete]")) deleteCluster();
   else if (t("[data-klogreload]")) podLogs(true);
+  else if ((el = t("[data-klogsort]"))) { toggleLogSort(klogEl, k8s.detail, el); if ($("dbody")) $("dbody")._barSig = `${podOf(k8s.detail)?.containers.map((c) => c.name).join("\0") || ""}|${k8s.detail.container}|${podOf(k8s.detail)?.containers.find((c) => c.name === k8s.detail.container)?.restarts > 0 || k8s.detail.previous ? 1 : 0}|${k8s.detail.logNewest ? 1 : 0}`; }
   else if (t("[data-klogclear]")) clearLogConsole(klogEl, "klog-count", k8s.detail, k8s.partial, () => { k8s.logN = 0; });
 });
 $("title").addEventListener("click", (ev) => { if (ev.target.closest("[data-kback]")) { closePod(); render(); } });
@@ -10576,7 +10810,7 @@ function setRail(on) {
   document.body.classList.toggle("rail", on);
   try { localStorage.setItem("kiri.rail", on ? "1" : ""); } catch {}
   const b = $("rail-toggle"), what = on ? tr("Show the sidebar") : tr("Fold the sidebar");
-  b.title = `${what} (${WIN ? "Ctrl+B" : "⌘B"})`; b.setAttribute("aria-label", what); b.setAttribute("aria-pressed", !on);
+  b.title = `${what} (${WIN ? "Ctrl+B" : "⌘B"})`; b.setAttribute("aria-label", what); b.setAttribute("aria-pressed", String(!on));
   document.querySelectorAll("nav button[data-view]").forEach((x) => (on ? (x.title = x.querySelector(".lbl")?.textContent || "") : x.removeAttribute("title")));
   document.querySelector(".vm").title = on ? `${tr(VM)}: ${$("vm-state").textContent}` : "";
 }
@@ -11580,7 +11814,11 @@ $("content").addEventListener("click", shClicks);
    the right side into what to do with them. Removing many is held behind a toast with Undo, and goes
    when the toast does. */
 const upC = (c) => c.State === "running" || c.State === "paused";
-const untagged = (i) => !i.RepoTags?.length || i.RepoTags[0] === "<none>:<none>";
+// No name of its own: no tag at all, or (an image loaded by its digest) only its own ID as the name.
+const untagged = (i) => !i.RepoTags?.length || i.RepoTags[0] === "<none>:<none>" || i.RepoTags.every((t) => t === i.Id);
+// What to call an image in a sentence or a file name: its first tag, a digest cut short; with no name, its ID's first 12.
+const imgLabel = (i) => (untagged(i) ? short(i.Id) : refLabel(i.RepoTags[0]));
+const imgLabelHtml = (i) => (untagged(i) ? `<span class="idname">${esc(short(i.Id))}</span>` : esc(refLabel(i.RepoTags[0])));
 const imgKey = (i) => (untagged(i) ? short(i.Id) : i.RepoTags[0]);
 const BUILTIN_NETS = new Set(["bridge", "host", "none"]);
 /* Per list: its items, each one's key and name, what the search matches, its

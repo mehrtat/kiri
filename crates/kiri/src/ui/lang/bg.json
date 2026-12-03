@@ -39,6 +39,7 @@
   "A single-node cluster (k3s) in one container. It takes about 20 s, longer the first time, while k3s downloads.": "Клъстер с един възел (k3s) в един контейнер. Отнема около 20 с, първия път повече, докато k3s се изтегли.",
   "A small, fast container runtime.": "Малка и бърза среда за изпълнение на контейнери.",
   "A tiny Linux made only for Kiri, built from Alpine. It stays out of sight and leaves with Kiri.": "Мъничък Linux, създаден само за Kiri на базата на Alpine. Не се вижда и си отива заедно с Kiri.",
+  "All changes": "Всички промени",
   "API on {addr}": "API на {addr}",
   "API server": "API сървър",
   "API server port": "Порт на API сървъра",
@@ -113,6 +114,8 @@
   "Build with Kiri": "Изграждане с Kiri",
   "Build with Kiri.": "Изграждане с Kiri.",
   "Build with Forge": "Изграждане с Forge",
+  "Got it": "Разбрах",
+  "You're on Kiri {version}.": "Вече сте с Kiri {version}.",
   "{cmd} makes images with Forge, Kiri's own build engine, instead of BuildKit. BuildKit stays available and takes any build Forge can't do yet.": "{cmd} прави образи с Forge, собствения двигател за изграждане на Kiri, вместо с BuildKit. BuildKit остава наличен и поема всяко изграждане, което Forge още не може да направи.",
   "BuildKit starts if it's asleep.": "BuildKit ще се стартира, ако е заспал.",
   "BuildKit {size}": "BuildKit {size}",
@@ -804,6 +807,7 @@
   "Ran": "Изпълнено",
   "Reachable at {addr}": "Достъпен на {addr}",
   "Reachable at {url}": "Достъпен на {url}",
+  "Read more on GitHub ↗": "Научете повече на GitHub ↗",
   "Read more on runkiri.com ↗": "Научете повече на runkiri.com ↗",
   "Reading build history…": "Четене на историята на изгражданията…",
   "Reading the image…": "Четене на образа…",
@@ -1796,6 +1800,8 @@
   "This file's name uses {vars}. Kiri uses the folder's name, {name}, so it never puts a secret in a name.": "Името на този файл използва {vars}. Kiri използва името на папката, {name}, за да не слага никога тайна в име.",
   "Kiri doesn't know that action": "Kiri не познава това действие",
   "Kiri can't find this project's compose file.": "Kiri не може да намери compose файла на този проект.",
+  "Made without a compose file.": "Създаден без compose файл.",
+  "Logs, Start, Stop and Remove work.": "Журналите, Стартиране, Спиране и Премахване работят.",
   "ports": "портове",
   "Newest container created {time}": "Най-новият контейнер е създаден {time}",
   "Compose file": "Compose файл",
@@ -2053,5 +2059,8 @@
   "Running containers stay untouched": "Работещите контейнери не се прекъсват",
   "Not yet installed": "Все още не е инсталиран",
   "What's new in Kiri Forge {version}": "Какво ново в Kiri Forge {version}",
-  "Updates in place — no container or Kiri restart needed.": "Обновява се на място — не е нужен рестарт на контейнери или Kiri."
+  "Updates in place — no container or Kiri restart needed.": "Обновява се на място — не е нужен рестарт на контейнери или Kiri.",
+  "Newest first": "Най-новите първи",
+  "Oldest first": "Най-старите първи",
+  "This distro runs the engine.": "Тази дистрибуция изпълнява двигателя."
 }

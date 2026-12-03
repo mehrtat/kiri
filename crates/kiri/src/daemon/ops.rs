@@ -31,6 +31,7 @@ pub fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixS
         ("POST", "/containers/prune") => reply(w, container_prune(req, engine), 200),
         ("POST", "/images/prune") => reply(w, image_prune(req, engine), 200),
         ("GET", "/images/search") => reply(w, search(req), 200),
+        ("GET", "/kiri/hub/tags") => reply(w, hub_tags(req), 200),
         ("POST", "/commit") => reply(w, commit(req, engine), 201),
         _ => {
             if let Some(rest) = p.strip_prefix("/containers/") {
@@ -165,9 +166,9 @@ fn update(req: &Request, engine: &Engine, key: &str) -> Result<Value, Error> {
 }
 
 /// Starts a copy-service job and checks it accepted: `CopyDone` first.
-fn layer_job(engine: &Engine, key: &str, op: u8, flags: u32) -> Result<(kiri_vmm::VsockStream, std::fs::File), Error> {
+fn layer_job<'a>(engine: &'a Engine, key: &str, op: u8, flags: u32) -> Result<(super::engine::CopyStream<'a>, std::fs::File), Error> {
     let stream = engine.copy(key, op, "/", flags)?;
-    let mut f = std::fs::File::from(stream.fd.try_clone()?);
+    let mut f = stream.try_clone_file()?;
     let frame = guest_frame(&mut f)?;
     match kiri_proto::decode(&frame) {
         Ok(kiri_proto::Msg::CopyDone) => Ok((stream, f)),
@@ -177,7 +178,7 @@ fn layer_job(engine: &Engine, key: &str, op: u8, flags: u32) -> Result<(kiri_vmm
 }
 
 /// `docker diff`: Kind 0 changed, 1 added, 2 deleted.
-fn changes(engine: &Engine, key: &str) -> Result<Value, Error> {
+pub(super) fn changes(engine: &Engine, key: &str) -> Result<Value, Error> {
     let (_stream, mut f) = layer_job(engine, key, kiri_proto::copy_op::DIFF, 0)?;
     let mut text = String::new();
     f.read_to_string(&mut text)?;
@@ -197,7 +198,7 @@ fn changes(engine: &Engine, key: &str) -> Result<Value, Error> {
     Ok(Value::Array(list))
 }
 
-fn export(engine: &Engine, key: &str, caller: &Caller, w: &mut UnixStream) -> io::Result<Next> {
+pub(super) fn export(engine: &Engine, key: &str, caller: &Caller, w: &mut UnixStream) -> io::Result<Next> {
     let paced = super::api::use_paced_copy(caller);
     let flags = if paced { kiri_proto::copy_flags::PACED } else { 0 };
     let (stream, mut f) = match layer_job(engine, key, kiri_proto::copy_op::EXPORT, flags) {
@@ -265,7 +266,7 @@ pub(super) fn apply_change(cfg: &mut Value, line: &str) -> Result<(), Error> {
 }
 
 /// `docker commit`: the container's writable layer on top of its image.
-fn commit(req: &Request, engine: &Engine) -> Result<Value, Error> {
+pub(super) fn commit(req: &Request, engine: &Engine) -> Result<Value, Error> {
     let key = req.query("container").unwrap_or_default();
     let (id, spec, running, own_layers) = engine.with(key, |c| (c.id.clone(), c.spec.clone(), c.status == Status::Running, c.layers.clone()))?;
     let (base, cfg_pin, _base_layer_pins) = engine
@@ -325,12 +326,12 @@ fn commit(req: &Request, engine: &Engine) -> Result<Value, Error> {
     }
     let (new_layer, diff_id, layer_pin) = layer?;
     let new_layer_digest = new_layer.digest.clone();
-    if !cfg["rootfs"]["diff_ids"].is_array() {
-        cfg["rootfs"] = json!({"type": "layers", "diff_ids": []});
-    } else if cfg["rootfs"]["type"].as_str() != Some("layers") {
-        cfg["rootfs"]["type"] = "layers".into();
+    let mut next_diff_ids = kiri_image::diffid::config_diff_ids(&cfg).cloned().unwrap_or_default();
+    if let Some(obj) = cfg.as_object_mut() {
+        obj.remove("RootFS");
     }
-    cfg["rootfs"]["diff_ids"].as_array_mut().expect("array").push(diff_id.into());
+    next_diff_ids.push(diff_id.into());
+    cfg["rootfs"] = json!({"type": "layers", "diff_ids": next_diff_ids});
     let now = time::rfc3339(std::time::SystemTime::now());
     let comment = req.query("comment").unwrap_or_default();
     let mut hist = cfg["history"].as_array().cloned().unwrap_or_default();
@@ -493,7 +494,10 @@ impl DiskUsage {
 fn system_df(engine: &Engine) -> Result<Value, Error> {
     let images = engine.store.images()?;
     let used: Vec<String> = engine.each(|c| Some(c.spec.image_id.clone()));
-    let measured = engine.vm().ok().and_then(|vm| vm.usage(std::time::Duration::from_secs(120)));
+    let measured = {
+        let _awake = engine.hold_awake();
+        engine.vm().ok().and_then(|vm| vm.usage(std::time::Duration::from_secs(120)))
+    };
     let du = measured.as_deref().map(DiskUsage::parse);
     if let Some(d) = &du {
         engine.cache_volume_sizes(None, d.volumes.clone());
@@ -638,7 +642,11 @@ fn volume_sizes_with_ttl(engine: &Engine, ttl: Duration) -> Result<Value, Error>
         if snap.fresh_ttl && !any_missing_or_dirty {
             return Ok(json!({"sizes": volume_sizes_map(&volumes, &snap.sizes, &snap.dirty, false)}));
         }
-        let Some(measured) = vm.usage(Duration::from_secs(120)) else {
+        let measured = {
+            let _awake = engine.hold_awake();
+            vm.usage(Duration::from_secs(120))
+        };
+        let Some(measured) = measured else {
             return Ok(json!({"sizes": {}}));
         };
         let du = DiskUsage::parse(&measured);
@@ -650,9 +658,13 @@ fn volume_sizes_with_ttl(engine: &Engine, ttl: Duration) -> Result<Value, Error>
     if !any_missing_or_dirty {
         return Ok(json!({"sizes": volume_sizes_map(&volumes, &snap.sizes, &snap.dirty, false)}));
     }
-    if !engine.is_stopped()
-        && let Some(measured) = engine.vm().ok().and_then(|vm| vm.usage(Duration::from_secs(120)))
-    {
+    let measured = if !engine.is_stopped() {
+        let _awake = engine.hold_awake();
+        engine.vm().ok().and_then(|vm| vm.usage(Duration::from_secs(120)))
+    } else {
+        None
+    };
+    if let Some(measured) = measured {
         let du = DiskUsage::parse(&measured);
         engine.cache_volume_sizes(Some(snap.generation), du.volumes.clone());
         let current = engine.volume_list();
@@ -697,6 +709,18 @@ fn history(engine: &Engine, name: &str) -> Result<Value, Error> {
         top["Tags"] = json!([i.name]);
     }
     Ok(Value::Array(rows))
+}
+
+/// A Docker Hub repository's tags, `latest` and the newest first, for the
+/// Windows window, which has no way to Hub of its own: from Hub's API, or
+/// through Hub's mirrors where that is refused (Iran).
+fn hub_tags(req: &Request) -> Result<Value, Error> {
+    let repo = req.query("repo").unwrap_or_default();
+    if repo.is_empty() || repo.starts_with('-') || repo.contains("..") || !repo.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-/".contains(&b)) {
+        return Err(Error::BadRequest("not a Docker Hub repository name".into()));
+    }
+    let tags = kiri_image::Client::new().hub_tags(repo, 100).map_err(|e| Error::BadRequest(format!("tags failed: {e}")))?;
+    Ok(json!(tags))
 }
 
 fn search(req: &Request) -> Result<Value, Error> {
@@ -1172,5 +1196,22 @@ mod stats_tests {
                 "periods": 4, "throttled_periods": 2, "throttled_time": 1_000_000,
             })
         );
+    }
+}
+
+#[cfg(test)]
+mod hub_tags_tests {
+    use super::{Error, Request};
+
+    /// The window sends the repository name it was given: nothing but a
+    /// Docker Hub repository name goes on to a URL or a mirror.
+    #[test]
+    fn hub_tags_takes_only_a_repository_name() {
+        for bad in ["", "-o/x", "a/../b", "a b", "a?x=1", "ghcr.io/o r", "a;b", "a\nb"] {
+            let req = Request::internal("GET", "/kiri/hub/tags", &[("repo", bad)], Vec::new());
+            assert!(matches!(super::hub_tags(&req), Err(Error::BadRequest(_))), "{bad:?}");
+        }
+        let missing = Request::internal("GET", "/kiri/hub/tags", &[], Vec::new());
+        assert!(matches!(super::hub_tags(&missing), Err(Error::BadRequest(_))));
     }
 }
