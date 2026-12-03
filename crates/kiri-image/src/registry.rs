@@ -1178,7 +1178,7 @@ impl Client {
     /// The mirrors this client's Docker Hub pulls try, the fastest first:
     /// none for the client a mirror is itself asked with; the usable ones
     /// ([`RegistryConfig::mirror_allowed`]) of daemon.json, then those of
-    /// crate::mirrors (Kiri's own list, Docker's, the built-in ones) that
+    /// crate::mirrors (Piri's own list, Docker's, the built-in ones) that
     /// it doesn't name.
     fn mirrors(&self) -> Vec<Mirror> {
         if !self.use_mirrors {
@@ -1651,7 +1651,7 @@ impl Client {
             mirror,
         };
         // Keep the registry's exact manifest and multi-arch index bytes in the
-        // blob store so Kiri's build mirror can serve digest-pinned FROM
+        // blob store so Piri's build mirror can serve digest-pinned FROM
         // references (`FROM repo:tag@sha256:…` and `FROM repo@sha256:…`) with
         // matching SHA-256 digests (#288, #330).
         let save_result = (|| -> Result<(), Error> {
@@ -2615,7 +2615,7 @@ mod tests {
         let c = Credentials::from_header(&header(&auth)).unwrap();
         assert_eq!((c.username.as_str(), c.password.as_str()), ("me", "pw"));
 
-        // Fields Kiri does not know are ignored, nulls, objects and all.
+        // Fields Piri does not know are ignored, nulls, objects and all.
         let extra = r#"{"username":"me","password":"pw","email":null,"stackOrchestrator":null,"x":{"y":[1,null]},"n":3}"#;
         assert_eq!(Credentials::from_header(&header(extra)).unwrap().username, "me");
     }

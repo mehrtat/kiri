@@ -5,7 +5,7 @@
 //! `{"aux": {"ID": id}}` or `{"error": text, "source": text}`. When the native
 //! builder does not cover the build, is not installed, or is switched off, the
 //! first and only line says so (`{"fallback": reason}`, `{"native": "off"}`)
-//! and nothing has been done: the CLI then runs the build Kiri has always run.
+//! and nothing has been done: the CLI then runs the build Piri has always run.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufReader};
@@ -33,7 +33,7 @@ enum NamedContext {
     Url(String),
 }
 
-/// Validated `kiri build` request metadata on Kiri's side.
+/// Validated `kiri build` request metadata on Piri's side.
 #[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Default)]
 struct Ask {
@@ -616,7 +616,7 @@ enum Done {
     Fallback(String),
 }
 
-/// Watches the client's end of a build's stream and cancels both Kiri's `Ports`
+/// Watches the client's end of a build's stream and cancels both Piri's `Ports`
 /// and `kiri-forge worker`'s `cancel_fd` when the client hangs up.
 struct ClientWatch {
     done: Arc<std::sync::atomic::AtomicBool>,

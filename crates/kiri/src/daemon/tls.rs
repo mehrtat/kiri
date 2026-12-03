@@ -1,4 +1,4 @@
-//! HTTPS for container names: `https://myapp.kiri.local`. Kiri keeps its own
+//! HTTPS for container names: `https://myapp.kiri.local`. Piri keeps its own
 //! certificate authority in `~/.kiri/tls`, made once, whose name constraints
 //! let it vouch for `*.kiri.local` and `*.kiri.localhost` only, so even its
 //! key could not impersonate any other site. The router (domains.rs) asks
@@ -21,7 +21,7 @@ use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 
 /// The authority's name, as Keychain Access shows it.
-pub const CA_NAME: &str = "Kiri Local Certificate Authority";
+pub const CA_NAME: &str = "Piri Local Certificate Authority";
 const SUFFIXES: [&str; 2] = ["kiri.local", "kiri.localhost"];
 
 pub fn dir() -> Option<PathBuf> {
@@ -40,12 +40,12 @@ fn ca_params() -> Result<CertificateParams, rcgen::Error> {
     let mut p = CertificateParams::new(Vec::<String>::new())?;
     p.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
     p.distinguished_name.push(DnType::CommonName, CA_NAME);
-    p.distinguished_name.push(DnType::OrganizationName, "Kiri");
+    p.distinguished_name.push(DnType::OrganizationName, "Piri");
     p.name_constraints = Some(NameConstraints {
         permitted_subtrees: SUFFIXES.iter().map(|s| GeneralSubtree::DnsName((*s).to_owned())).collect(),
         // Exclude every IP address: with only the DNS subtrees permitted, an
         // IP SAN would otherwise be unconstrained, so a leaked CA key could
-        // vouch for https://<any IP>. Kiri only ever issues for its own names.
+        // vouch for https://<any IP>. Piri only ever issues for its own names.
         excluded_subtrees: vec![
             GeneralSubtree::IpAddress(CidrSubnet::V4([0; 4], [0; 4])),
             GeneralSubtree::IpAddress(CidrSubnet::V6([0; 16], [0; 16])),
@@ -265,7 +265,7 @@ pub fn server_config() -> io::Result<Arc<rustls::ServerConfig>> {
 /// The last answer to `trusted()`, and when.
 static TRUST: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
 
-/// Whether macOS trusts Kiri's authority for this user, asked at most every
+/// Whether macOS trusts Piri's authority for this user, asked at most every
 /// few seconds. It is this authority's own certificate that must be trusted:
 /// a replaced authority (see `CA_VERSION`) has the same name as the old one,
 /// which stays trusted until removed, so matching by name would say yes while
@@ -303,7 +303,7 @@ fn current_ca_trusted() -> bool {
     false
 }
 
-/// Trusting Kiri's authority is the Mac keychain's; Linux's stores aren't wired yet.
+/// Trusting Piri's authority is the Mac keychain's; Linux's stores aren't wired yet.
 #[cfg(not(target_os = "macos"))]
 pub fn trust() -> io::Result<()> {
     Err(io::Error::other("HTTPS for containers isn't on Linux yet"))
@@ -317,7 +317,7 @@ pub fn untrust() -> io::Result<()> {
 #[cfg(target_os = "macos")]
 /// Makes the authority (if needed) and asks macOS to trust it for websites.
 /// macOS shows its own password prompt. The trust is set in this process,
-/// not through `security add-trusted-cert`, so the prompt names Kiri.
+/// not through `security add-trusted-cert`, so the prompt names Piri.
 pub fn trust() -> io::Result<()> {
     let (_, der) = authority()?;
     let ca = ca_path().ok_or_else(|| io::Error::other("HOME is not set"))?;

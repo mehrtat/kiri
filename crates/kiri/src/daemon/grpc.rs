@@ -1,7 +1,7 @@
 //! Docker's BuildKit endpoints (`POST /grpc` and `POST /session`): lets buildx
 //! (including a docker CLI inside a container mounting `/var/run/docker.sock`)
-//! use its `docker` driver against Kiri's managed BuildKit container
-//! (`buildx_buildkit_kiri-build0`), landing built images directly into Kiri's
+//! use its `docker` driver against Piri's managed BuildKit container
+//! (`buildx_buildkit_kiri-build0`), landing built images directly into Piri's
 //! image store without creating a separate unconfigured `default` builder.
 //!
 //! Zero external crates: minimal HTTP/2 framing, a passive RFC 7541 HPACK
@@ -65,9 +65,9 @@ fn has_h2c_upgrade(req: &Request) -> bool {
         .is_some_and(|u| u.split(',').any(|t| t.trim().eq_ignore_ascii_case("h2c")))
 }
 
-/// `POST /grpc` (`Upgrade: h2c`): proxies BuildKit gRPC to Kiri's managed
+/// `POST /grpc` (`Upgrade: h2c`): proxies BuildKit gRPC to Piri's managed
 /// BuildKit container via `buildctl dial-stdio`, rewriting `moby` exporter
-/// solves into Kiri's store (or direct registry pushes when `push=true`).
+/// solves into Piri's store (or direct registry pushes when `push=true`).
 pub fn grpc(req: &Request, engine: &Arc<Engine>, w: &mut UnixStream, r: &mut BufReader<UnixStream>) -> io::Result<Next> {
     if !has_h2c_upgrade(req) {
         api::error(w, Error::BadRequest("POST /grpc requires Upgrade: h2c".into()))?;
@@ -139,7 +139,7 @@ pub fn grpc(req: &Request, engine: &Arc<Engine>, w: &mut UnixStream, r: &mut Buf
 }
 
 /// `POST /session` (`Upgrade: h2c`): bridges BuildKit's reverse h2c session
-/// stream into `moby.buildkit.v1.Control/Session` (`BytesMessage`) on Kiri's
+/// stream into `moby.buildkit.v1.Control/Session` (`BytesMessage`) on Piri's
 /// managed BuildKit container.
 pub fn session(req: &Request, engine: &Arc<Engine>, w: &mut UnixStream, r: &mut BufReader<UnixStream>) -> io::Result<Next> {
     if !has_h2c_upgrade(req) {
@@ -1225,7 +1225,7 @@ fn parse_go_bool(s: &str) -> bool {
     matches!(s, "1" | "t" | "T" | "TRUE" | "true" | "True")
 }
 
-/// Parses `name` from a `moby` exporter attribute (`a:1,b:2`) into Kiri's short
+/// Parses `name` from a `moby` exporter attribute (`a:1,b:2`) into Piri's short
 /// normalized image references.
 fn parse_export_tags(name: &str) -> io::Result<Vec<String>> {
     let mut tags = Vec::new();
@@ -1267,7 +1267,7 @@ fn rewrite_exporter(
     let orig_name = exp.attrs.iter().rev().find(|(k, _)| k == "name").map(|(_, v)| v.clone()).unwrap_or_default();
     let target_tags = parse_export_tags(&orig_name)?;
     let endpoint = mirror::upload_endpoint(engine, host_net)
-        .ok_or_else(|| io::Error::other("Kiri's build image mirror is not running"))?;
+        .ok_or_else(|| io::Error::other("Piri's build image mirror is not running"))?;
     let mirror_ref = if let Some(existing) = load_state.as_mut() {
         existing.session.add_tags(target_tags);
         if !orig_name.is_empty() {

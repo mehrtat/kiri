@@ -1,4 +1,4 @@
-//! Copying Kiri's data folder to another place (Settings → Storage).
+//! Copying Piri's data folder to another place (Settings → Storage).
 //!
 //! `std::fs::copy` writes a sparse file out whole when it crosses volumes:
 //! the VM's 64 GiB `data.img`, of which a few GB hold data, would take all
@@ -288,7 +288,7 @@ fn copy_xattrs(src: &Path, dst: &Path) -> io::Result<()> {
 }
 
 /// A Mac's data folder needs none: Finder's and the quarantine's own
-/// attributes aren't Kiri's.
+/// attributes aren't Piri's.
 #[cfg(not(target_os = "linux"))]
 fn copy_xattrs(_src: &Path, _dst: &Path) -> io::Result<()> {
     Ok(())
@@ -387,7 +387,7 @@ pub fn existing_ancestor(path: &Path) -> Option<&Path> {
 }
 
 /// The filesystem's name: `apfs`, `msdos`, `exfat` (macOS's names), or on
-/// Linux the name of its magic number when it is one Kiri knows.
+/// Linux the name of its magic number when it is one Piri knows.
 pub fn fs_name(path: &Path) -> io::Result<String> {
     let c = c_path(path)?;
     // SAFETY: statfs is plain data, filled in by the call.
@@ -425,7 +425,7 @@ fn linux_fs_name(magic: u64) -> String {
     }
 }
 
-/// FAT and exFAT can't hold Kiri's data: no sparse files (the VM's disk
+/// FAT and exFAT can't hold Piri's data: no sparse files (the VM's disk
 /// would take its whole 64 GiB, and FAT32 stops at 4 GiB a file), no owners
 /// or permissions, no links.
 pub fn refused_fs(name: &str) -> bool {
@@ -449,7 +449,7 @@ pub fn device(path: &Path) -> io::Result<u64> {
     Ok(fs::metadata(path)?.dev())
 }
 
-/// Writes a file into `dir`, syncs it and removes it: whether Kiri can
+/// Writes a file into `dir`, syncs it and removes it: whether Piri can
 /// really write there (a read-only volume, or one this user may not write).
 pub fn probe_writable(dir: &Path) -> io::Result<()> {
     let probe = dir.join(format!(".kiri-probe-{}", std::process::id()));

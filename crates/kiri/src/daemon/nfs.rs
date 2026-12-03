@@ -96,7 +96,7 @@ fn allowed(conn: &UnixStream) -> bool {
 /// Where Finder shows the files.
 pub fn mount_point() -> io::Result<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| io::Error::other("HOME is not set"))?;
-    Ok(home.join(crate::flavor::APP.get()))
+    Ok(home.join(crate::flavor::APP_DIR.get()))
 }
 
 /// Mounts the server at `~/Kiri`, as the user (no admin rights needed).
@@ -981,7 +981,7 @@ mod tests {
             ("/escape4", "dir1/../../.."),
             ("/escape5", "a/b/../.."),
         ]);
-        let host_root = ["Users", "victim", "Kiri", "ctr"];
+        let host_root = ["Users", "victim", "Piri", "ctr"];
         for (&start_link, &raw_target) in &links {
             let parent_parts: Vec<&str> = start_link.split('/').filter(|c| !c.is_empty()).collect();
             let mut cur: Vec<String> = host_root.iter().chain(&parent_parts[..parent_parts.len() - 1]).map(|s| (*s).to_owned()).collect();

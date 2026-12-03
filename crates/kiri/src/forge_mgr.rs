@@ -19,13 +19,13 @@ use sha2::{Digest as _, Sha256, Sha512};
 use crate::forge_rpc::{self, PROTOCOL_VERSION, b64};
 
 #[cfg(all(target_os = "macos", not(target_arch = "x86_64")))]
-const DEFAULT_FEED: &str = "https://download.runkiri.com/latest-forge-darwin-arm64.json";
+const DEFAULT_FEED: &str = "https://github.com/mehrtat/kiri/releases/latest/download/latest-forge-darwin-arm64.json";
 #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-const DEFAULT_FEED: &str = "https://download.runkiri.com/latest-forge-darwin-x86_64.json";
+const DEFAULT_FEED: &str = "https://github.com/mehrtat/kiri/releases/latest/download/latest-forge-darwin-x86_64.json";
 #[cfg(all(target_os = "linux", not(target_arch = "aarch64")))]
-const DEFAULT_FEED: &str = "https://download.runkiri.com/latest-forge-linux-x86_64.json";
+const DEFAULT_FEED: &str = "https://github.com/mehrtat/kiri/releases/latest/download/latest-forge-linux-x86_64.json";
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-const DEFAULT_FEED: &str = "https://download.runkiri.com/latest-forge-linux-aarch64.json";
+const DEFAULT_FEED: &str = "https://github.com/mehrtat/kiri/releases/latest/download/latest-forge-linux-aarch64.json";
 
 /// Largest `kiri-forge` release archive accepted (256 MiB).
 const MAX_FORGE_DOWNLOAD: u64 = 256 << 20;
@@ -921,7 +921,7 @@ fn macos_app_signing_requirement() -> Option<String> {
     None
 }
 
-/// Kiri Releases OpenPGP public key (`kiri-archive-key.asc`), fingerprint
+/// Piri Releases OpenPGP public key (`kiri-archive-key.asc`), fingerprint
 /// `900CB63F75328B627AF5549353263AE758141A6B`.
 const KIRI_ARCHIVE_KEY_ASC: &str = "\
 -----BEGIN PGP PUBLIC KEY BLOCK-----
@@ -1304,14 +1304,14 @@ fn check_signature_subpackets(hashed: &[u8]) -> io::Result<()> {
         if sub_type == 33 && (sub_body.len() != 21 || sub_body[0] != 4 || sub_body[1..] != KIRI_ARCHIVE_KEY_FP) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "SHA256SUMS.asc issuer fingerprint does not match Kiri release key",
+                "SHA256SUMS.asc issuer fingerprint does not match Piri release key",
             ));
         }
         // Subpacket 16 (Issuer Key ID): if present, must match low 8 bytes of fingerprint.
         if sub_type == 16 && sub_body != &KIRI_ARCHIVE_KEY_FP[12..20] {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "SHA256SUMS.asc issuer key id does not match Kiri release key",
+                "SHA256SUMS.asc issuer key id does not match Piri release key",
             ));
         }
         cur = &cur[hdr + slen..];
@@ -1320,7 +1320,7 @@ fn check_signature_subpackets(hashed: &[u8]) -> io::Result<()> {
 }
 
 /// Verifies an armored OpenPGP v4 detached RSA-PKCS#1v1.5 SHA-512 signature
-/// (`SHA256SUMS.asc`) over `sums` (`SHA256SUMS`) against Kiri's pinned
+/// (`SHA256SUMS.asc`) over `sums` (`SHA256SUMS`) against Piri's pinned
 /// RSA-4096 release key (`kiri-archive-key.asc`).
 fn verify_release_gpg_signature(sums: &[u8], sig_asc: &str) -> io::Result<()> {
     let raw = parse_pgp_armor(sig_asc, "SIGNATURE")?;
@@ -1636,7 +1636,7 @@ pub fn install_release(rel: &ForgeRelease) -> io::Result<ForgeBinary> {
         if !ok {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "kiri-forge update is not signed by Kiri's Developer ID",
+                "kiri-forge update is not signed by Piri's Developer ID",
             ));
         }
     }

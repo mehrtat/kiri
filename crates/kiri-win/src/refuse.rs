@@ -10,9 +10,9 @@ use std::time::Duration;
 /// How long a client's request may take to come before it is answered anyway.
 pub const REQUEST_WAIT: Duration = Duration::from_secs(2);
 
-/// What a docker client is told while Kiri is stopped (explicit Stop in the
+/// What a docker client is told while Piri is stopped (explicit Stop in the
 /// window or tray): matches `crates/kiri/src/daemon/engine.rs::STOPPED`.
-pub const STOPPED: &str = "Kiri is stopped: run `kiri start`, or press Start in the Kiri window, to run containers again";
+pub const STOPPED: &str = "Piri is stopped: run `kiri start`, or press Start in the Piri window, to run containers again";
 
 /// Strips an optional Docker API version prefix (`/v1.47`) from `path`,
 /// matching `crates/kiri/src/daemon/http.rs::strip_version`.
@@ -61,7 +61,7 @@ pub fn is_stop_request(request: &[u8]) -> bool {
     matches_post_endpoint(request, "/kiri/stop")
 }
 
-/// Returns `Some(d)` only when `distro` is Kiri's dedicated bundled distro
+/// Returns `Some(d)` only when `distro` is Piri's dedicated bundled distro
 /// (`kiri_distro`, i.e. `"kiri"`). Never returns a shared user distro such as
 /// Ubuntu so explicit Stop / Stop-on-quit never kills unrelated WSL shells.
 pub fn terminate_target<'a>(distro: Option<&'a str>, kiri_distro: &str) -> Option<&'a str> {
@@ -169,13 +169,13 @@ pub fn is_bridge_exhausted(why: &str) -> bool {
 pub fn message(why: Option<&str>) -> String {
     match why {
         Some(why) if is_bridge_failure(why) => {
-            format!("Kiri's WSL bridge failed: {why}. Run `kiri engine restart`, or restart Kiri")
+            format!("Piri's WSL bridge failed: {why}. Run `kiri engine restart`, or restart Piri")
         }
         Some(why) if why.contains("emergency_ro") || why.contains("mounted read-only") || why.contains("remounted read-only") => {
-            format!("Kiri's engine did not start: {why}")
+            format!("Piri's engine did not start: {why}")
         }
-        Some(why) => format!("Kiri's engine did not start: {why}. Run `kiri start`, or open Kiri and press Start"),
-        None => "Kiri's engine closed the connection without answering".to_owned(),
+        Some(why) => format!("Piri's engine did not start: {why}. Run `kiri start`, or open Piri and press Start"),
+        None => "Piri's engine closed the connection without answering".to_owned(),
     }
 }
 
@@ -239,7 +239,7 @@ mod tests {
     #[test]
     fn a_refusal_says_why_and_what_to_do() {
         let m = message(Some("kiri daemon exited as it started; see /var/log/kiri.log"));
-        assert_eq!(m, "Kiri's engine did not start: kiri daemon exited as it started; see /var/log/kiri.log. Run `kiri start`, or open Kiri and press Start");
+        assert_eq!(m, "Piri's engine did not start: kiri daemon exited as it started; see /var/log/kiri.log. Run `kiri start`, or open Piri and press Start");
         let (head, body) = split(&refusal(false, &m));
         assert!(head.starts_with("HTTP/1.1 503 Service Unavailable\r\n"), "{head}");
         assert!(head.contains("Content-Type: application/json") && head.contains("Connection: close"), "{head}");
@@ -272,10 +272,10 @@ mod tests {
     /// way, and no "press Start" for an engine that may well be running.
     #[test]
     fn a_close_with_no_reason_says_only_what_happened() {
-        assert_eq!(message(None), "Kiri's engine closed the connection without answering");
-        let ro = "Kiri's WSL2 disk (ext4.vhdx) was remounted read-only by Linux (emergency_ro) after an unclean shutdown or filesystem error.";
+        assert_eq!(message(None), "Piri's engine closed the connection without answering");
+        let ro = "Piri's WSL2 disk (ext4.vhdx) was remounted read-only by Linux (emergency_ro) after an unclean shutdown or filesystem error.";
         let got = message(Some(ro));
-        assert_eq!(got, format!("Kiri's engine did not start: {ro}"));
+        assert_eq!(got, format!("Piri's engine did not start: {ro}"));
         assert!(!got.contains("press Start"), "{got}");
     }
 
@@ -415,7 +415,7 @@ mod tests {
         assert_eq!(terminate_target(Some("Ubuntu-26.04"), "kiri"), None);
         assert_eq!(terminate_target(Some("Debian"), "kiri"), None);
         assert_eq!(terminate_target(Some("kiri-linux"), "kiri"), None);
-        assert_eq!(terminate_target(Some("Kiri"), "kiri"), None);
+        assert_eq!(terminate_target(Some("Piri"), "kiri"), None);
         assert_eq!(terminate_target(Some(""), "kiri"), None);
         assert_eq!(terminate_target(None, "kiri"), None);
     }
@@ -431,19 +431,19 @@ mod tests {
             assert!(is_bridge_failure(why), "{why}");
             assert!(is_bridge_exhausted(why), "{why}");
             let msg = message(Some(why));
-            assert!(msg.starts_with("Kiri's WSL bridge failed:"), "{msg}");
+            assert!(msg.starts_with("Piri's WSL bridge failed:"), "{msg}");
             assert!(!msg.contains("engine did not start"), "{msg}");
             assert!(msg.contains("kiri engine restart"), "{msg}");
         }
 
         assert!(is_bridge_failure(perm_err));
         assert!(!is_bridge_exhausted(perm_err));
-        assert!(message(Some(perm_err)).starts_with("Kiri's WSL bridge failed:"));
+        assert!(message(Some(perm_err)).starts_with("Piri's WSL bridge failed:"));
 
         // Actual engine start failures still use the engine start wording.
         let engine_err = "the bridge's start of the engine ended unexpectedly";
         assert!(!is_bridge_failure(engine_err));
         assert!(!is_bridge_exhausted(engine_err));
-        assert!(message(Some(engine_err)).starts_with("Kiri's engine did not start:"));
+        assert!(message(Some(engine_err)).starts_with("Piri's engine did not start:"));
     }
 }

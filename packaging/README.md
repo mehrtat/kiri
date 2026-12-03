@@ -1,6 +1,6 @@
 # Packaging
 
-How Kiri reaches people on each platform, and what each piece of this
+How Piri reaches people on each platform, and what each piece of this
 directory (and `installer/windows`) does.
 
 | Platform | Package | Built by | Contents |
@@ -10,12 +10,12 @@ directory (and `installer/windows`) does.
 | Linux (Fedora, RHEL, openSUSE) | `kiri-<v>-1.x86_64.rpm`, `.aarch64.rpm`, `kiri-lite-…rpm` | `packaging/linux/build.sh` | same two flavours |
 | Windows | `Kiri-<v>-x86_64.msi` | `cargo xtask msi` | engine for WSL2, `kiri-win.exe`, docker CLI, Compose, buildx |
 | Windows on Arm | `Kiri-<v>-arm64.msi` | `cargo xtask msi --arch arm64` | the same, arm64 throughout (docker CLI built from source) |
-| macOS | `Kiri.app` in `Kiri-<v>-arm64.dmg` (`-x86_64` for Intel), `Kiri-<v>-<arch>.tar.gz`, Kiri Lite | `cargo xtask release` | app + CLI tools (DMG for cask, `.tar.gz` for Homebrew formula); Lite downloads the tools |
+| macOS | `Kiri.app` in `Kiri-<v>-arm64.dmg` (`-x86_64` for Intel), `Kiri-<v>-<arch>.tar.gz`, Piri Lite | `cargo xtask release` | app + CLI tools (DMG for cask, `.tar.gz` for Homebrew formula); Lite downloads the tools |
 | NixOS / Linux (Nix) | `kiri` and `kiri-lite` in `flake.nix` | `nix build .#kiri` | engine + Docker CLI, Compose, buildx (`kiri`), or engine only (`kiri-lite`), plus `nixosModules.default` |
 
-Two flavours everywhere, with the same meaning: **Kiri** brings the docker
+Two flavours everywhere, with the same meaning: **Piri** brings the docker
 CLI, Compose and buildx so `docker run` works right after installing;
-**Kiri Lite** is the engine alone for people who already have a `docker`.
+**Piri Lite** is the engine alone for people who already have a `docker`.
 The CLI versions and their SHA-256s are pinned once, in
 `crates/kiri/src/cli_pins.rs`, for all three platforms.
 
@@ -46,7 +46,7 @@ distro). What the packages do:
 
 - `/usr/bin/kiri`, `/usr/bin/kiri-init`, `kiri.service` (installed, not
   started: installing alone runs nothing. The engine starts, and starts at
-  boot, when someone sets Kiri up: the window's Allow access, or
+  boot, when someone sets Piri up: the window's Allow access, or
   `sudo kiri host-access $USER`. An upgrade leaves a running engine as it
   is), the `kiri` group that owns
   `/run/kiri/docker.sock`. Members of the kiri group can run containers as
@@ -60,12 +60,12 @@ distro). What the packages do:
   winning, as on Windows. Compose and buildx go into
   `/usr/lib/docker/cli-plugins` the same way, one alternatives link each, so
   the package installs beside `docker-compose-plugin`, `docker-buildx-plugin`
-  and `docker-desktop` (whose plugins Kiri's docker then uses). A link is
+  and `docker-desktop` (whose plugins Piri's docker then uses). A link is
   made only when Docker's own copy isn't in any of the CLI's plugin folders
   (`/usr/lib`, `/usr/libexec`, `/usr/local/lib`, `/usr/local/libexec`
   `…/docker/cli-plugins`), and a dpkg trigger (rpm `%filetriggerin` and
   `%filetriggerpostun`) checks again whenever another package changes those
-  folders, so Docker's plugins installed or removed after Kiri still win. Its `docker` talks to Kiri's socket unless
+  folders, so Docker's plugins installed or removed after Piri still win. Its `docker` talks to Piri's socket unless
   `DOCKER_HOST`, `DOCKER_CONTEXT` or a context of your own says otherwise.
 - The x86-64 full package also has the window: `/usr/lib/kiri/kiri-window`
   (kiri built with `--features window`, linking GTK 3 and WebKitGTK 4.1, so
@@ -79,7 +79,7 @@ distro). What the packages do:
   those with a restart policy start again.
 
 Tests: `packaging/linux/test.sh` (package listings, install/remove in
-privileged Ubuntu and Fedora containers on any Docker-compatible engine, Kiri
+privileged Ubuntu and Fedora containers on any Docker-compatible engine, Piri
 included; nested, so it proves the files and scripts, not container runs) and
 `packaging/linux/test-host.sh` (on a real host or VM with systemd: install,
 run containers, publish a port, remove; it stops a kiri daemon already running
@@ -93,7 +93,7 @@ a repository is what gives `apt upgrade`), and signing.
 `arch/PKGBUILD` builds `kiri-ui`, the desktop window (`kiri --features window`),
 for Arch Linux (`x86_64` and `aarch64`, including Omarchy and Asahi). It
 installs `/usr/lib/kiri/kiri-window` where `kiri ui` expects it, plus the
-application-menu launcher and icons, without replacing an installed Kiri engine,
+application-menu launcher and icons, without replacing an installed Piri engine,
 CLI, systemd service, Docker context, or container store. See `arch/README.md`
 for build and install steps.
 
@@ -141,11 +141,11 @@ Example `flake.nix` consumer on NixOS:
 }
 ```
 
-Enabling `services.kiri` loads the kernel modules Kiri uses (`overlay`,
+Enabling `services.kiri` loads the kernel modules Piri uses (`overlay`,
 `br_netfilter`, `nf_tables`, `tun`, `loop`, `veth`), turns on IPv4 forwarding
 and polkit by default, creates `services.kiri.socketGroup` with
 `services.kiri.users` as members, links `/libexec/docker/cli-plugins` into
-`/run/current-system/sw`, configures NetworkManager to leave Kiri's bridges and
+`/run/current-system/sw`, configures NetworkManager to leave Piri's bridges and
 veths unmanaged, puts NixOS's host tools (`kmod`, `iproute2`, `util-linux`,
 `e2fsprogs`, `nftables`, `iptables`, `coreutils`, `procps`) on the unit's
 `PATH`, and runs `kiri.service` with the same cgroup delegation, resource
@@ -159,7 +159,7 @@ which offers both a cask (for the desktop app in `/Applications`) and a formula
 
 - **Cask (`Casks/kiri.rb`)**: `brew install --cask libracoder/kiri/kiri`.
   Installs `Kiri.app` from `Kiri-<v>-<arch>.dmg` into `/Applications`, updates
-  in place via Kiri's signed updater, and cleans up setup state on
+  in place via Piri's signed updater, and cleans up setup state on
   `brew uninstall --zap --cask kiri`.
 - **Formula (`Formula/kiri.rb`)**: `brew install libracoder/kiri/kiri`.
   Installs the signed, notarized `Kiri.app` from `Kiri-<v>-<arch>.tar.gz`

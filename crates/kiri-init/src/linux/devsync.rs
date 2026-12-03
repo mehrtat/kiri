@@ -1,5 +1,5 @@
 //! Keeps `/dev/loopN` and `/dev/loopNpM` block device nodes in step with
-//! `/sys/class/block` inside running privileged Kiri machines (`#977`).
+//! `/sys/class/block` inside running privileged Piri machines (`#977`).
 //!
 //! Regular containers (including `--privileged` Docker containers) keep `#28`'s
 //! one-time `/dev` snapshot at start. Privileged machines (`dev.kiri.machine`,

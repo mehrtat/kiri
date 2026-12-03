@@ -1,5 +1,5 @@
 //! Framed JSON + `SCM_RIGHTS` RPC wire protocol for the standalone `kiri-forge`
-//! worker process, together with the pure client/daemon build helpers Kiri
+//! worker process, together with the pure client/daemon build helpers Piri
 //! shares with `kiri-forge` without depending on it as a Rust crate.
 //!
 //! Notice: `Ulimit::parse` and `ram_in_bytes` follow `docker/go-units`
@@ -8,7 +8,7 @@
 //! BuildKit Authors); `validate_tag_ref` follows `distribution/reference` and
 //! `opencontainers/go-digest` (Apache-2.0); `go_quote` follows Go's
 //! `strconv.Quote` rules. Upstream notices are in `NOTICE`, section "Code
-//! ported into Kiri".
+//! ported into Piri".
 
 use std::fmt;
 use std::io::{self, Read as _, Write as _};
@@ -154,7 +154,7 @@ fn hex_lower(bytes: &[u8]) -> String {
     s
 }
 
-/// Errors returned by Kiri's build ports over RPC.
+/// Errors returned by Piri's build ports over RPC.
 #[derive(Debug)]
 pub enum Error {
     NotFound(String),

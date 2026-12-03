@@ -723,7 +723,7 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
                     continue;
                 }
                 Ok(Msg::RemoveBridge { bridge }) => {
-                    // Only Kiri's own bridges, never another interface.
+                    // Only Piri's own bridges, never another interface.
                     if bridge.starts_with("kiri") && bridge != "kiri0" {
                         dns.forget_bridge(bridge);
                         bridges.remove(bridge);
@@ -917,7 +917,7 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
                     // The names registered at start are keyed by address, so
                     // they are replaced as a set; its `--dns` servers stay. A
                     // stopped container sends no such frame. No reply.
-                    // Only a live container's own address on one of Kiri's
+                    // Only a live container's own address on one of Piri's
                     // bridges: a frame that raced the container's exit or its
                     // leaving the network, or that names another's address,
                     // changes nothing.
@@ -1125,7 +1125,7 @@ fn attach_kiri0_upstream(dns: &mut super::dns::Dns, procs: &mut HashMap<libc::pi
 }
 
 /// Whether a `DnsRename` may change names: `ip` on `bridge` is a live
-/// container's own entry, and the bridge is one of Kiri's user networks.
+/// container's own entry, and the bridge is one of Piri's user networks.
 fn rename_allowed(procs: &HashMap<libc::pid_t, Proc>, id: &str, bridge: &str, ip: [u8; 4]) -> bool {
     bridge.starts_with("kiri")
         && bridge != "kiri0"
@@ -1281,7 +1281,7 @@ fn flush_input(procs: &mut HashMap<libc::pid_t, Proc>, fd: RawFd, conn: &mut Fil
 }
 
 /// This process's resident memory, from /proc/self/statm (in pages).
-/// What Kiri's Linux holds, in KiB. In the VM, where this process is init,
+/// What Piri's Linux holds, in KiB. In the VM, where this process is init,
 /// it is the root cgroup: the whole guest. On a Linux host it is the
 /// containers' cgroup and this process; the daemon adds itself.
 fn held_kib(paths: &Paths, agent_rss_kib: u64) -> u64 {
@@ -1570,7 +1570,7 @@ mod running_tests {
         assert!(!rename_allowed(&procs, "c1", "kiri1", [10, 5, 0, 3]), "another address");
         assert!(!rename_allowed(&procs, "c1", "kiri2", ip), "a network it is not on");
         assert!(!rename_allowed(&procs, "c1", "kiri0", ip), "the default bridge");
-        assert!(!rename_allowed(&procs, "c1", "eth0", ip), "not one of Kiri's bridges");
+        assert!(!rename_allowed(&procs, "c1", "eth0", ip), "not one of Piri's bridges");
         let mut run = Process::for_test("c3", 300);
         run.dns_entries.push(("kiri1".to_owned(), [0; 4]));
         procs.insert(300, new_proc(run, 0, 0));

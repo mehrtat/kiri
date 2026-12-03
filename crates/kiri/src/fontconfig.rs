@@ -10,7 +10,7 @@
 //! - In `kiri-window` (`ui/gtk.rs`), a 5-second startup watchdog checks
 //!   whether the in-memory page reached `LoadEvent::Finished` or sent its
 //!   initial bridge message. When a populated user fontconfig cache is present
-//!   and `WebKitWebProcess` stalls past 5 seconds, Kiri records a fingerprint
+//!   and `WebKitWebProcess` stalls past 5 seconds, Piri records a fingerprint
 //!   stamp at `~/.kiri/cache/fontconfig-bypass` and restarts the window once
 //!   with `XDG_CACHE_HOME` isolated to `~/.kiri/cache/ui`. Subsequent launches
 //!   spot the matching stamp up front and open immediately without waiting,
@@ -234,7 +234,7 @@ pub fn doctor_detail_env() -> Option<String> {
     doctor_detail(sd.as_deref(), xdg.as_deref(), home.as_deref())
 }
 
-/// Configures `cmd` to run with Kiri's isolated `XDG_CACHE_HOME`, preserving
+/// Configures `cmd` to run with Piri's isolated `XDG_CACHE_HOME`, preserving
 /// the user's original `XDG_CACHE_HOME` for child shells/browsers.
 #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
 pub fn configure_isolated_command(cmd: &mut Command, isolated_dir: &Path, orig_xdg: Option<&OsStr>) {

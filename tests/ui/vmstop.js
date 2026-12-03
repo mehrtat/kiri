@@ -1,7 +1,7 @@
 // A container that was running when the Linux VM stopped reads Stopped, not
 // Failed (255): Docker's code says the app died, but nothing failed. So does
 // one ended by a stop (#903): many apps exit 143 on SIGTERM.
-kiri.on({ type: "status", version: "0.1.4", dev: true, app: "Kiri Dev", ours: "kiri-dev", context: "kiri-dev" });
+kiri.on({ type: "status", version: "0.1.4", dev: true, app: "Piri Dev", ours: "kiri-dev", context: "kiri-dev" });
 const R = [];
 const t = (name, fn) => { try { fn(); R.push("PASS " + name); } catch (e) { R.push("FAIL " + name + ": " + e.message); } };
 const eq = (a, b, m) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(m + ": got " + JSON.stringify(a) + " want " + JSON.stringify(b)); };

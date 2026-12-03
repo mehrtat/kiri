@@ -1,6 +1,6 @@
 //! The Docker Engine API: the subset `docker run`, `ps`, `logs`, `stop`,
 //! `rm`, `images`, `pull`, `rmi`, `version` and `info` use. Anything else
-//! answers 404 with a message saying Kiri does not support it yet.
+//! answers 404 with a message saying Piri does not support it yet.
 
 use std::io::{self, BufReader};
 use std::os::fd::AsRawFd;
@@ -20,7 +20,7 @@ use super::http::{self, Request};
 use super::time;
 
 /// Serves one client connection until it closes. `caller`: where it
-/// arrived (caller.rs), which decides whether Kiri's settings are open to it.
+/// arrived (caller.rs), which decides whether Piri's settings are open to it.
 pub fn serve(stream: UnixStream, engine: Arc<Engine>, caller: Caller) -> io::Result<()> {
     let mut w = stream.try_clone()?;
     let mut r = BufReader::new(stream);
@@ -41,7 +41,7 @@ pub fn serve(stream: UnixStream, engine: Arc<Engine>, caller: Caller) -> io::Res
         // for it carry the same op.
         let _op = req.header("X-Kiri-Op").filter(|o| crate::diag::valid_op(o)).map(|o| crate::diag::enter_op(o.to_owned()));
         http::serving(&req);
-        // Kiri's own window checks in every few seconds; that isn't use, and
+        // Piri's own window checks in every few seconds; that isn't use, and
         // counting it would keep the VM from ever sleeping while it's open.
         if req.header("X-Kiri-Background").is_none() {
             engine.touch();
@@ -130,7 +130,7 @@ fn status_of(e: Error) -> (u16, String) {
     }
 }
 
-/// Kiri's own endpoints (`/kiri/…`) that change something and that a
+/// Piri's own endpoints (`/kiri/…`) that change something and that a
 /// container given the engine's socket may still call: starting the VM it
 /// already runs in (`kiri start` in a container's shell). Every other one
 /// that is not a GET (the settings, Stop, Sleep, ports, USB, the builder's
@@ -172,16 +172,16 @@ fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixStrea
     }
     let p = req.path.as_str();
     let m = req.method.as_str();
-    // Kiri's own endpoints that change something are for this machine's
+    // Piri's own endpoints that change something are for this machine's
     // programs (caller.rs), not for a container given the socket.
     if *caller == Caller::Container && !container_may(m, p) {
         // Closed after the answer: a body the request carried is not left
         // on the connection to be read as the next request.
-        http::error(w, 403, "this is changed in Kiri's window or with the kiri command on this machine, not from a container")?;
+        http::error(w, 403, "this is changed in Piri's window or with the kiri command on this machine, not from a container")?;
         return Ok(Next::Close);
     }
     if caller.wsl_distro().is_some() && !wsl_may(m, p) {
-        http::error(w, 403, "this setting is changed in Kiri on the host, not from an integrated WSL distro")?;
+        http::error(w, 403, "this setting is changed in Piri on the host, not from an integrated WSL distro")?;
         return Ok(Next::Close);
     }
     // While Settings → Storage moves the data, nothing may change it.
@@ -213,7 +213,7 @@ fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixStrea
         }
         ("GET", "/version") => return reply(w, Ok(version()), 200),
         ("POST", "/auth") => return reply(w, auth(req), 200),
-        // Kiri's own: the window's Start and Stop.
+        // Piri's own: the window's Start and Stop.
         // Start: no longer stopped, and the VM up.
         ("POST", "/kiri/wake") => {
             engine.unstop();
@@ -271,14 +271,14 @@ fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixStrea
             let id = p.strip_prefix("/kiri/containers/").and_then(|r| r.strip_suffix("/ports")).unwrap_or_default();
             return reply(w, set_ports(req, engine, id), 204);
         }
-        // Kiri's own: the TCP ports a container listens on, for publishing
+        // Piri's own: the TCP ports a container listens on, for publishing
         // ones its image never declared. `local` are the ones only it can
         // reach (bound to loopback).
         ("GET", p) if p.strip_prefix("/kiri/containers/").and_then(|r| r.strip_suffix("/listening")).is_some_and(|id| !id.is_empty()) => {
             let id = p.strip_prefix("/kiri/containers/").and_then(|r| r.strip_suffix("/listening")).unwrap_or_default();
             return reply(w, engine.listening(id).map(|(tcp, local)| json!({"tcp": tcp, "local": local})), 200);
         }
-        // Kiri's own: a loopback port reaching a Kubernetes service or pod,
+        // Piri's own: a loopback port reaching a Kubernetes service or pod,
         // for Share. `{"ip": "10.43.0.5", "port": 80}` → `{"port": 50123}`.
         ("POST", "/kiri/k8s/forward") => return reply(w, k8s_forward(req, engine), 200),
         ("DELETE", p) if p.strip_prefix("/kiri/k8s/forward/").is_some_and(|n| n.parse::<u16>().is_ok()) => {
@@ -396,7 +396,7 @@ fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixStrea
         match (m, action) {
             ("GET", "json") => return reply(w, container_inspect(engine, id), 200),
             ("POST", "start") => {
-                // An idle BuildKit container that Kiri paused itself counts
+                // An idle BuildKit container that Piri paused itself counts
                 // as running: the next build resumes it.
                 match engine.with(id, |c| (c.status == Status::Running, c.paused && !super::engine::is_builder(c))) {
                     Ok((_, true)) => return reply(w, Err(Error::Conflict("cannot start a paused container, try unpause instead".into())), 204),
@@ -474,7 +474,7 @@ fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixStrea
         }
     }
     crate::diag::warn!("unsupported request", method = m, path = p);
-    http::error(w, 404, &format!("Kiri does not support {m} {p} yet"))?;
+    http::error(w, 404, &format!("Piri does not support {m} {p} yet"))?;
     Ok(Next::KeepAlive)
 }
 
@@ -490,7 +490,7 @@ fn go_arch() -> &'static str {
 }
 
 /// On an Intel Mac the VM is x86-64 and there is no Rosetta for Linux:
-/// amd64 images run natively, and Kiri does not emulate Arm (no qemu), so
+/// amd64 images run natively, and Piri does not emulate Arm (no qemu), so
 /// an image with no amd64 build is refused with the reason rather than
 /// failing later with `exec format error`. `None` elsewhere, and when
 /// `platforms` has a linux/amd64 one.
@@ -505,15 +505,15 @@ fn amd64_only_refusal(image: &str, platforms: &[String]) -> Option<String> {
     if platforms.iter().any(|p| p == "linux/amd64" || p.starts_with("linux/amd64/")) {
         return None;
     }
-    let built = if platforms.is_empty() { "no platform Kiri can run".to_owned() } else { platforms.join(", ") };
+    let built = if platforms.is_empty() { "no platform Piri can run".to_owned() } else { platforms.join(", ") };
     Some(format!(
-        "{image} is built for {built}, and this Intel Mac runs linux/amd64 images (Kiri does not emulate Arm): use an image with a linux/amd64 build"
+        "{image} is built for {built}, and this Intel Mac runs linux/amd64 images (Piri does not emulate Arm): use an image with a linux/amd64 build"
     ))
 }
 
 /// The kernel containers run on, as `uname -r` prints it. On Linux (native
 /// and WSL 2) the engine runs straight on the host kernel, so that is read;
-/// on macOS it is Kiri's own guest kernel in the VM.
+/// on macOS it is Piri's own guest kernel in the VM.
 fn kernel_version() -> String {
     #[cfg(target_os = "linux")]
     if let Some(release) = linux_kernel_release() {
@@ -545,20 +545,20 @@ fn parse_release(raw: &str) -> Option<String> {
     (!release.is_empty()).then(|| release.to_owned())
 }
 
-/// The Docker Engine release whose API Kiri serves (`http::API_VERSION`,
+/// The Docker Engine release whose API Piri serves (`http::API_VERSION`,
 /// 1.47: Docker 27.3 to 27.5), reported as the engine's `Version`. Clients
 /// gate on it as a Docker version (Testcontainers wants at least 1.6.0), so
-/// Kiri's own version there read as an ancient engine. Kiri's own version is
-/// `KiriVersion`, and a component named "Kiri". Moves with `API_VERSION`.
+/// Piri's own version there read as an ancient engine. Piri's own version is
+/// `KiriVersion`, and a component named "Piri". Moves with `API_VERSION`.
 pub const ENGINE_VERSION: &str = "27.5.1";
 
 pub(super) fn version() -> Value {
     let kiri = env!("CARGO_PKG_VERSION");
     json!({
-        "Platform": {"Name": "Kiri"},
+        "Platform": {"Name": "Piri"},
         "Components": [
             {"Name": "Engine", "Version": ENGINE_VERSION, "Details": {"ApiVersion": http::API_VERSION, "MinAPIVersion": "1.24", "Arch": go_arch(), "Os": "linux", "KernelVersion": kernel_version(), "GoVersion": "n/a (Rust)", "GitCommit": ""}},
-            {"Name": "Kiri", "Version": kiri, "Details": {}},
+            {"Name": "Piri", "Version": kiri, "Details": {}},
         ],
         "Version": ENGINE_VERSION,
         "KiriVersion": kiri,
@@ -588,7 +588,7 @@ fn info(engine: &Engine) -> Value {
         "Driver": "overlayfs",
         "ServerVersion": ENGINE_VERSION,
         "KiriVersion": env!("CARGO_PKG_VERSION"),
-        "OperatingSystem": "Kiri",
+        "OperatingSystem": "Piri",
         "OSType": "linux",
         "Architecture": std::env::consts::ARCH,
         "KernelVersion": kernel_version(),
@@ -863,7 +863,7 @@ fn images(req: &Request, engine: &Engine) -> Result<Value, Error> {
         list.iter()
             .zip(labels)
             .filter_map(|(i, labels)| {
-                // Kiri keeps an untagged image under its ID.
+                // Piri keeps an untagged image under its ID.
                 let untagged = i.name.starts_with("sha256:") && !list.iter().any(|o| o.config_digest == i.config_digest && !o.name.starts_with("sha256:"));
                 if i.name.starts_with("sha256:") && !untagged {
                     return None;
@@ -927,7 +927,7 @@ fn image_inspect(engine: &Engine, name: &str) -> Result<Value, Error> {
     let cfg = image_config_json(engine, &i.config_digest);
     // The config as Docker shows it: every field the image's config has
     // (ports, volumes, stop signal, shell, onbuild, ...), not only the ones
-    // Kiri runs with.
+    // Piri runs with.
     let mut config = cfg["config"].as_object().cloned().unwrap_or_default();
     config.insert("Env".into(), json!(i.config.env));
     config.insert("Cmd".into(), json!(i.config.cmd));
@@ -1334,7 +1334,7 @@ fn set_host_disk(req: &Request, caller: &Caller) -> Result<Value, Error> {
     // kiri-win's word on the Windows drive: never a container's or a WSL
     // distro's, which could otherwise stop new work.
     if *caller != Caller::Host {
-        return Err(Error::Forbidden("the host drive can only be set from Kiri on Windows".into()));
+        return Err(Error::Forbidden("the host drive can only be set from Piri on Windows".into()));
     }
     let body: Value = serde_json::from_slice(&req.body).map_err(|e| Error::BadRequest(format!("invalid JSON: {e}")))?;
     let drive = body["drive"].as_str().filter(|d| !d.is_empty() && d.len() <= 64).ok_or_else(|| Error::BadRequest("drive must be the drive's name".into()))?;
@@ -1351,7 +1351,7 @@ fn set_host_roots(req: &Request, caller: &Caller) -> Result<Value, Error> {
     // Only the Windows host (via kiri-win over the daemon's own socket) may
     // supply host roots: never a container or an integrated WSL distro (#303).
     if *caller != Caller::Host {
-        return Err(Error::Forbidden("the Windows roots can only be set from Kiri on Windows".into()));
+        return Err(Error::Forbidden("the Windows roots can only be set from Piri on Windows".into()));
     }
     // Only the engine in WSL takes them: a native Linux daemon has its own
     // certificate store.
@@ -1407,7 +1407,7 @@ fn set_domain_ports(req: &Request, engine: &Arc<Engine>) -> Result<Value, Error>
 
 fn set_wsl(req: &Request, caller: &Caller) -> Result<Value, Error> {
     if caller.wsl_distro().is_some() {
-        return Err(Error::Forbidden("WSL integration settings can only be changed from Kiri on Windows".into()));
+        return Err(Error::Forbidden("WSL integration settings can only be changed from Piri on Windows".into()));
     }
     let body: Value = serde_json::from_slice(&req.body).map_err(|e| Error::BadRequest(format!("invalid JSON: {e}")))?;
     let mut distros = Vec::new();
@@ -1506,7 +1506,7 @@ fn set_ports(req: &Request, engine: &Engine, id: &str) -> Result<Value, Error> {
     Ok(Value::Null)
 }
 
-/// Kiri's own: a container's whole environment, `NAME=value` each. A running
+/// Piri's own: a container's whole environment, `NAME=value` each. A running
 /// container restarts with it; its files are kept.
 fn k8s_forward(req: &Request, engine: &Engine) -> Result<Value, Error> {
     let body: Value = serde_json::from_slice(&req.body).map_err(|e| Error::BadRequest(format!("invalid JSON: {e}")))?;
@@ -1909,7 +1909,7 @@ fn port_bindings(body: &Value, exposed: &[String]) -> Result<Vec<super::ports::B
             .ok_or_else(|| Error::BadRequest(format!("invalid port {key}")))?;
         let proto = proto.to_ascii_lowercase();
         if proto != "tcp" && proto != "udp" {
-            return Err(Error::BadRequest(format!("Kiri forwards TCP and UDP ports, not {key}")));
+            return Err(Error::BadRequest(format!("Piri forwards TCP and UDP ports, not {key}")));
         }
         Ok((port, proto))
     };
@@ -1948,7 +1948,7 @@ const SSH_AGENT_SOCK: &str = "/run/host-services/ssh-auth.sock";
 const HOST_SSH_AGENT_SOCK: &str = "/run/kiri/host-services/ssh-auth.sock";
 
 /// What the guest is given for that bind: the VM's path, or on a Linux host
-/// where the agent listens, under Kiri's own /run/kiri. The host's
+/// where the agent listens, under Piri's own /run/kiri. The host's
 /// /run/host-services belongs to Docker Desktop for Linux, and the agent
 /// never creates it there (#420). Inspect still shows the path asked for.
 fn ssh_agent_source() -> &'static str {
@@ -1964,7 +1964,7 @@ fn is_ssh_agent_sock(src: &str) -> bool {
 }
 
 /// Classification of a container bind mount source that should be backed by
-/// Kiri's SSH agent relay socket instead of a plain filesystem bind.
+/// Piri's SSH agent relay socket instead of a plain filesystem bind.
 #[derive(Debug, PartialEq, Eq)]
 enum SshAgentBind {
     /// Docker Desktop / OrbStack's virtual `/run/host-services/ssh-auth.sock`.
@@ -2156,7 +2156,7 @@ fn resolve_mac_deepest(raw_src: &str, clean: &str) -> Result<String, Error> {
 /// /etc is the Mac's link to /private/etc, and Compose files written for a
 /// Linux host mount paths in it:
 /// - /etc/passwd, /etc/os-release and the others in `hostetc::FILES` are
-///   expected to be Linux's, so they are the ones Kiri keeps; and /etc
+///   expected to be Linux's, so they are the ones Piri keeps; and /etc
 ///   itself is the folder of them.
 /// - anything else the Mac has there (/etc/hosts, /etc/localtime) is the
 ///   Mac's.
@@ -2178,7 +2178,7 @@ fn mac_source(src: &str) -> Result<Option<String>, Error> {
         _ => None,
     };
     if let Some(kept) = kept {
-        // Kiri's data folder is in the person's home, which is shared. If
+        // Piri's data folder is in the person's home, which is shared. If
         // it cannot be written, the path is the VM's, as it was.
         return Ok(kept.ok().and_then(|p| p.into_os_string().into_string().ok()).filter(|p| mac_shared(p)));
     }
@@ -2665,14 +2665,14 @@ fn check_volume_fields(
         }
         _ => {
             return Err(Error::BadRequest(format!(
-                "invalid volume option type={kind}: Kiri supports only bind, tmpfs, nfs/nfs4, and cifs/smb3 volumes"
+                "invalid volume option type={kind}: Piri supports only bind, tmpfs, nfs/nfs4, and cifs/smb3 volumes"
             )));
         }
     }
     Ok(())
 }
 
-/// Validates local volume driver options against Kiri's strict allowlist so
+/// Validates local volume driver options against Piri's strict allowlist so
 /// arbitrary block devices (`/dev/vda`), kernel filesystems (`virtiofs`,
 /// `ext4`, `proc`, `sysfs`, …), `remount`, and VM share escapes are refused.
 fn check_volume_device(options: &std::collections::BTreeMap<String, String>) -> Result<(), Error> {
@@ -2944,7 +2944,7 @@ fn mounts_for(body: &Value, engine: &Engine, image: &kiri_image::Image, caller: 
             f.join(",")
         };
         // The engine's own socket (Testcontainers' Ryuk, CI runners): the VM's
-        // relay to this daemon on a Mac, or Kiri's socket on a Linux host.
+        // relay to this daemon on a Mac, or Piri's socket on a Linux host.
         let engine_sock = if kind == "bind" { super::binds::engine_socket_for_distro(src, wsl_distro) } else { None };
         let ssh_sock = if kind == "bind" && engine_sock.is_none() {
             ssh_agent_bind_for(src, cfg!(target_os = "macos"))
@@ -2970,7 +2970,7 @@ fn mounts_for(body: &Value, engine: &Engine, image: &kiri_image::Image, caller: 
                     return Err(Error::BadRequest(format!("invalid mount source {src}: must be an absolute path")));
                 }
                 // Where the source is on this machine: itself, or on a Mac
-                // the path it leads to (a file Kiri keeps for /etc/passwd).
+                // the path it leads to (a file Piri keeps for /etc/passwd).
                 let here = if cfg!(target_os = "macos") { mac_source(src)? } else { Some(src.to_owned()) };
                 let Some(here) = here else {
                     // The guest makes a missing source itself, as Docker does on Linux.
@@ -3042,7 +3042,7 @@ fn mounts_for(body: &Value, engine: &Engine, image: &kiri_image::Image, caller: 
                 out.guest.push(format!("tmpfs\t{dst}\t{}", flag(&format!("tmpfs,noexec,nosuid,nodev,{extra}"))));
                 out.info.push(json!({"Type": "tmpfs", "Source": "", "Destination": dst, "Mode": "", "RW": !ro, "Propagation": ""}));
             }
-            other => return Err(Error::BadRequest(format!("Kiri does not support {other} mounts"))),
+            other => return Err(Error::BadRequest(format!("Piri does not support {other} mounts"))),
         }
         Ok(())
     };
@@ -3100,7 +3100,7 @@ fn mounts_for(body: &Value, engine: &Engine, image: &kiri_image::Image, caller: 
         if kind == "volume" && !src.is_empty() && engine.volume_get(src).is_none() && !driver_opts.is_null() {
             match driver_opts["Name"].as_str().unwrap_or("") {
                 "" | "local" => {}
-                d => return Err(Error::BadRequest(format!("Kiri supports only local volumes, not {d}"))),
+                d => return Err(Error::BadRequest(format!("Piri supports only local volumes, not {d}"))),
             }
             let options = super::volumes::local_options(&driver_opts["Options"]).map_err(Error::BadRequest)?;
             validate_volume_options(&options, wsl, wsl_distro)?;
@@ -3252,7 +3252,7 @@ fn volume_create(req: &Request, engine: &Engine, caller: &super::caller::Caller)
     let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
     match body["Driver"].as_str().unwrap_or("local") {
         "" | "local" => {}
-        d => return Err(Error::BadRequest(format!("Kiri supports only local volumes, not {d}"))),
+        d => return Err(Error::BadRequest(format!("Piri supports only local volumes, not {d}"))),
     }
     let name = match body["Name"].as_str().unwrap_or("") {
         "" => super::engine::random_hex(32),
@@ -3643,13 +3643,13 @@ pub(super) fn restart_policy(v: &Value, creating: bool) -> Result<RestartPolicy,
 }
 
 /// Returned in `POST /containers/create`'s `Warnings` when the caller asks for
-/// `--security-opt seccomp=unconfined` (or `seccomp:unconfined`). Kiri lifts
+/// `--security-opt seccomp=unconfined` (or `seccomp:unconfined`). Piri lifts
 /// the default syscall filter there, but `kiri-init` still installs the host
 /// boundary on both VM and Linux-host containers (no `io_uring`, no `AF_VSOCK`
 /// sockets), so workloads that ask for `seccomp=unconfined` to get `io_uring`
 /// are told up front instead of failing silently with `EPERM` (#516).
 const SECCOMP_UNCONFINED_WARNING: &str =
-    "seccomp=unconfined lifts the default syscall filter, but Kiri keeps its host boundary: io_uring and vsock sockets stay blocked";
+    "seccomp=unconfined lifts the default syscall filter, but Piri keeps its host boundary: io_uring and vsock sockets stay blocked";
 
 pub(super) fn create(req: &Request, engine: &Engine) -> Result<Value, Error> {
     create_by(req, engine, &super::caller::Caller::Host)
@@ -3741,7 +3741,7 @@ fn create_inner(req: &Request, engine: &Engine, caller: &Caller, record_wsl_dist
     }
     let host = &body["HostConfig"];
     let security_opt = strings(&host["SecurityOpt"]).unwrap_or_default();
-    // A seccomp profile Kiri cannot apply fails the create, before anything
+    // A seccomp profile Piri cannot apply fails the create, before anything
     // (volumes) is made for it.
     let seccomp_unconfined = match super::seccomp::choice(&security_opt).map_err(Error::BadRequest)? {
         super::seccomp::Choice::Profile(json) => {
@@ -3860,7 +3860,7 @@ fn create_inner(req: &Request, engine: &Engine, caller: &Caller, record_wsl_dist
             return Err(Error::NotFound(format!("No such image: {image_name} for {p}")));
         }
     }
-    // The image's own config, for what Kiri's image model does not keep.
+    // The image's own config, for what Piri's image model does not keep.
     let image_cfg = image_config_json(engine, &image.config_digest);
     // Checked before mounts, which may create volumes.
     let pick = |field: &str, fallback: &str| match body[field].as_str() {
@@ -4313,7 +4313,7 @@ fn list(req: &Request, engine: &Engine) -> Result<Value, Error> {
             "Created": time::unix(c.created),
             "State": state_word(c),
             "Status": ps_status(c, health.get(&c.id)),
-            // Kiri's own: the window counts "Up 3 s" from these every second.
+            // Piri's own: the window counts "Up 3 s" from these every second.
             // Docker clients ignore fields they don't know.
             "KiriStartedAt": c.started.map(time::unix),
             "KiriFinishedAt": c.finished.map(time::unix),
@@ -4455,7 +4455,7 @@ fn network_settings(c: &Container, nets: &[super::network::Network]) -> Value {
         return json!({"IPAddress": "", "IPPrefixLen": 0, "MacAddress": "", "Ports": {}, "Networks": {}});
     }
     let prefix_of = |name: &str, has_ip: bool| if has_ip { nets.iter().find(|n| n.name == name).map_or(16, |n| n.prefix) } else { 0 };
-    // An IPv6-only network's IPv4 addresses are Kiri's own, not shown.
+    // An IPv6-only network's IPv4 addresses are Piri's own, not shown.
     let v4_on = |name: &str| !nets.iter().any(|n| n.name == name && n.no_ipv4);
     let ip = c.ip.filter(|_| v4_on(&c.spec.network_mode)).map(super::network::ip_str).unwrap_or_default();
     let v6 = |name: &str, ip6: Option<[u8; 16]>| {
@@ -4521,7 +4521,7 @@ fn network_json(engine: &Engine, n: &super::network::Network, with_members: bool
         if !n.aux.is_empty() {
             c["AuxiliaryAddresses"] = n.aux.iter().map(|(k, ip)| (k.clone(), Value::from(super::network::ip_str(*ip)))).collect::<serde_json::Map<_, _>>().into();
         }
-        // An IPv6-only network's IPv4 subnet is Kiri's own, not shown.
+        // An IPv6-only network's IPv4 subnet is Piri's own, not shown.
         let mut configs = if n.no_ipv4 { Vec::new() } else { vec![c] };
         if let Some(v) = &n.v6 {
             let mut c = json!({"Subnet": v.subnet_str(), "Gateway": super::network::ip6_str(v.gateway)});
@@ -4583,7 +4583,7 @@ fn network_create(req: &Request, engine: &Engine) -> Result<Value, Error> {
     let name = body["Name"].as_str().unwrap_or_default();
     match body["Driver"].as_str().unwrap_or("bridge") {
         "" | "bridge" => {}
-        d => return Err(Error::BadRequest(format!("Kiri supports only bridge networks, not {d}"))),
+        d => return Err(Error::BadRequest(format!("Piri supports only bridge networks, not {d}"))),
     }
     let (ipam, ipam6) = super::network::parse_ipam_both(&body["IPAM"]).map_err(Error::BadRequest)?;
     let settings = super::network::Settings {
@@ -6262,7 +6262,7 @@ mod tests {
     /// On macOS, direct bind mounts of host SSH agent sockets (GnuPG's
     /// `S.gpg-agent.ssh`, 1Password's `agent.sock`, launchd's `Listeners`) map
     /// the guest source to `/run/host-services/ssh-auth.sock` while keeping
-    /// inspect's `Source` intact — and never treat Kiri's `docker.sock` or
+    /// inspect's `Source` intact — and never treat Piri's `docker.sock` or
     /// symlinks to it as an SSH agent socket (#763).
     #[test]
     fn mac_host_ssh_agent_bind_mounts_translate_and_never_match_kiri_socket() {
@@ -6280,7 +6280,7 @@ mod tests {
             assert!(super::ssh_agent_bind_for(path, false).is_none(), "linux must leave {path} alone");
         }
 
-        // Security: Kiri's socket (synthetic or real) is never recognized as an SSH agent socket.
+        // Security: Piri's socket (synthetic or real) is never recognized as an SSH agent socket.
         assert!(super::ssh_agent_bind_for("/Users/alice/.kiri/run/docker.sock", true).is_none());
         assert!(super::ssh_agent_bind_for("/var/run/docker.sock", true).is_none());
         if let Ok(own) = super::super::socket_path() {
@@ -6443,13 +6443,13 @@ mod tests {
         assert_eq!(v["Components"][0]["Name"], "Engine");
         assert_eq!(v["Components"][0]["Version"], ENGINE_VERSION);
         assert_eq!(v["KiriVersion"], env!("CARGO_PKG_VERSION"));
-        assert!(v["Components"].as_array().unwrap().iter().any(|c| c["Name"] == "Kiri" && c["Version"] == env!("CARGO_PKG_VERSION")));
+        assert!(v["Components"].as_array().unwrap().iter().any(|c| c["Name"] == "Piri" && c["Version"] == env!("CARGO_PKG_VERSION")));
         // The docker CLI reads every component's Details as strings.
         for c in v["Components"].as_array().unwrap() {
             assert!(c["Details"].as_object().unwrap().values().all(Value::is_string), "{c}");
         }
         assert_eq!(crate::client::kiri_version(&v), Some(env!("CARGO_PKG_VERSION")));
-        // An engine from before KiriVersion: its Version was Kiri's.
+        // An engine from before KiriVersion: its Version was Piri's.
         assert_eq!(crate::client::kiri_version(&json!({"Version": "0.2.0"})), Some("0.2.0"));
     }
 
@@ -6847,7 +6847,7 @@ mod tests {
         routes
     }
 
-    /// Every one of Kiri's own endpoints that changes something is refused
+    /// Every one of Piri's own endpoints that changes something is refused
     /// on a container's connection, unless listed in `CONTAINER_MAY`; GETs
     /// and HEADs stay open. The routes are read from `route` itself and
     /// from `ops::route` (which it asks first), so one added later is
@@ -7034,7 +7034,7 @@ mod tests {
     /// A pull sent with a body, as docker-modem (so Testcontainers for Node)
     /// sends its options as JSON, doesn't leave that body to be read as the
     /// start of the next request on the connection: it used to answer
-    /// `Kiri does not support {"fromImage":...}GET /containers/json yet`.
+    /// `Piri does not support {"fromImage":...}GET /containers/json yet`.
     /// A body too large to read out closes the connection after the answer.
     #[test]
     fn a_body_the_handler_leaves_unread_is_not_the_next_request() {
@@ -7404,7 +7404,7 @@ mod tests {
             assert!(answer.contains("Loaded image: demo:gz"), "{name}: {answer}");
             assert_eq!(found.as_deref(), Some(cfg.as_str()), "{name}");
         }
-        // Formats Docker takes that Kiri doesn't yet say so, not "cksum",
+        // Formats Docker takes that Piri doesn't yet say so, not "cksum",
         // and the client gets that answer after sending all of a big body.
         let mut bzip2 = b"BZh91AY&SY".to_vec();
         bzip2.resize(4 << 20, 0x5a);
@@ -7660,7 +7660,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// On a Linux host a bind of the engine's socket made before Kiri gave
+    /// On a Linux host a bind of the engine's socket made before Piri gave
     /// containers a socket of their own gets it at the next start; other
     /// binds are mounted as they were made.
     #[test]
@@ -8533,8 +8533,8 @@ mod network_option_tests {
     fn no_route_to_a_registry_on_the_local_network_points_at_local_network() {
         use kiri_image::registry::Error;
         let e65 = Error::Http("io: No route to host (os error 65)".into());
-        let hint = |e: &Error, reg: &str, proxied: bool| super::local_network_hint(e, reg, proxied, "Kiri Repro");
-        let want = |reg: &str| format!("{reg} is on the local network: Kiri Repro not allowed under Local Network in Privacy & Security (System Settings) usually causes this");
+        let hint = |e: &Error, reg: &str, proxied: bool| super::local_network_hint(e, reg, proxied, "Piri Repro");
+        let want = |reg: &str| format!("{reg} is on the local network: Piri Repro not allowed under Local Network in Privacy & Security (System Settings) usually causes this");
         for reg in ["192.168.1.20", "10.1.2.3:5000", "172.20.0.9", "169.254.10.1", "fd12::1", "[fe80::1]:5000"] {
             assert_eq!(hint(&e65, reg, false), cfg!(target_os = "macos").then(|| want(reg)), "{reg}");
         }
@@ -8700,7 +8700,7 @@ mod network_option_tests {
     }
 
     /// `--security-opt seccomp=unconfined` (and `seccomp:unconfined`) warns in
-    /// `POST /containers/create`'s `Warnings` that Kiri's host boundary stays
+    /// `POST /containers/create`'s `Warnings` that Piri's host boundary stays
     /// in place; default containers, `--privileged` alone, and options where a
     /// later `seccomp=` entry overrides `unconfined` produce no warning (#516).
     #[test]
@@ -9257,7 +9257,7 @@ mod network_option_tests {
     #[test]
     fn ssh_agent_bind_uses_the_agent_host_path_on_linux() {
         // The guest is told where the agent listens: the VM's path, or
-        // Kiri's own /run/kiri on a Linux host (#420).
+        // Piri's own /run/kiri on a Linux host (#420).
         assert_eq!(super::ssh_agent_source_for(false), "/run/host-services/ssh-auth.sock");
         assert_eq!(super::ssh_agent_source_for(true), "/run/kiri/host-services/ssh-auth.sock");
         assert_eq!(
@@ -9292,7 +9292,7 @@ mod network_option_tests {
     fn host_names_are_checked_before_they_are_written() {
         assert!(super::valid_hostname("db"));
         assert!(super::valid_hostname("host.docker.internal"));
-        // What Docker takes, Kiri takes: Compose files name hosts like these.
+        // What Docker takes, Piri takes: Compose files name hosts like these.
         for ok in ["my_app", "My.Host_1", "-db", "db-", "a..b", "db."] {
             assert!(super::valid_hostname(ok), "{ok}");
         }
@@ -9522,7 +9522,7 @@ mod leave_first_network_tests {
     /// After the .NET Aspire sequence (created on bridge, connected to a
     /// session network, disconnected from bridge) inspect and the list show
     /// only the session network; after leaving that too, no network at all,
-    /// as Docker shows it, not the `none` Kiri keeps it on.
+    /// as Docker shows it, not the `none` Piri keeps it on.
     #[test]
     fn inspect_shows_only_the_networks_it_still_has() {
         let root = std::env::temp_dir().join(format!("kiri-leave-first-api-{}", std::process::id()));

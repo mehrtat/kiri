@@ -1,7 +1,7 @@
 //! A release's announcement: the feed's `announce` object, a short list of
 //! parts (image, title, text, figures, command, list, note, button) that the
 //! window draws itself. No page is loaded. An image part either carries its
-//! picture (`data`, for a small one) or names a file under Kiri's download
+//! picture (`data`, for a small one) or names a file under Piri's download
 //! address with its SHA-256 (`src`, `sha256`): that file is fetched here,
 //! checked, and handed to the window as a `data:` address, the only kind its
 //! content policy shows. An image that cannot be had is left out, and the
@@ -34,7 +34,7 @@ fn loopback_base(feed: Option<&str>) -> Option<String> {
     (!port.is_empty() && port.bytes().all(|b| b.is_ascii_digit())).then(|| format!("{}{port}/", &feed[..feed.len() - rest.len()]))
 }
 
-/// Whether a picture may be fetched from `src`: a plain path under Kiri's
+/// Whether a picture may be fetched from `src`: a plain path under Piri's
 /// download address, or under a local test feed.
 fn src_ok(src: &str, feed: Option<&str>) -> bool {
     let path_ok = |rest: &str| !rest.is_empty() && !rest.contains("..") && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._/".contains(&b));
@@ -136,7 +136,7 @@ fn prepare_with(release: &mut Release, feed: Option<&str>, fetch: &dyn Fn(&str, 
 }
 
 /// Once per version, after an update: the announcement the feed carries for
-/// the Kiri now running.
+/// the Piri now running.
 #[cfg(windows)]
 pub fn after_update(mut r: Release) {
     let current = env!("CARGO_PKG_VERSION");
@@ -185,7 +185,7 @@ mod tests {
     fn a_checked_picture_becomes_a_data_address_and_others_are_left_out() {
         let serve = |url: &str, _: u64| Ok(if url.ends_with("not-a-picture.png") { b"<html>".to_vec() } else { PNG.to_vec() });
         let one = |image: serde_json::Value| {
-            let mut r = release(serde_json::json!({"style": "wide", "blocks": [image, {"type": "title", "text": "Kiri Forge"}]}));
+            let mut r = release(serde_json::json!({"style": "wide", "blocks": [image, {"type": "title", "text": "Piri Forge"}]}));
             prepare_with(&mut r, None, &serve);
             r.announce.unwrap()["blocks"].as_array().unwrap().clone()
         };

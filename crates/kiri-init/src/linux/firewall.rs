@@ -1,38 +1,38 @@
-//! A Linux host's own firewall, which must let Kiri's containers through.
+//! A Linux host's own firewall, which must let Piri's containers through.
 //!
 //! Every base chain on the forward hook sees each forwarded packet, and an
-//! accept in one is not final: any other that drops it wins. Kiri's own
+//! accept in one is not final: any other that drops it wins. Piri's own
 //! table accepting its containers' traffic is not enough when the host has
 //! another forward chain that drops what it does not know:
 //!
 //! - iptables' FORWARD with policy drop (or an unconditional trailing
 //!   `DROP`/`REJECT` rule): set by Docker when it turns ip_forward on, by
-//!   ufw (its default), or by hand. Kiri adds three rules (`kiri_rules`),
+//!   ufw (its default), or by hand. Piri adds three rules (`kiri_rules`),
 //!   using the host's own iptables when installed or directly via `nf_tables`
-//!   netlink when there is no iptables binary (such as Kiri Linux in WSL 2
+//!   netlink when there is no iptables binary (such as Piri Linux in WSL 2
 //!   sharing `init_net` with Docker Desktop), into Docker's DOCKER-USER chain
 //!   when it is there, else at the top of FORWARD, and allows gateway DNS on
 //!   INPUT when INPUT's policy is drop (ufw).
-//! - firewalld: Kiri's bridges go into a runtime `kiri` zone with target
+//! - firewalld: Piri's bridges go into a runtime `kiri` zone with target
 //!   ACCEPT plus a `kiri-forwarding` policy (`ANY -> kiri`, target ACCEPT) so
 //!   both outbound multi-NIC/VPN traffic and inbound published-port DNAT work;
-//!   Kiri's own forward chain keeps containers off other programs' bridges.
+//!   Piri's own forward chain keeps containers off other programs' bridges.
 //! - any other nftables chain on the forward hook with policy drop (an
-//!   /etc/nftables.conf of the administrator's own): Kiri does not change
+//!   /etc/nftables.conf of the administrator's own): Piri does not change
 //!   another program's nftables chain. It says once in its log, and in
 //!   `docker info`, which rules let its containers through, and while
 //!   forwarding is blocked falls back to user-space relays for published ports.
 //!
-//! Only what Kiri's containers need passes: new connections out through the
-//! uplink Kiri masquerades on, replies, and traffic into Kiri's bridges,
-//! which Kiri's own forward chain judges (replies, published ports, the same
+//! Only what Piri's containers need passes: new connections out through the
+//! uplink Piri masquerades on, replies, and traffic into Piri's bridges,
+//! which Piri's own forward chain judges (replies, published ports, the same
 //! network). No new connection into another program's bridge (Docker's,
 //! libvirt's) is accepted by these rules.
 //!
 //! Checked when the engine starts, when it brings up a bridge, and after
 //! every nf_tables change (`changed`), so a firewall started, reloaded or
 //! flushed after the engine is covered: the rules are added again, and
-//! Kiri's own table too when a flush took it. A check is one netlink dump of
+//! Piri's own table too when a flush took it. A check is one netlink dump of
 //! the chains; a program runs only when something must change. On a host
 //! with none of these firewalls nothing runs. Taken out when the engine
 //! stops; rules an engine that crashed left behind are reused, not doubled.
@@ -53,11 +53,11 @@ pub enum Why {
     Stop,
 }
 
-/// Kiri's rules in iptables' filter table FORWARD/DOCKER-USER chains, as
+/// Piri's rules in iptables' filter table FORWARD/DOCKER-USER chains, as
 /// iptables arguments after the chain: containers out to any non-Kiri
-/// interface (primary NIC, VPNs, secondary NICs — while Kiri's own forward
+/// interface (primary NIC, VPNs, secondary NICs — while Piri's own forward
 /// chain blocks other programs' bridges), their replies wherever they go,
-/// and anything into Kiri's bridges, which Kiri's own forward chain judges.
+/// and anything into Piri's bridges, which Piri's own forward chain judges.
 pub fn kiri_rules() -> [Vec<&'static str>; 3] {
     [
         vec!["-i", "kiri+", "!", "-o", "kiri+", "-m", "comment", "--comment", "kiri", "-j", "ACCEPT"],
@@ -66,7 +66,7 @@ pub fn kiri_rules() -> [Vec<&'static str>; 3] {
     ]
 }
 
-/// Kiri's rules in iptables' `INPUT` chain when the host's `INPUT` chain drops
+/// Piri's rules in iptables' `INPUT` chain when the host's `INPUT` chain drops
 /// incoming traffic (e.g. ufw or a trailing `-j REJECT`): allow DNS (UDP/TCP
 /// port 53) from `kiri+` so containers reach the gateway's embedded DNS without
 /// opening host services.
@@ -77,12 +77,12 @@ pub fn dns_input_rules() -> [Vec<&'static str>; 2] {
     ]
 }
 
-/// Default TCP port of Kiri's build image mirror (`daemon/mirror.rs`).
+/// Default TCP port of Piri's build image mirror (`daemon/mirror.rs`).
 pub const DEFAULT_MIRROR_PORT: u16 = 47_391;
 /// File in `KIRI_AGENT_DIR` recording the daemon's bound build-mirror TCP port.
 pub const MIRROR_PORT_FILE: &str = "mirror-port";
 
-/// What `INPUT` rules Kiri installs in `filter` when `INPUT` drops incoming
+/// What `INPUT` rules Piri installs in `filter` when `INPUT` drops incoming
 /// traffic from `kiri+` (#1069).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum InputAllow {
@@ -90,7 +90,7 @@ pub enum InputAllow {
     None,
     /// IPv6: embedded DNS (UDP/TCP port 53) on `kiri+`.
     DnsOnly,
-    /// IPv4: embedded DNS (UDP/TCP port 53) and Kiri's build image mirror (`port`) on `kiri+`.
+    /// IPv4: embedded DNS (UDP/TCP port 53) and Piri's build image mirror (`port`) on `kiri+`.
     DnsAndMirror(u16),
 }
 
@@ -168,7 +168,7 @@ const DOCKER_USER: &str = "DOCKER-USER";
 const FORWARD: &str = "FORWARD";
 const INPUT: &str = "INPUT";
 
-/// Where Kiri's rules go in iptables' filter table of one family: Docker's
+/// Where Piri's rules go in iptables' filter table of one family: Docker's
 /// DOCKER-USER when it is there (Docker jumps to it first and never empties
 /// it, also when it restarts), else the top of FORWARD when its policy is
 /// drop or it carries an unconditional trailing `DROP`/`REJECT` rule.
@@ -191,7 +191,7 @@ const NF_DROP: u32 = 0;
 /// What the host's nf_tables chains say about its forward and input hooks.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Hook {
-    /// Per family (IPv4, IPv6): where Kiri's rules go in iptables-nft's
+    /// Per family (IPv4, IPv6): where Piri's rules go in iptables-nft's
     /// filter table.
     pub iptables: [Option<&'static str>; 2],
     /// Per family (IPv4, IPv6): whether iptables-nft's `INPUT` chain has
@@ -199,12 +199,12 @@ pub struct Hook {
     pub input_drop: [bool; 2],
     /// firewalld runs (its `inet firewalld` table), by the handle of a chain
     /// of it: a new one after firewalld reloads or restarts, which drops the
-    /// runtime zone Kiri's bridges were put in.
+    /// runtime zone Piri's bridges were put in.
     pub firewalld: Option<u64>,
     /// Whether `inet firewalld` has a `filter_FORWARD_POLICIES` chain
     /// (firewalld >= 0.9), requiring an ingress forwarding policy for `kiri`.
     pub firewalld_policies: bool,
-    /// Kiri's own forward chain, IPv4 and IPv6: gone after an `nft flush
+    /// Piri's own forward chain, IPv4 and IPv6: gone after an `nft flush
     /// ruleset` (nftables.service starting or reloading).
     pub kiri: [bool; 2],
     /// Other base chains on the forward hook with policy drop, as (family,
@@ -234,7 +234,7 @@ pub fn read_hook(chains: &[Chain]) -> Hook {
     h
 }
 
-/// Kiri's rules in an `iptables -S` listing, as (chain, arguments after
+/// Piri's rules in an `iptables -S` listing, as (chain, arguments after
 /// it): the lines with the comment `kiri`, quotes taken off.
 pub fn kiri_lines(listing: &str) -> Vec<(String, Vec<String>)> {
     listing
@@ -288,7 +288,7 @@ pub fn listed_input_drop(listing: &str) -> bool {
     listing.lines().any(|l| l.trim_end() == format!("-P {INPUT} DROP")) || listed_chain_unconditional_drop(listing, INPUT)
 }
 
-/// Where Kiri's rules go, from an `iptables -S` listing of the filter
+/// Where Piri's rules go, from an `iptables -S` listing of the filter
 /// table (iptables-legacy, which only the program reads).
 pub fn listed_target(listing: &str) -> Option<&'static str> {
     let docker_user = listing.lines().any(|l| l.trim_end() == format!("-N {DOCKER_USER}"));
@@ -296,7 +296,7 @@ pub fn listed_target(listing: &str) -> Option<&'static str> {
     iptables_target(docker_user, forward_drop)
 }
 
-/// The changes that bring Kiri's rules in `listing` in line: `kiri_rules()` in
+/// The changes that bring Piri's rules in `listing` in line: `kiri_rules()` in
 /// `target` (None: nowhere, the engine stopping) and `input_rules_for(input)`
 /// in `INPUT`, as iptables arguments (`-D chain …`, then `-I chain …`). Rules
 /// an engine that crashed left behind are kept where they belong, and taken out
@@ -321,7 +321,7 @@ pub fn iptables_changes(listing: &str, target: Option<&str>, input: InputAllow) 
     out
 }
 
-/// What the administrator's own forward chain needs to let Kiri's
+/// What the administrator's own forward chain needs to let Piri's
 /// containers through, as `nft` commands.
 pub fn foreign_advice(family: u8, table: &str, chain: &str) -> String {
     let fam = match family {
@@ -336,12 +336,12 @@ pub fn foreign_advice(family: u8, table: &str, chain: &str) -> String {
     ];
     let cmds: Vec<String> = rules.iter().map(|r| format!("nft insert rule {fam} {table} {chain} {r}")).collect();
     format!(
-        "the firewall's nftables chain '{fam} {table} {chain}' (policy drop) drops the traffic of Kiri's containers, so they have no internet; Kiri does not change another program's chain. To let them through, run: {} (and add the same rules to that chain in /etc/nftables.conf to keep them)",
+        "the firewall's nftables chain '{fam} {table} {chain}' (policy drop) drops the traffic of Piri's containers, so they have no internet; Piri does not change another program's chain. To let them through, run: {} (and add the same rules to that chain in /etc/nftables.conf to keep them)",
         cmds.join("; ")
     )
 }
 
-/// What Kiri did in one place: nothing yet, its rules are in (the chain
+/// What Piri did in one place: nothing yet, its rules are in (the chain
 /// or zone), or adding them there failed (said once, and not tried again on
 /// every change while that is still where they go).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -362,18 +362,18 @@ impl Rules {
 struct State {
     /// iptables-nft and iptables-legacy, each for IPv4 and IPv6.
     iptables: [[Rules; 2]; 2],
-    /// What `INPUT` rules Kiri installed (nft/legacy x v4/v6).
+    /// What `INPUT` rules Piri installed (nft/legacy x v4/v6).
     input_rules: [[InputAllow; 2]; 2],
-    /// Whether Kiri touched `nf_tables`'s `filter` table (IPv4, IPv6) during
-    /// this run, so `Why::Stop` removes any remaining Kiri rules by handle.
+    /// Whether Piri touched `nf_tables`'s `filter` table (IPv4, IPv6) during
+    /// this run, so `Why::Stop` removes any remaining Piri rules by handle.
     nft_touched: [bool; 2],
     firewalld: Rules,
     /// The firewalld (by `Hook::firewalld`) that `firewalld` is about.
     firewalld_seen: Option<u64>,
-    /// Whether firewalld blocks ingress forwarding into Kiri bridges (e.g.
+    /// Whether firewalld blocks ingress forwarding into Piri bridges (e.g.
     /// `filter_FORWARD_POLICIES` present without an `ANY -> kiri` policy).
     firewalld_blocked: bool,
-    /// Whether host kernel forwarding into Kiri bridges is blocked (by an
+    /// Whether host kernel forwarding into Piri bridges is blocked (by an
     /// unmanaged foreign nftables forward drop chain, failed iptables, or
     /// firewalld without an ingress policy), triggering user-space relay fallback.
     forwarding_blocked: bool,
@@ -385,7 +385,7 @@ struct State {
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
-/// Whether the host firewall blocks kernel `FORWARD` into Kiri's bridges,
+/// Whether the host firewall blocks kernel `FORWARD` into Piri's bridges,
 /// in which case published ports must be relayed in user space (`INPUT`)
 /// rather than DNATed in `prerouting`.
 pub fn forwarding_blocked() -> bool {
@@ -398,11 +398,11 @@ fn compute_forwarding_blocked(iptables_v4_failed: bool, firewalld_blocked: bool,
     iptables_v4_failed || firewalld_blocked || unmanaged_foreign_v4
 }
 
-/// Brings the host's firewall in line with Kiri's needs (see the module
-/// documentation), or takes Kiri's part out of it (`Why::Stop`). `rebuild`
-/// builds Kiri's own tables (IPv4, IPv6) again as last built, when a flush
+/// Brings the host's firewall in line with Piri's needs (see the module
+/// documentation), or takes Piri's part out of it (`Why::Stop`). `rebuild`
+/// builds Piri's own tables (IPv4, IPv6) again as last built, when a flush
 /// took them or their forwarding policy changed; it does nothing for a
-/// table Kiri has not built.
+/// table Piri has not built.
 pub fn sync(why: Why, rebuild: impl Fn([bool; 2])) {
     let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let st = guard.get_or_insert_with(State::default);
@@ -480,7 +480,7 @@ pub fn sync(why: Why, rebuild: impl Fn([bool; 2])) {
             }
         }
         if rules.failed() {
-            warnings.push(format!("{tool}: Kiri could not add its rules to the filter table, whose FORWARD chain drops the traffic of Kiri's containers; see the engine log"));
+            warnings.push(format!("{tool}: Piri could not add its rules to the filter table, whose FORWARD chain drops the traffic of Piri's containers; see the engine log"));
         }
         // iptables-legacy: in x_tables, which only the program reads, and
         // which makes no nf_tables event.
@@ -509,13 +509,13 @@ pub fn sync(why: Why, rebuild: impl Fn([bool; 2])) {
             }
         }
         if rules.failed() {
-            warnings.push(format!("{tool}-legacy: Kiri could not add its rules to the filter table, whose FORWARD chain drops the traffic of Kiri's containers; see the engine log"));
+            warnings.push(format!("{tool}-legacy: Piri could not add its rules to the filter table, whose FORWARD chain drops the traffic of Piri's containers; see the engine log"));
         }
     }
     firewalld(st, hook.firewalld, hook.firewalld_policies, why, &mut warnings);
     let mut unmanaged_foreign_v4 = false;
     for (family, table, chain) in &hook.foreign {
-        // Already let through (a rule naming Kiri's bridges).
+        // Already let through (a rule naming Piri's bridges).
         if netlink::rules_with(*family, table, chain, b"kiri").unwrap_or(0) > 0 {
             continue;
         }
@@ -534,11 +534,11 @@ pub fn sync(why: Why, rebuild: impl Fn([bool; 2])) {
     let blocked_changed = st.forwarding_blocked != new_blocked;
     st.forwarding_blocked = new_blocked;
     // A flush of the whole ruleset (nftables.service starting or
-    // reloading) took Kiri's own tables. The IPv6 one is there only with an
+    // reloading) took Piri's own tables. The IPv6 one is there only with an
     // IPv6 network, which `rebuild` knows.
     let gone = [why == Why::Event && !hook.kiri[0], why == Why::Event && !hook.kiri[1]];
     if gone[0] {
-        eprintln!("kiri-init: Kiri's nftables table was removed (a flush of the whole ruleset?); building it again");
+        eprintln!("kiri-init: Piri's nftables table was removed (a flush of the whole ruleset?); building it again");
     }
     write_warnings(st, warnings.join("\n"));
     drop(guard);
@@ -547,7 +547,7 @@ pub fn sync(why: Why, rebuild: impl Fn([bool; 2])) {
     }
 }
 
-/// Brings Kiri's rules in iptables' filter table (`listing`, or listed
+/// Brings Piri's rules in iptables' filter table (`listing`, or listed
 /// now) in line with `target` and `input`; see `iptables_changes`.
 /// Returns `(forward_rules, all_succeeded)`.
 fn iptables_sync(tool: &Path, listing: Option<&str>, target: Option<&'static str>, input: InputAllow) -> (Rules, bool) {
@@ -560,7 +560,7 @@ fn iptables_sync(tool: &Path, listing: Option<&str>, target: Option<&'static str
                 &listed
             }
             None => {
-                eprintln!("kiri-init: {} cannot list the filter table, so Kiri's containers may not pass the host's firewall", tool.display());
+                eprintln!("kiri-init: {} cannot list the filter table, so Piri's containers may not pass the host's firewall", tool.display());
                 return (target.map_or(Rules::None, Rules::Failed), false);
             }
         },
@@ -572,16 +572,16 @@ fn iptables_sync(tool: &Path, listing: Option<&str>, target: Option<&'static str
     }
     let r = match (target, ok) {
         (Some(t), true) => {
-            eprintln!("kiri-init: the host's firewall drops forwarded traffic: Kiri's containers pass it by rules in iptables' {t} chain ({})", tool.display());
+            eprintln!("kiri-init: the host's firewall drops forwarded traffic: Piri's containers pass it by rules in iptables' {t} chain ({})", tool.display());
             Rules::In(t)
         }
         (Some(t), false) => {
-            eprintln!("kiri-init: {} rules for Kiri's containers could not be added to {t}", tool.display());
+            eprintln!("kiri-init: {} rules for Piri's containers could not be added to {t}", tool.display());
             Rules::Failed(t)
         }
         (None, ok) => {
             if !ok {
-                eprintln!("kiri-init: {} rules for Kiri's containers could not all be removed", tool.display());
+                eprintln!("kiri-init: {} rules for Piri's containers could not all be removed", tool.display());
             }
             Rules::None
         }
@@ -589,15 +589,15 @@ fn iptables_sync(tool: &Path, listing: Option<&str>, target: Option<&'static str
     (r, ok)
 }
 
-/// Brings Kiri's rules in `iptables-nft`'s `filter` table of `family` in line
+/// Brings Piri's rules in `iptables-nft`'s `filter` table of `family` in line
 /// directly over `NETLINK_NETFILTER` when no `iptables` binary is installed
-/// (such as Kiri Linux on WSL 2) or when `iptables` cannot update `nf_tables`.
+/// (such as Piri Linux on WSL 2) or when `iptables` cannot update `nf_tables`.
 fn nft_filter_sync(family: u8, tool: &str, target: Option<&'static str>, input: InputAllow) -> (Rules, bool) {
     match netlink::sync_filter_rules(family, target, input.is_some(), input.mirror_port()) {
         Ok(()) => {
             let r = match target {
                 Some(t) => {
-                    eprintln!("kiri-init: the host's firewall drops forwarded traffic: Kiri's containers pass it by rules in {tool}' {t} chain (nf_tables)");
+                    eprintln!("kiri-init: the host's firewall drops forwarded traffic: Piri's containers pass it by rules in {tool}' {t} chain (nf_tables)");
                     Rules::In(t)
                 }
                 None => Rules::None,
@@ -606,9 +606,9 @@ fn nft_filter_sync(family: u8, tool: &str, target: Option<&'static str>, input: 
         }
         Err(e) => {
             if let Some(t) = target {
-                eprintln!("kiri-init: rules for Kiri's containers could not be added to {tool}' {t} chain via nf_tables: {e}");
+                eprintln!("kiri-init: rules for Piri's containers could not be added to {tool}' {t} chain via nf_tables: {e}");
             } else if input.is_some() {
-                eprintln!("kiri-init: INPUT rules for Kiri's containers could not be added to {tool}' INPUT chain via nf_tables: {e}");
+                eprintln!("kiri-init: INPUT rules for Piri's containers could not be added to {tool}' INPUT chain via nf_tables: {e}");
             }
             (target.map_or(Rules::None, Rules::Failed), false)
         }
@@ -679,22 +679,22 @@ fn configure_firewalld(cmd: &Path, policies_hook: bool) -> (Rules, bool) {
     match firewall_cmd_out(cmd, &[&add_arg, "--add-interface=kiri+"]) {
         Ok(_) => {
             let blocked = policies_hook && (!zone_ready || !policy_ready);
-            eprintln!("kiri-init: firewalld runs: Kiri's bridges (kiri+) are in its {target_zone} zone until the engine stops");
+            eprintln!("kiri-init: firewalld runs: Piri's bridges (kiri+) are in its {target_zone} zone until the engine stops");
             (Rules::In(target_zone), blocked)
         }
         Err(why) if why.contains("ZONE_CONFLICT") => {
-            eprintln!("kiri-init: firewalld runs, and Kiri's bridges (kiri+) are in a zone of the administrator's already, which decides what Kiri's containers may reach");
+            eprintln!("kiri-init: firewalld runs, and Piri's bridges (kiri+) are in a zone of the administrator's already, which decides what Piri's containers may reach");
             let blocked = policies_hook && netlink::rules_with(NFPROTO_INET, "firewalld", "filter_FORWARD_POLICIES", b"kiri").unwrap_or(0) == 0;
             (Rules::None, blocked)
         }
         Err(why) => {
-            eprintln!("kiri-init: firewalld runs, but Kiri's bridges could not be put in its {target_zone} zone: {why}");
+            eprintln!("kiri-init: firewalld runs, but Piri's bridges could not be put in its {target_zone} zone: {why}");
             (Rules::Failed(target_zone), true)
         }
     }
 }
 
-/// Puts Kiri's bridges into firewalld's `kiri` zone (plus `kiri-forwarding`
+/// Puts Piri's bridges into firewalld's `kiri` zone (plus `kiri-forwarding`
 /// policy when supported, falling back to `trusted` on older installations),
 /// runtime interface attachment only, once per firewalld run.
 fn firewalld(st: &mut State, seen: Option<u64>, policies_hook: bool, why: Why, warnings: &mut Vec<String>) {
@@ -708,7 +708,7 @@ fn firewalld(st: &mut State, seen: Option<u64>, policies_hook: bool, why: Why, w
         st.firewalld_seen = seen;
         match sbin("firewall-cmd") {
             None => {
-                eprintln!("kiri-init: firewalld runs, but there is no firewall-cmd to put Kiri's bridges in a Kiri zone");
+                eprintln!("kiri-init: firewalld runs, but there is no firewall-cmd to put Piri's bridges in a Piri zone");
                 st.firewalld = Rules::Failed(ZONE_KIRI);
                 st.firewalld_blocked = true;
             }
@@ -720,13 +720,13 @@ fn firewalld(st: &mut State, seen: Option<u64>, policies_hook: bool, why: Why, w
         }
     }
     if st.firewalld.failed() {
-        warnings.push("firewalld: Kiri could not put its bridges (kiri+) in a firewalld zone, so firewalld may reject its containers' traffic; see the engine log".into());
+        warnings.push("firewalld: Piri could not put its bridges (kiri+) in a firewalld zone, so firewalld may reject its containers' traffic; see the engine log".into());
     } else if st.firewalld_blocked {
-        warnings.push("firewalld: Kiri could not install an ingress forwarding policy for kiri+, so published ports will be relayed in user space".into());
+        warnings.push("firewalld: Piri could not install an ingress forwarding policy for kiri+, so published ports will be relayed in user space".into());
     }
 }
 
-/// The engine stopping: Kiri's rules out of iptables (where it put them)
+/// The engine stopping: Piri's rules out of iptables (where it put them)
 /// and its bridges out of firewalld's zone, unless the administrator put
 /// them there for good (the permanent configuration).
 fn stop(st: &mut State) {
@@ -736,7 +736,7 @@ fn stop(st: &mut State) {
                 iptables_sync(&path, None, None, InputAllow::None);
             }
             if let Err(e) = netlink::sync_filter_rules(family, None, false, None) {
-                eprintln!("kiri-init: {tool} rules for Kiri's containers could not all be removed via nf_tables: {e}");
+                eprintln!("kiri-init: {tool} rules for Piri's containers could not all be removed via nf_tables: {e}");
             }
         }
         st.iptables[0][i] = Rules::None;
@@ -755,7 +755,7 @@ fn stop(st: &mut State) {
     {
         let kept = run(&cmd, &["--permanent", &format!("--zone={zone}"), "--query-interface=kiri+"]).is_some_and(|o| o.trim() == "yes");
         if !kept && run(&cmd, &[&format!("--zone={zone}"), "--remove-interface=kiri+"]).is_none() {
-            eprintln!("kiri-init: Kiri's bridges could not be taken out of firewalld's {zone} zone");
+            eprintln!("kiri-init: Piri's bridges could not be taken out of firewalld's {zone} zone");
         }
     }
     st.firewalld = Rules::None;
@@ -826,10 +826,10 @@ mod tests {
     #[test]
     fn kiri_rules_accept_only_kiris_own_traffic() {
         let [out, replies, into] = kiri_rules();
-        // New connections out of Kiri's bridges to any non-Kiri interface (VPNs, secondary NICs, WAN), replies anywhere.
+        // New connections out of Piri's bridges to any non-Kiri interface (VPNs, secondary NICs, WAN), replies anywhere.
         assert_eq!(out.join(" "), "-i kiri+ ! -o kiri+ -m comment --comment kiri -j ACCEPT");
         assert_eq!(replies.join(" "), "-i kiri+ -m conntrack --ctstate RELATED,ESTABLISHED -m comment --comment kiri -j ACCEPT");
-        // Into Kiri's bridges, where Kiri's forward chain judges.
+        // Into Piri's bridges, where Piri's forward chain judges.
         assert_eq!(into.join(" "), "-o kiri+ -m comment --comment kiri -j ACCEPT");
     }
 
@@ -857,7 +857,7 @@ mod tests {
     fn with_docker_the_rules_stay_in_docker_user() {
         let chains = [chain(2, "filter", "FORWARD", Some(2), Some(0)), chain(2, "filter", "DOCKER-USER", None, None)];
         assert_eq!(read_hook(&chains).iptables, [Some("DOCKER-USER"), None]);
-        // Docker's chain is used even while FORWARD accepts (Docker started after Kiri turned forwarding on).
+        // Docker's chain is used even while FORWARD accepts (Docker started after Piri turned forwarding on).
         let chains = [chain(2, "filter", "FORWARD", Some(2), Some(1)), chain(2, "filter", "DOCKER-USER", None, None)];
         assert_eq!(read_hook(&chains).iptables, [Some("DOCKER-USER"), None]);
     }
@@ -949,7 +949,7 @@ mod tests {
     }
 
     /// Under `INPUT` `DROP` (e.g. UFW on CachyOS/Ubuntu, #1069), IPv4 `INPUT`
-    /// allows Kiri's build image mirror (`tcp --dport <mirror_port>` from `kiri+`)
+    /// allows Piri's build image mirror (`tcp --dport <mirror_port>` from `kiri+`)
     /// alongside DNS (UDP/TCP 53) so BuildKit inside `kiri-build` receives fast
     /// `404` responses instead of hitting 30 s `net.Dialer` timeouts per request,
     /// rotates cleanly if `mirror-port` changes, and cleans up on stop.
@@ -1100,7 +1100,7 @@ mod tests {
             })
             .unwrap();
 
-            // Attach two containers on kiri7 (10.89.7.1/24) and install Kiri's ip kiri NAT/forward table.
+            // Attach two containers on kiri7 (10.89.7.1/24) and install Piri's ip kiri NAT/forward table.
             let mut bridges = net::Bridges::default();
             net::attach_container(&mut bridges, "kiri7", "kv7a", c1_pid, None, [10, 89, 7, 2], 24, [10, 89, 7, 1], None, None, net::Plug::default()).unwrap();
             net::attach_container(&mut bridges, "kiri7", "kv7b", c2_pid, None, [10, 89, 7, 3], 24, [10, 89, 7, 1], None, None, net::Plug::default()).unwrap();
@@ -1150,7 +1150,7 @@ mod tests {
             let gw_mirror_alt_addr = SocketAddr::from(([10, 89, 7, 1], 47_399));
             let gw_other_addr = SocketAddr::from(([10, 89, 7, 1], 19_999));
 
-            // Before `firewall::sync`: egress, gateway DNS, and Kiri's build mirror port are all dropped!
+            // Before `firewall::sync`: egress, gateway DNS, and Piri's build mirror port are all dropped!
             assert!(
                 netlink::in_netns(&c1_ns, || TcpStream::connect_timeout(&up_addr, Duration::from_millis(150))).is_err(),
                 "egress must be dropped before firewall::sync"
@@ -1171,7 +1171,7 @@ mod tests {
             let mut dbuf = [0u8; 16];
             assert!(gw_dns_udp.recv_from(&mut dbuf).is_err(), "gateway UDP 53 must be dropped under INPUT DROP before sync");
 
-            // Sync with no iptables binary: Kiri installs rules directly via NETLINK_NETFILTER.
+            // Sync with no iptables binary: Piri installs rules directly via NETLINK_NETFILTER.
             sync(Why::Start, |_| {});
             assert!(!forwarding_blocked(), "forwarding must not be marked blocked after netlink filter sync");
             assert_eq!(netlink::rules_with(NFPROTO_IPV4, "filter", DOCKER_USER, b"kiri\0").unwrap(), 3);
@@ -1273,7 +1273,7 @@ mod tests {
             assert_eq!(netlink::rules_with(NFPROTO_IPV4, "filter", DOCKER_USER, b"kiri\0").unwrap(), 3);
             assert_eq!(netlink::rules_with(NFPROTO_IPV4, "filter", INPUT, b"kiri\0").unwrap(), 3);
 
-            // 5) `Why::Stop` removes every Kiri rule from DOCKER-USER and INPUT, and forwarding is dropped again.
+            // 5) `Why::Stop` removes every Piri rule from DOCKER-USER and INPUT, and forwarding is dropped again.
             drop(c1_to_c2);
             drop(c2_peer);
             drop(c1_to_up);

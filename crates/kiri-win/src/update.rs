@@ -53,7 +53,7 @@ const FEED: &str = "https://github.com/mehrtat/kiri/releases/latest/download/lat
 #[cfg(target_arch = "aarch64")]
 const FEED: &str = "https://github.com/mehrtat/kiri/releases/latest/download/latest-windows-arm64.json";
 // This fork's releases, not upstream's download.runkiri.com: an upstream
-// installer would replace the fork's Kiri with one that lacks its changes.
+// installer would replace the fork's Piri with one that lacks its changes.
 // The feed and the MSI must both be under RELEASE_PATH on DEFAULT_HOST.
 const DEFAULT_HOST: &str = "github.com";
 const RELEASE_PATH: &str = "mehrtat/kiri/releases/";
@@ -61,7 +61,7 @@ const RELEASES_URL: &str = "https://github.com/mehrtat/kiri/releases/latest";
 /// The biggest download accepted (the MSI is about 55 MB).
 #[cfg(windows)]
 const MAX_DOWNLOAD: u64 = 2 << 30;
-/// installer/windows/kiri.wxs's UpgradeCode: what makes an MSI a Kiri one.
+/// installer/windows/kiri.wxs's UpgradeCode: what makes an MSI a Piri one.
 #[cfg(windows)]
 const UPGRADE_CODE: &str = "{7C2E4B9A-5D13-4F8E-9B6A-0E1D3C5A7F21}";
 #[cfg(windows)]
@@ -703,7 +703,7 @@ fn verify_msi_trust(msi_path: &Path, msi_file: &std::fs::File, release: &Release
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 format!(
-                    "the update MSI signer ({}) does not match this Kiri installation ({})",
+                    "the update MSI signer ({}) does not match this Piri installation ({})",
                     msi_signer.display_name, exe_signer.display_name
                 ),
             ));
@@ -718,7 +718,7 @@ fn verify_msi_trust(msi_path: &Path, msi_file: &std::fs::File, release: &Release
     Err(io::Error::new(
         io::ErrorKind::PermissionDenied,
         format!(
-            "cannot verify update authenticity on an unsigned Kiri build; download the latest release from {RELEASES_URL}"
+            "cannot verify update authenticity on an unsigned Piri build; download the latest release from {RELEASES_URL}"
         ),
     ))
 }
@@ -729,7 +729,7 @@ fn verify_msi_trust(msi_path: &Path, msi_file: &std::fs::File, release: &Release
 #[cfg(windows)]
 pub fn download(release: &Release, progress: &mut dyn FnMut(u64, Option<u64>), cancel: &AtomicBool) -> io::Result<()> {
     if !newer(&release.version, CURRENT) {
-        return Err(io::Error::other(format!("Kiri {} is not newer than this {CURRENT}", release.version)));
+        return Err(io::Error::other(format!("Piri {} is not newer than this {CURRENT}", release.version)));
     }
     if !valid_sha256_hex(&release.sha256) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "update feed has an invalid SHA-256 digest"));
@@ -743,7 +743,7 @@ pub fn download(release: &Release, progress: &mut dyn FnMut(u64, Option<u64>), c
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!(
-                "cannot verify update authenticity on an unsigned Kiri build; download the latest release from {RELEASES_URL}"
+                "cannot verify update authenticity on an unsigned Piri build; download the latest release from {RELEASES_URL}"
             ),
         ));
     }
@@ -804,7 +804,7 @@ fn fetch_and_check(release: &Release, dir: &Path, progress: &mut dyn FnMut(u64, 
         let locked = open_locked_read(&part)?;
         let got = locked.metadata()?.len();
         if got > MAX_DOWNLOAD {
-            return Err(io::Error::other("the update is larger than any Kiri release"));
+            return Err(io::Error::other("the update is larger than any Piri release"));
         }
         progress(got, Some(total.unwrap_or(got)));
         let sum = sha256_of_file(&locked)?;
@@ -912,7 +912,7 @@ pub fn install_staged() -> io::Result<String> {
             .spawn()
     };
     spawn(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB).or_else(|_| spawn(CREATE_NO_WINDOW))?;
-    crate::serve::log(&format!("update: installing Kiri {version} after quit"));
+    crate::serve::log(&format!("update: installing Piri {version} after quit"));
     Ok(version)
 }
 
@@ -921,7 +921,7 @@ pub fn install_staged() -> io::Result<String> {
 /// binary). Running containers stop; those with a restart policy start again.
 #[cfg(windows)]
 pub fn restart_engine() -> io::Result<()> {
-    let distro = crate::setup::saved_distro().ok_or_else(|| io::Error::other("Kiri's Linux is not set up"))?;
+    let distro = crate::setup::saved_distro().ok_or_else(|| io::Error::other("Piri's Linux is not set up"))?;
     let script = if distro == crate::setup::KIRI_DISTRO {
         format!("( {} ) >/dev/null || exit 1; pkill -f '/usr/local/bin/[k]iri bridge'; /usr/local/bin/kiri-start --restart", crate::wslsync::sync_script(&dir(), "", true))
     } else {
@@ -954,25 +954,25 @@ pub fn restart_engine() -> io::Result<()> {
     }))
 }
 
-/// Whether `msi` is a Kiri installer of the version `promised`, newer than
+/// Whether `msi` is a Piri installer of the version `promised`, newer than
 /// this build.
 #[cfg(windows)]
 fn check(msi: &Path, promised: &str) -> io::Result<()> {
     let upgrade = msi_property(msi, "UpgradeCode")?;
     if !upgrade.trim().eq_ignore_ascii_case(UPGRADE_CODE) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "the update is not a Kiri installer"));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "the update is not a Piri installer"));
     }
     let template = msi_template(msi)?;
     if !platform_matches(&template, crate::win::BUILD_ARCH) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("the update is Kiri for {}, not for this {} Kiri", template.split(';').next().unwrap_or("another platform"), crate::win::BUILD_ARCH)));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("the update is Piri for {}, not for this {} Piri", template.split(';').next().unwrap_or("another platform"), crate::win::BUILD_ARCH)));
     }
     let version = msi_property(msi, "ProductVersion")?;
     let (version, promised) = (version.trim(), promised.trim_start_matches('v'));
     if version != promised {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("the update is Kiri {version}, but the feed promised {promised}")));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("the update is Piri {version}, but the feed promised {promised}")));
     }
     if !newer(version, CURRENT) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("the update is Kiri {version}, which is not newer than this {CURRENT}")));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("the update is Piri {version}, which is not newer than this {CURRENT}")));
     }
     Ok(())
 }
@@ -1106,7 +1106,7 @@ pub fn check_now(manual: bool) {
 fn feed_check(manual: bool) {
     if CURRENT.contains("-dev") {
         if manual {
-            emit(notice("ok", &trf("Kiri {version} is a test build: it doesn't update itself", &[("version", &CURRENT)])));
+            emit(notice("ok", &trf("Piri {version} is a test build: it doesn't update itself", &[("version", &CURRENT)])));
         }
         update_state("test", None, None);
         return;
@@ -1128,7 +1128,7 @@ fn feed_check(manual: bool) {
         Ok(r) => {
             update_state("uptodate", None, None);
             if manual {
-                emit(notice("ok", &trf("Kiri {version} is the newest version", &[("version", &CURRENT)])));
+                emit(notice("ok", &trf("Piri {version} is the newest version", &[("version", &CURRENT)])));
             }
             crate::announce::after_update(r);
         }
@@ -1194,7 +1194,7 @@ pub fn sync_engine() -> io::Result<bool> {
     if !dir().join("kiri").is_file() || !dir().join("kiri-init").is_file() {
         return Ok(false);
     }
-    let distro = crate::setup::saved_distro().ok_or_else(|| io::Error::other("Kiri's Linux is not set up"))?;
+    let distro = crate::setup::saved_distro().ok_or_else(|| io::Error::other("Piri's Linux is not set up"))?;
     let script = crate::wslsync::sync_script(&dir(), "", distro == crate::setup::KIRI_DISTRO);
     let mut cmd = crate::win::tool("wsl.exe");
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, CREATE_NO_WINDOW);
@@ -1283,7 +1283,7 @@ pub fn catch_up_engine() {
         engine_version,
         |v| newer(CURRENT, v),
         |v| {
-            crate::serve::log(&format!("update: the engine runs {v}, this Kiri is {CURRENT}; restarting it"));
+            crate::serve::log(&format!("update: the engine runs {v}, this Piri is {CURRENT}; restarting it"));
             emit(json!({"type": "state", "state": "booting"}).to_string());
             restart_and_report();
         },
@@ -1392,7 +1392,7 @@ mod tests {
         assert!(super::allowed_feed_url("https://evil.example/latest.json", false).is_err());
         assert!(super::allowed_feed_url(super::FEED, false).is_ok());
         // Upstream's feed and another repository's releases would install a
-        // Kiri without this fork's changes (or anyone's MSI).
+        // Piri without this fork's changes (or anyone's MSI).
         for bad in [
             "https://download.runkiri.com/latest-windows-x86_64.json",
             "https://github.com/libracoder/kiri/releases/latest/download/latest-windows-x86_64.json",

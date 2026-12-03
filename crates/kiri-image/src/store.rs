@@ -13,7 +13,7 @@
 //! file over it, so a reader sees the old index or the new one, never a mix.
 //! A change reads the index and writes it back with the lock held, so two
 //! pulls or builds finishing together cannot lose each other's image. An
-//! index that does not parse (written by an older Kiri, or damaged) is moved
+//! index that does not parse (written by an older Piri, or damaged) is moved
 //! aside as `images.json.corrupt-*` and what can be read from it is kept.
 
 use std::fs::{self, File};
@@ -124,7 +124,7 @@ impl Image {
 
     /// Every blob digest this image record owns in the store: its config,
     /// its layers, and (when pulled from a registry) its raw manifest and
-    /// multi-arch index blobs so Kiri's build mirror can serve exact
+    /// multi-arch index blobs so Piri's build mirror can serve exact
     /// digest-verified bytes.
     pub fn referenced_digests(&self) -> impl Iterator<Item = &str> {
         let manifest = (self.digest != self.config_digest).then_some(self.digest.as_str());

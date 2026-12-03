@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  Kiri for Windows: a per-user MSI around the bundle `cargo xtask windows`
+  Piri for Windows: a per-user MSI around the bundle `cargo xtask windows`
   builds (target/kiri-windows-x86_64). It lays the bundle in %LOCALAPPDATA%\Kiri,
   the folder kiri-win.exe uses anyway, adds a Start menu entry and an
-  Apps & features row, and opens Kiri at the end: Kiri's own first-run setup
+  Apps & features row, and opens Piri at the end: Piri's own first-run setup
   then installs WSL if needed, imports the engine, and puts the docker CLI on
   PATH, per user, with no administrator rights. Removing it runs
   kiri.ps1 -Uninstall -IfSetUp (engine out of WSL, PATH and docker context
@@ -30,8 +30,10 @@
   <?ifndef Bundle ?><?define Bundle = "..\..\target\kiri-windows-x86_64" ?><?endif?>
   <!-- What the install takes on disk, as the ready page says it: xtask measures the bundle. -->
   <?ifndef Size ?><?define Size = "" ?><?endif?>
-  <?define Name = "Kiri" ?>
-  <?define Manufacturer = "Kiri" ?>
+  <?define Name = "Piri" ?>
+  <?define Manufacturer = "Piri" ?>
+  <!-- What the files and the registry keep calling it: %LOCALAPPDATA%\Kiri and HKCU\Software\Kiri are paths the app and its scripts read. -->
+  <?define Dir = "Kiri" ?>
   <?define Url = "https://runkiri.com" ?>
   <?define Description = "Tiny, fast container runtime" ?>
   <?define Keywords = "containers, docker, wsl, runtime" ?>
@@ -41,7 +43,7 @@
     The x64 and arm64 MSIs share it, on purpose: both install the same files
     into the same %LOCALAPPDATA%\Kiri with the same HKCU keys and component
     GUIDs, so two products side by side would fight over one folder. Shared,
-    the arm64 MSI replaces an x64 Kiri put on an Arm PC by mistake (as a
+    the arm64 MSI replaces an x64 Piri put on an Arm PC by mistake (as a
     major upgrade, AllowSameVersionUpgrades even at the same version), and
     the reverse. kiri-win's updater checks the MSI's platform as well as
     this code, and reads its own feed per architecture, so an update never
@@ -75,9 +77,9 @@
     <Property Id="ARPCONTACT" Value="$(Manufacturer)" />
     <Property Id="ARPCOMMENTS" Value="$(Description)" />
     <!--
-      The folder tree util:RemoveFolderEx deletes on uninstall: Kiri's own
+      The folder tree util:RemoveFolderEx deletes on uninstall: Piri's own
       %LOCALAPPDATA%\Kiri, with what the app wrote there (setup.json, logs,
-      the WebView2 cache, and wsl\kiri\ext4.vhdx, the Kiri Linux distro's
+      the WebView2 cache, and wsl\kiri\ext4.vhdx, the Piri Linux distro's
       disk, which kiri.ps1 unregisters first). The registry value goes into
       KIRIDIR_FOUND and is copied to KIRIDIR only when this product is
       already installed and not being replaced: in a major upgrade
@@ -87,16 +89,16 @@
       tampered registry, or KIRIDIR given on the command line) is blanked.
     -->
     <Property Id="KIRIDIR_FOUND">
-      <RegistrySearch Root="HKCU" Key="Software\$(Manufacturer)" Name="InstallDir" Type="raw" />
+      <RegistrySearch Root="HKCU" Key="Software\$(Dir)" Name="InstallDir" Type="raw" />
     </Property>
     <Property Id="KIRIDIR" Secure="yes" />
-    <SetProperty Id="KIRIDIR_HOME" Value="[LocalAppDataFolder]$(Name)\" After="AppSearch" Sequence="execute" />
+    <SetProperty Id="KIRIDIR_HOME" Value="[LocalAppDataFolder]$(Dir)\" After="AppSearch" Sequence="execute" />
     <SetProperty Id="KIRIDIR" Value="[KIRIDIR_FOUND]" After="SetKIRIDIR_HOME" Sequence="execute" Condition="Installed AND NOT UPGRADINGPRODUCTCODE" />
     <SetProperty Id="KIRIDIR" Action="ResetKIRIDIR" Value="{}" After="SetKIRIDIR" Sequence="execute" Condition="NOT (KIRIDIR ~= KIRIDIR_HOME)" />
 
     <!-- %LOCALAPPDATA%\Kiri: kiri-win.exe keeps setup.json, logs and the WebView2 cache here too. -->
     <StandardDirectory Id="LocalAppDataFolder">
-      <Directory Id="INSTALLFOLDER" Name="$(Name)">
+      <Directory Id="INSTALLFOLDER" Name="$(Dir)">
         <Directory Id="BinFolder" Name="bin">
           <Directory Id="PluginsFolder" Name="cli-plugins" />
         </Directory>
@@ -112,8 +114,8 @@
     -->
     <ComponentGroup Id="KiriComponents">
       <Component Id="KiriApp" Directory="INSTALLFOLDER" Guid="2B7D9F41-6A3C-4E85-B1D2-8C4F6A0E3B57">
-        <RegistryValue Root="HKCU" Key="Software\$(Manufacturer)" Name="InstallDir" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
-        <RegistryValue Root="HKCU" Key="Software\$(Manufacturer)" Name="Version" Type="string" Value="$(Version)" />
+        <RegistryValue Root="HKCU" Key="Software\$(Dir)" Name="InstallDir" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\$(Dir)" Name="Version" Type="string" Value="$(Version)" />
         <File Id="KiriWinExe" Source="$(Bundle)\kiri-win.exe" />
         <File Id="KiriEngine" Source="$(Bundle)\kiri" />
         <File Id="KiriInit" Source="$(Bundle)\kiri-init" />
@@ -139,14 +141,14 @@
         <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
       </Component>
       <Component Id="KiriDockerCli" Directory="BinFolder" Guid="9E5A1C73-0B2D-4F6E-A8C1-3D7B5E9F2A64">
-        <RegistryValue Root="HKCU" Key="Software\$(Manufacturer)" Name="Bin" Type="string" Value="[BinFolder]" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\$(Dir)" Name="Bin" Type="string" Value="[BinFolder]" KeyPath="yes" />
         <File Id="DockerExe" Source="$(Bundle)\bin\docker.exe" />
         <!-- `kiri` in PowerShell, cmd and Git Bash (crates/kiri/src/wsl.rs). -->
         <File Id="KiriCliExe" Source="$(Bundle)\bin\kiri.exe" />
         <RemoveFolder Id="RemoveBinFolder" Directory="BinFolder" On="uninstall" />
       </Component>
       <Component Id="KiriDockerPlugins" Directory="PluginsFolder" Guid="4F8B2D16-7C9E-4A3B-9D5F-1E6C8A0B4D72">
-        <RegistryValue Root="HKCU" Key="Software\$(Manufacturer)" Name="Plugins" Type="string" Value="[PluginsFolder]" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\$(Dir)" Name="Plugins" Type="string" Value="[PluginsFolder]" KeyPath="yes" />
         <File Id="ComposeExe" Source="$(Bundle)\bin\cli-plugins\docker-compose.exe" />
         <File Id="BuildxExe" Source="$(Bundle)\bin\cli-plugins\docker-buildx.exe" />
         <RemoveFolder Id="RemovePluginsFolder" Directory="PluginsFolder" On="uninstall" />
@@ -157,7 +159,7 @@
       <ComponentGroupRef Id="KiriComponents" />
     </Feature>
 
-    <!-- A running Kiri is closed before its files are replaced or removed. -->
+    <!-- A running Piri is closed before its files are replaced or removed. -->
     <util:CloseApplication Id="CloseKiriWin" Target="kiri-win.exe" CloseMessage="yes" TerminateProcess="1" RebootPrompt="no" />
 
     <!--
@@ -180,7 +182,7 @@
     </InstallExecuteSequence>
 
     <!--
-      The pages, as drawn in the Kiri Installer Windows design: Welcome,
+      The pages, as drawn in the Piri Installer Windows design: Welcome,
       licence, ready, progress, done. All but the ready page are stock
       WixUI dialogs. It is WixUI_InstallDir without its folder page:
       kiri-win runs from %LOCALAPPDATA%\Kiri and nowhere else, so the
@@ -235,7 +237,7 @@
       <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg" />
       <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg" />
 
-      <!-- The last page offers to launch Kiri, which runs first-run setup. -->
+      <!-- The last page offers to launch Piri, which runs first-run setup. -->
       <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchKiri"
                Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
 

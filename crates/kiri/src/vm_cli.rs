@@ -15,7 +15,7 @@ use crate::client;
 use crate::daemon::engine;
 
 const USAGE: &str = "\
-usage: kiri vm [status]                      VM networking settings and running state
+usage: piri vm [status]                      VM networking settings and running state
        kiri vm set --shared-nat on|off       toggle macOS shared NAT (InternetSharing) in vm.json";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -113,7 +113,7 @@ fn format_status(configured: Option<bool>, env_override: Option<bool>, path: &Pa
             };
             out.push_str(&format!("running VM: {detail}"));
             if running_nat != effective {
-                out.push_str(&format!(" — restart Kiri to apply shared NAT {}", on_off(effective)));
+                out.push_str(&format!(" — restart Piri to apply shared NAT {}", on_off(effective)));
             }
             out.push('\n');
         } else {
@@ -233,7 +233,7 @@ mod tests {
             Some(&json!({"KiriVmAwake": true, "KiriVmUplink": {"mode": "dhcp"}})),
         );
         assert!(off.contains("shared NAT: off\n"), "{off}");
-        assert!(off.contains("restart Kiri to apply shared NAT off"), "{off}");
+        assert!(off.contains("restart Piri to apply shared NAT off"), "{off}");
 
         let aligned = format_status(
             Some(false),
@@ -242,7 +242,7 @@ mod tests {
             Some(&json!({"KiriVmAwake": true, "KiriVmUplink": {"mode": "host-egress"}})),
         );
         assert!(aligned.contains("host egress over vsock (shared NAT off)\n"), "{aligned}");
-        assert!(!aligned.contains("restart Kiri"), "{aligned}");
+        assert!(!aligned.contains("restart Piri"), "{aligned}");
 
         let overridden = format_status(Some(true), Some(false), path, None);
         assert!(overridden.contains("shared NAT: off (set by KIRI_SHARED_NAT)"), "{overridden}");

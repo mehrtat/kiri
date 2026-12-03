@@ -1,5 +1,5 @@
 #!/bin/sh
-# Kiri on Windows: run inside a WSL2 distro, as root, from the directory that
+# Piri on Windows: run inside a WSL2 distro, as root, from the directory that
 # holds the Linux build (cargo xtask windows; x86-64, or arm64 with --arch arm64):
 #   wsl -d Ubuntu -u root sh ./install.sh [--with-docker-cli]
 # Containers run on WSL2's Linux kernel. The daemon serves its unix socket
@@ -59,7 +59,7 @@ if [ -d "${KIRI_SYSTEMD_DIR:-$root/run/systemd/system}" ]; then
   {
     cat <<'UNIT'
 [Unit]
-Description=Kiri container engine
+Description=Piri container engine
 Documentation=https://runkiri.com
 After=network-online.target docker.service
 Wants=network-online.target
@@ -94,7 +94,7 @@ UNIT
   systemctl enable kiri
   systemctl restart kiri
 else
-  # No systemd in this distro: start Kiri when WSL boots it.
+  # No systemd in this distro: start Piri when WSL boots it.
   mkdir -p "$root/run/kiri" "$root/var/lib/kiri-daemon" "$root/etc"
   chmod 755 "$root/run/kiri"
   chmod 700 "$root/var/lib/kiri-daemon"
@@ -115,4 +115,4 @@ if [ "$with_cli" = 1 ]; then
   fi
 fi
 
-echo "Kiri runs in WSL on /run/kiri/docker.sock"
+echo "Piri runs in WSL on /run/kiri/docker.sock"

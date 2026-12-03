@@ -561,7 +561,7 @@ pub fn add_address(nl: &mut Netlink, index: i32, addr: [u8; 4], prefix: u8) -> i
 
 /// An IPv6 address, usable at once: no duplicate address detection, which
 /// would leave it tentative (not usable as a source) for about a second.
-/// Kiri hands out every address on its networks, so none can be taken.
+/// Piri hands out every address on its networks, so none can be taken.
 pub fn add_address6_msg(index: i32, addr: [u8; 16], prefix: u8) -> Msg {
     const IFA_F_NODAD: u8 = 0x02;
     let mut m = Msg::new(RTM_NEWADDR, NLM_F_ACK | NLM_F_CREATE | NLM_F_EXCL);
@@ -787,7 +787,7 @@ const NFT_MSG_NEWCHAIN: u16 = 3;
 const NFT_MSG_NEWRULE: u16 = 6;
 const NFT_MSG_DELRULE: u16 = 8;
 
-/// The start of a batch that replaces Kiri's table of `family`: add it
+/// The start of a batch that replaces Piri's table of `family`: add it
 /// (nothing happens when it is there already), then delete it, so the rest
 /// of the batch makes it again from nothing. One batch keeps the old table
 /// if anything in it is refused. DESTROYTABLE would do it in one message,
@@ -828,7 +828,7 @@ fn nat_chain(name: &str, hook: u32, priority: i32) -> Msg {
     chain
 }
 
-/// Kiri's container bridges are kiri0, kiri1, … (the daemon names them).
+/// Piri's container bridges are kiri0, kiri1, … (the daemon names them).
 const BRIDGE_PREFIX: &[u8] = b"kiri";
 
 /// Netmask bytes for an IPv4 CIDR prefix length (`0..=32`).
@@ -911,7 +911,7 @@ fn accept_prefix_rule(chain: &str, addr: [u8; 4], prefix: u8, from_bridges: bool
 
 /// `ip daddr <addr> tcp redirect to :<port>`: connections to `addr` (any
 /// port) go to a local listener, which can read the original port back.
-/// With `from_bridges`, only packets arriving on a Kiri bridge match
+/// With `from_bridges`, only packets arriving on a Piri bridge match
 /// (`iifname "kiri*"`): the redirect leads to the host's loopback, which
 /// nothing on the uplink (the LAN, on a Linux host) may reach.
 fn redirect_rule(chain: &str, addr: [u8; 4], port: u16, from_bridges: bool) -> Msg {
@@ -1059,7 +1059,7 @@ const CT_STATUS_DNAT: u32 = 1 << 5;
 /// Without it, anything that can route to the engine (another VM on the
 /// NAT network, a LAN neighbour of a Linux host) reached every container
 /// port, published or not, with ip_forward on. Only traffic headed into a
-/// Kiri bridge is judged: a Linux host's other forwarding stays as it was.
+/// Piri bridge is judged: a Linux host's other forwarding stays as it was.
 ///
 /// Containers on different networks do not reach each other, as Docker's
 /// DOCKER-ISOLATION chains keep them apart: a packet from one bridge is
@@ -1482,7 +1482,7 @@ fn masq6_rule(subnet: [u8; 16], prefix: u8) -> Msg {
     rule
 }
 
-/// Kiri's IPv6 table, for the IPv6 networks `subnets` and (in the VM, when
+/// Piri's IPv6 table, for the IPv6 networks `subnets` and (in the VM, when
 /// `redirect` is true) the `::1` loopback redirect for published ports and
 /// the input guard on `host_port`, rebuilt whole:
 ///
@@ -1562,7 +1562,7 @@ fn build_nat6_batch(subnets: &[([u8; 16], u8)], bridges: &[String], internal: &[
 
 /// The table, in a container's own network namespace, that sends its DNS
 /// for 127.0.0.11:53 to the embedded DNS's socket there. Not `kiri`: an
-/// engine inside the container (Kiri on a "Linux host" in a privileged
+/// engine inside the container (Piri on a "Linux host" in a privileged
 /// container) replaces its own `kiri` table.
 const EMBEDDED_DNS_TABLE: &str = "kiri_dns";
 
@@ -1580,7 +1580,7 @@ const EMBEDDED_DNS_TABLE: &str = "kiri_dns";
 /// The embedded DNS listens on 127.0.0.11's free high ports, so port 53 (UDP
 /// and TCP) stays free for a DNS server of the container's own (dnsmasq,
 /// Pi-hole, CoreDNS bind 0.0.0.0:53), while the container's lookups at
-/// 127.0.0.11:53 still reach Kiri's. Replies are mapped back to port 53 by
+/// 127.0.0.11:53 still reach Piri's. Replies are mapped back to port 53 by
 /// conntrack.
 pub fn redirect_embedded_dns(addr: [u8; 4], udp_port: u16, tcp_port: Option<u16>) -> io::Result<()> {
     let mut nl = Netlink::open(libc::NETLINK_NETFILTER)?;
@@ -1617,7 +1617,7 @@ fn embedded_dns_batch(addr: [u8; 4], udp_port: u16, tcp_port: Option<u16>) -> Ve
 const NLM_F_DUMP: u16 = 0x300;
 
 /// One nf_tables chain of any table, as `chains` lists it: iptables-nft's
-/// (`ip filter FORWARD`), firewalld's, an nftables.conf's, Kiri's own.
+/// (`ip filter FORWARD`), firewalld's, an nftables.conf's, Piri's own.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Chain {
     /// NFPROTO_INET, _IPV4, _IPV6, …
@@ -1633,7 +1633,7 @@ pub struct Chain {
 }
 
 /// Every chain of every nf_tables table, in one dump. A host without a
-/// firewall answers with Kiri's own few.
+/// firewall answers with Piri's own few.
 pub fn chains() -> io::Result<Vec<Chain>> {
     const NFT_MSG_GETCHAIN: u16 = 4;
     let mut nl = Netlink::open(libc::NETLINK_NETFILTER)?;
@@ -1823,7 +1823,7 @@ fn exprs_have_kiri_comment(exprs: &[u8]) -> bool {
 }
 
 /// Extracts `NFTA_RULE_HANDLE` from a `NFT_MSG_NEWRULE` payload (after the
-/// 16-byte `nlmsghdr`) when the rule carries Kiri's exact `"kiri"` comment in
+/// 16-byte `nlmsghdr`) when the rule carries Piri's exact `"kiri"` comment in
 /// either `NFTA_RULE_USERDATA` or an `xt_comment` match expression.
 fn kiri_rule_handle(p: &[u8]) -> Option<u64> {
     let mut handle = None;
@@ -1853,7 +1853,7 @@ fn filter_accept_rule_head(family: u8, chain: &str, build: impl FnOnce(&mut Msg)
     r
 }
 
-/// Kiri's three forward rules for `DOCKER-USER` or `FORWARD` in `filter` of
+/// Piri's three forward rules for `DOCKER-USER` or `FORWARD` in `filter` of
 /// `family`, ordered last-to-first so prepending each at the head leaves:
 /// 1. `iifname "kiri*" oifname != "kiri*" accept`
 /// 2. `iifname "kiri*" ct state established,related accept`
@@ -1881,7 +1881,7 @@ fn filter_forward_rules_head(family: u8, chain: &str) -> [Msg; 3] {
     [into, replies, out]
 }
 
-/// Kiri's `INPUT` rules (`iifname "kiri*" meta l4proto { udp, tcp } th dport 53 accept`,
+/// Piri's `INPUT` rules (`iifname "kiri*" meta l4proto { udp, tcp } th dport 53 accept`,
 /// plus `iifname "kiri*" meta l4proto tcp th dport <mirror_port> accept` on IPv4),
 /// ordered last-to-first so prepending each at the head leaves
 /// `[udp 53, tcp 53, tcp <mirror_port>]`.
@@ -1933,7 +1933,7 @@ fn build_filter_sync_batch(family: u8, existing: &[(&str, u64)], target: Option<
     msgs
 }
 
-/// Atomically brings Kiri's rules in `iptables-nft`'s `filter` table of `family`
+/// Atomically brings Piri's rules in `iptables-nft`'s `filter` table of `family`
 /// (`DOCKER-USER`, `FORWARD`, and `INPUT`) in line via `NETLINK_NETFILTER`,
 /// without requiring an `iptables` or `ip6tables` binary in user space.
 pub fn sync_filter_rules(family: u8, target: Option<&str>, allow_dns_input: bool, mirror_port: Option<u16>) -> io::Result<()> {
@@ -2013,7 +2013,7 @@ pub fn drain(fd: &OwnedFd) {
     }
 }
 
-/// Removes Kiri's table (a Linux host's engine stopping), if there is one.
+/// Removes Piri's table (a Linux host's engine stopping), if there is one.
 pub fn remove_nat() -> io::Result<()> {
     let mut nl = Netlink::open(libc::NETLINK_NETFILTER)?;
     let mut begin = Msg::new(NFNL_MSG_BATCH_BEGIN, 0);
@@ -2024,7 +2024,7 @@ pub fn remove_nat() -> io::Result<()> {
     nl.request(&mut [begin, add, delete, end])
 }
 
-/// Kiri's NAT table:
+/// Piri's NAT table:
 ///
 /// ```text
 /// table ip kiri {
@@ -2148,7 +2148,7 @@ fn build_nat_batch(
     let internal_names: Vec<String> = internal.iter().map(|ib| ib.name.clone()).collect();
     let mut msgs = vec![begin, add, delete, table];
     if !redirect {
-        // Linux host: masquerade each Kiri bridge subnet regardless of which
+        // Linux host: masquerade each Piri bridge subnet regardless of which
         // non-Kiri, non-loopback interface handles the route (Tailscale/VPNs,
         // policy routing tables, or secondary NICs), matching `masq6_rule`.
         let mut chain = nft(NFT_MSG_NEWCHAIN, NLM_F_ACK | NLM_F_CREATE);
@@ -2227,7 +2227,7 @@ fn build_nat_batch(
     for ib in internal {
         msgs.push(prerouting_internal_accept(&ib.name));
     }
-    // Only from Kiri's own bridges: the LAN must not reach the loopback relay.
+    // Only from Piri's own bridges: the LAN must not reach the loopback relay.
     let pre_rule = redirect_rule("prerouting", host_addr, host_port, true);
     // The host's own connections (and `--network host` containers).
     let out_rule = redirect_rule("output", host_addr, host_port, false);
@@ -2282,7 +2282,7 @@ pub const LOOPBACK6: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
 /// `ip daddr 127.0.0.1 tcp dport <port> redirect to :<relay>`, in output:
 /// in the VM, a connection the VM itself makes (a `--network host`
 /// container) to a port published on the Mac's loopback goes to the host
-/// relay, which dials the Mac's 127.0.0.1 on that port, where Kiri's own
+/// relay, which dials the Mac's 127.0.0.1 on that port, where Piri's own
 /// listener forwards it to the container. As on Docker, where the
 /// published port is bound in the host's own network namespace. The
 /// redirect stays on the loopback, so `route_localnet` stays off.

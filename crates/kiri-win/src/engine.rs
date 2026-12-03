@@ -52,7 +52,7 @@ static LISTED: std::sync::LazyLock<std::sync::Mutex<std::time::Instant>> = std::
 #[derive(Debug, Clone)]
 pub(crate) enum Cmd {
     Start,
-    /// Kiri came up: the window opened, or the hidden launch at login.
+    /// Piri came up: the window opened, or the hidden launch at login.
     /// Start, except that an engine the person stopped stays stopped.
     Launch,
     Stop,
@@ -110,7 +110,7 @@ fn env() -> Env {
     ENV.lock().unwrap_or_else(PoisonError::into_inner).clone().unwrap_or(Env { distro: None, pipe: r"\\.\pipe\kiri".into() })
 }
 
-/// The WSL distro Kiri's engine runs in, when not the default one: the
+/// The WSL distro Piri's engine runs in, when not the default one: the
 /// one named at start, or the one setup has just made (a first run starts
 /// with none, and setup's distro was otherwise left to WSL's default).
 pub(crate) fn distro() -> Option<String> {
@@ -183,7 +183,7 @@ fn state(name: &str, error: Option<&str>) -> String {
     .to_string()
 }
 
-/// Terminates Kiri's dedicated WSL distro (`kiri`) so `vmmemWSL` releases RAM
+/// Terminates Piri's dedicated WSL distro (`kiri`) so `vmmemWSL` releases RAM
 /// when no other WSL distro is running. Never terminates a shared user distro
 /// (e.g. Ubuntu), which would kill unrelated WSL shells.
 fn terminate_kiri_distro() {
@@ -226,7 +226,7 @@ fn emit_stopped(zero_vm: bool) {
 }
 
 /// Called after an external `POST /kiri/wake` (for example `kiri start` from
-/// the CLI) wakes Kiri through the named pipe while `kiri-win` was stopped.
+/// the CLI) wakes Piri through the named pipe while `kiri-win` was stopped.
 pub(crate) fn on_external_wake() {
     crate::relay::renew();
     crate::win::spawn_logged("kiri-wake-roots", || send_windows_roots(true));
@@ -274,7 +274,7 @@ fn engine(rx: &Receiver<Cmd>, tx: Sender<Cmd>) {
             Ok(Cmd::Launch) => bring_up(true),
             // Stop means off: every container stopped, the engine off until
             // Start (nothing wakes it meanwhile), this window's shares closed,
-            // and Kiri's dedicated WSL distro terminated so vmmemWSL frees RAM.
+            // and Piri's dedicated WSL distro terminated so vmmemWSL frees RAM.
             Ok(Cmd::Stop) => {
                 emit(state("stopping", None));
                 sharing::close_all();
@@ -493,7 +493,7 @@ fn bring_up(launch: bool) {
     }
 }
 
-/// Whether bringing Kiri up wakes the engine: Start always does, a launch
+/// Whether bringing Piri up wakes the engine: Start always does, a launch
 /// only when the engine said it was not stopped. Not knowing (its /info
 /// did not answer: an engine just started, or a wsl.exe slow after Windows
 /// woke) is no reason to wake it: that ended a person's Stop. A docker
@@ -502,7 +502,7 @@ fn wakes(launch: bool, stopped: Option<bool>) -> bool {
     !launch || stopped == Some(false)
 }
 
-/// Whether Kiri was stopped (Stop in the window or the tray): then it stays
+/// Whether Piri was stopped (Stop in the window or the tray): then it stays
 /// off until Start. None when the engine's /info did not answer.
 fn stopped() -> Option<bool> {
     client::get_background("/info").ok().map(|i| i["KiriStopped"] == true)
@@ -515,7 +515,7 @@ fn wake() -> io::Result<()> {
 }
 
 /// Makes sure the daemon answers, as this app's version: Ubuntu uses the
-/// `kiri` systemd service; the small Kiri Linux distro starts
+/// `kiri` systemd service; the small Piri Linux distro starts
 /// /usr/local/bin/kiri-start instead. An engine that answers on another
 /// version (started by the boot command or the bridge before an update's
 /// engine was copied in) is restarted on this one, once per run, on a
@@ -611,7 +611,7 @@ fn start_daemon() -> io::Result<()> {
         if crate::wsldisk::may_rebuild(auto_rebuild(), crate::setup::kiri_linux(), free, last_rebuild().map(|r| r.0), now_secs()) {
             match rebuild(place.clone().unwrap_or_else(crate::setup::kiri_linux_dir), why) {
                 Ok(()) => return Ok(()),
-                Err(e) => crate::serve::log(&format!("engine: could not rebuild Kiri's Linux disk: {e}")),
+                Err(e) => crate::serve::log(&format!("engine: could not rebuild Piri's Linux disk: {e}")),
             }
         }
         return Err(io::Error::other(crate::wsldisk::not_started(&said, &name, drive.as_ref().map(|(d, f)| (d.as_str(), *f)))));
@@ -621,12 +621,12 @@ fn start_daemon() -> io::Result<()> {
         return Err(io::Error::other(ro_msg));
     }
     if let Some(err) = start_err {
-        return Err(io::Error::other(format!("Kiri's engine did not start in WSL: {err}")));
+        return Err(io::Error::other(format!("Piri's engine did not start in WSL: {err}")));
     }
     Err(io::Error::other(crate::wsldisk::not_started(&said, &name, drive.as_ref().map(|(d, f)| (d.as_str(), *f)))))
 }
 
-/// Whether a failed Kiri Linux disk is rebuilt without asking: off unless
+/// Whether a failed Piri Linux disk is rebuilt without asking: off unless
 /// `"autoRebuild": true` is in %LOCALAPPDATA%\Kiri\ui.json or
 /// KIRI_AUTO_REBUILD=1 is set, for unattended machines (build PCs) whose
 /// engine data is disposable. No administrator is needed for either.
@@ -652,11 +652,11 @@ fn last_rebuild() -> Option<(u64, String)> {
 /// One rebuild at a time: the engine can be started from several threads.
 static REBUILDING: Mutex<()> = Mutex::new(());
 
-/// Kiri Linux made again from this build's own archive, unattended, and
+/// Piri Linux made again from this build's own archive, unattended, and
 /// its engine started: everything in the old disk is lost.
 fn rebuild(base: std::path::PathBuf, why: &str) -> io::Result<()> {
     let Ok(_one) = REBUILDING.try_lock() else { return Err(io::Error::other("a rebuild is already running")) };
-    crate::serve::log(&format!("engine: Kiri's Linux disk failed ({why}); autoRebuild is on, so it is made again in {}", base.display()));
+    crate::serve::log(&format!("engine: Piri's Linux disk failed ({why}); autoRebuild is on, so it is made again in {}", base.display()));
     crate::setup::reimport_kiri_linux(&base)?;
     if let Some(path) = rebuilt_path() {
         let _ = std::fs::write(path, json!({"at": now_secs(), "reason": why}).to_string());
@@ -671,7 +671,7 @@ fn rebuild(base: std::path::PathBuf, why: &str) -> io::Result<()> {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    Err(io::Error::other("Kiri Linux was made again, but its engine did not start"))
+    Err(io::Error::other("Piri Linux was made again, but its engine did not start"))
 }
 
 /// Every 30 s: the room on the drive that holds the distro's disk, to the
@@ -700,17 +700,17 @@ fn watch_host_disk() {
     }
 }
 
-/// `docker build` through Kiri, as on the Mac: BuildKit in a Kiri container
-/// (buildx's docker-container driver), loading what it builds into Kiri.
+/// `docker build` through Piri, as on the Mac: BuildKit in a Piri container
+/// (buildx's docker-container driver), loading what it builds into Piri.
 /// That container is the daemon's managed builder, made when buildx first
 /// looks for it and stopped when idle (crates/kiri/src/daemon/builder.rs);
 /// without buildx the CLI's classic POST /build uses the same BuildKit.
 /// kiri.ps1 makes it the builder `docker build` uses (BUILDX_BUILDER) when
-/// Kiri is the only engine; beside Docker Desktop, `buildx use` makes it the
+/// Piri is the only engine; beside Docker Desktop, `buildx use` makes it the
 /// one for the `kiri` context, and `buildx install` makes plain `docker
 /// build` use it, as on the Mac (crates/kiri/src/setup.rs `builder`), or
 /// it builds with buildx's fallback for the context, which never loads the
-/// image into Kiri. Needs the `kiri` context, which kiri.ps1 makes.
+/// image into Piri. Needs the `kiri` context, which kiri.ps1 makes.
 fn ensure_builder() {
     const BUILDER: &str = "kiri-build";
     let docker = crate::detail::docker_cli();
@@ -1089,7 +1089,7 @@ fn set_ports(id: &str, ports: Value) -> io::Result<()> {
 fn set_env(id: &str, env: Vec<String>) -> io::Result<()> {
     let r = client::request("POST", &format!("/kiri/containers/{id}/env"), Some(&json!({"env": env})))?;
     if r.status == 404 && !r.error().contains("No such container") {
-        return Err(io::Error::other("This engine can't change a container's environment yet: update Kiri's engine in WSL and try again."));
+        return Err(io::Error::other("This engine can't change a container's environment yet: update Piri's engine in WSL and try again."));
     }
     expect_ok(Ok(r))?;
     let info = client::get(&format!("/containers/{id}/json"))?;
@@ -1218,7 +1218,7 @@ fn spawn_docker_state(force: bool) {
     }
 }
 
-/// Ensures Kiri's CLI plugins (when no other engine provides them) and `kiri`
+/// Ensures Piri's CLI plugins (when no other engine provides them) and `kiri`
 /// context in `%USERPROFILE%\.docker`, repairing `config.json` if another
 /// engine's uninstaller removed it while leaving other engines' plugins
 /// untouched (#984, #1138).
@@ -1237,7 +1237,7 @@ pub fn heal_docker_config(pipe: &str) {
         &dir,
         crate::dockerctx::WindowsRepairOpts {
             ours: crate::flavor::CONTEXT.get(),
-            description: "Kiri (WSL2)",
+            description: "Piri (WSL2)",
             host: &host,
             plugins_dir: plugins.as_deref(),
             local_app_data: local.as_deref(),
@@ -1264,10 +1264,10 @@ pub fn heal_docker_config(pipe: &str) {
 pub fn use_kiri_context() -> io::Result<()> {
     let dir = crate::dockerctx::docker_dir().ok_or_else(|| io::Error::other("USERPROFILE is not set"))?;
     let ours = crate::flavor::CONTEXT.get();
-    crate::dockerctx::use_ours(&dir, &context_meta(&dir, ours), ours, "Kiri (WSL2)", &npipe_host(&crate::client::pipe()))
+    crate::dockerctx::use_ours(&dir, &context_meta(&dir, ours), ours, "Piri (WSL2)", &npipe_host(&crate::client::pipe()))
 }
 
-/// The docker CLI on Kiri's context, without a console window, for Compose
+/// The docker CLI on Piri's context, without a console window, for Compose
 /// in the window.
 fn compose_cli() -> io::Result<std::process::Command> {
     let mut cmd = crate::win::tool(&crate::detail::docker_cli());
@@ -1301,11 +1301,11 @@ fn spawn_builds() {
 }
 
 /// Which builder docker build uses, as chosen (crate::buildwith). An older
-/// Kiri named its builder in the user's BUILDX_BUILDER, which sent every
-/// build to Kiri whatever docker used: that goes, as Kiri's.
+/// Piri named its builder in the user's BUILDX_BUILDER, which sent every
+/// build to Piri whatever docker used: that goes, as Piri's.
 fn build_with() {
     // The user's own value (HKCU\Environment) goes only if it is still
-    // Kiri's. By reg.exe, not a PowerShell -Command: kiri-win runs no
+    // Piri's. By reg.exe, not a PowerShell -Command: kiri-win runs no
     // script text it carries (crate::win says why).
     if std::env::var("BUILDX_BUILDER").is_ok_and(|b| b == crate::builds::BUILDER.get()) {
         let reg = |args: &[&str]| {
@@ -1328,13 +1328,13 @@ fn build_with() {
     }
 }
 
-/// Which engine plain `docker` uses: Kiri (made first if missing), "default",
+/// Which engine plain `docker` uses: Piri (made first if missing), "default",
 /// or another context that exists, keeping logins and plugin folders.
 fn use_context(name: &str) {
     let result = (|| -> io::Result<()> {
         let dir = crate::dockerctx::docker_dir().ok_or_else(|| io::Error::other("USERPROFILE is not set"))?;
         let ours = crate::flavor::CONTEXT.get();
-        crate::dockerctx::switch(&dir, &context_meta(&dir, name), name, ours, "Kiri (WSL2)", &npipe_host(&crate::client::pipe()))
+        crate::dockerctx::switch(&dir, &context_meta(&dir, name), name, ours, "Piri (WSL2)", &npipe_host(&crate::client::pipe()))
     })();
     emit_docker_state();
     emit(json!({"type": "usedcontext", "name": name, "error": result.as_ref().err().map(|e| e.to_string())}).to_string());
@@ -1342,7 +1342,7 @@ fn use_context(name: &str) {
 
 /// Which names containers answer at: <name>.kiri.local once its DNS rule
 /// is in (crate::dns), else <name>.kiri.localhost, which Windows' browsers
-/// resolve to this machine with no setup. HTTPS with Kiri's certificate is
+/// resolve to this machine with no setup. HTTPS with Piri's certificate is
 /// the Mac's only.
 fn domains_event() -> String {
     // The rule alone is not enough: nothing answers if port 53 was taken.
@@ -1354,7 +1354,7 @@ fn domains_event() -> String {
 fn domains(on: bool) {
     crate::win::spawn_logged("kiri-domains", move || {
         if on && !crate::dns::serving() {
-            emit(notice("error", &tr("Another program holds 127.0.0.1:53, so Kiri cannot answer for <name>.kiri.local; containers stay at <name>.kiri.localhost")));
+            emit(notice("error", &tr("Another program holds 127.0.0.1:53, so Piri cannot answer for <name>.kiri.local; containers stay at <name>.kiri.localhost")));
             emit(domains_event());
             return;
         }
@@ -1441,7 +1441,7 @@ fn spawn_clipboard_copy(text: String) {
     });
 }
 
-/// Kiri opening for the first time on this account: no settings were saved
+/// Piri opening for the first time on this account: no settings were saved
 /// before this run. Worked out on the first read, before anything is saved.
 pub(crate) fn fresh() -> bool {
     static FRESH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -1479,7 +1479,7 @@ pub fn prefs_fast() -> Value {
     p
 }
 
-/// The settings, with the defaults for what the person hasn't picked: Kiri
+/// The settings, with the defaults for what the person hasn't picked: Piri
 /// starts dark until Settings → Appearance says otherwise.
 pub fn prefs() -> Value {
     let mut p = prefs_fast();
@@ -1490,8 +1490,8 @@ pub fn prefs() -> Value {
     p
 }
 
-/// Stops running containers and terminates Kiri's WSL distro when quitting
-/// with "Stop the engine when Kiri quits" on.
+/// Stops running containers and terminates Piri's WSL distro when quitting
+/// with "Stop the engine when Piri quits" on.
 pub fn stop() {
     sharing::close_all();
     let _ = match expect_ok(client::request("POST", "/kiri/stop", None)) {
@@ -1567,7 +1567,7 @@ mod tests {
         assert!(expect_done("start", Err(std::io::Error::other("no engine"))).is_err());
     }
 
-    /// Only Start ends a Stop: Kiri coming up (the window, or hidden at
+    /// Only Start ends a Stop: Piri coming up (the window, or hidden at
     /// login) starts the engine unless the person stopped it.
     #[test]
     fn a_launch_does_not_undo_a_stop() {
@@ -1720,7 +1720,7 @@ fn ready_background() {
             emit(crate::buildwith::event());
         });
         send(Cmd::Refresh);
-        // Opening the window starts Kiri, unless it was stopped: that waits
+        // Opening the window starts Piri, unless it was stopped: that waits
         // for Start (except when quitting stopped it with stopOnQuit).
         send(if current_prefs["stopOnQuit"] == true { Cmd::Start } else { Cmd::Launch });
         // Anything newer than this build, and a staged update not yet in.
@@ -1810,7 +1810,7 @@ fn on_message_with(msg: &str, spawn_builds_fn: fn(), ready_bg: fn()) {
             let body = c.value;
             crate::win::spawn_logged("kiri-bldr-set", move || builder_settings(Some(body)));
         }
-        // Settings → Builds: Forge, Kiri's own build engine, for `kiri build`, on or off.
+        // Settings → Builds: Forge, Piri's own build engine, for `kiri build`, on or off.
         "nativebuild" => {
             let set = c.value.as_bool();
             crate::win::spawn_logged("kiri-nativebuild", move || native_build(set));
@@ -1826,7 +1826,7 @@ fn on_message_with(msg: &str, spawn_builds_fn: fn(), ready_bg: fn()) {
         "setvmnet" => {}
         "shellpath" => emit(json!({"type": "shellpath", "supported": false}).to_string()),
         "setshellpath" => {}
-        "uninstall" => emit(notice("error", &tr("Uninstall Kiri from Windows Settings → Apps"))),
+        "uninstall" => emit(notice("error", &tr("Uninstall Piri from Windows Settings → Apps"))),
         // Config update can be done synchronously or off-thread.
         "usecontext" => {
             crate::win::spawn_logged("kiri-usecontext", move || use_context(&c.name));
@@ -2087,7 +2087,7 @@ fn on_message_with(msg: &str, spawn_builds_fn: fn(), ready_bg: fn()) {
                 spawn_builds_fn();
             });
         }
-        // Settings → Storage: where WSL keeps Kiri's VHDX, and moving it.
+        // Settings → Storage: where WSL keeps Piri's VHDX, and moving it.
         "storage" => {
             crate::win::spawn_logged("kiri-storage-get", crate::storage::emit_report);
         }
@@ -2272,7 +2272,7 @@ fn router_ports(set: Option<Value>) {
     emit(v.to_string());
 }
 
-/// Settings → Builds: whether `kiri build` uses Forge, Kiri's own build engine (the
+/// Settings → Builds: whether `kiri build` uses Forge, Piri's own build engine (the
 /// engine's setting, as `kiri builder use` sets it); with a value, switches
 /// it first.
 fn native_build(set: Option<bool>) {
@@ -2504,7 +2504,7 @@ pub fn on_tray(cmd: &str) {
 }
 
 /// What's new's Read more: the feed names the page, so only a runkiri.com
-/// page, one of Kiri's releases on GitHub or Kiri Forge's repository there is
+/// page, one of Piri's releases on GitHub or Piri Forge's repository there is
 /// opened.
 fn notes_url_ok(url: &str) -> bool {
     const FORGE: &str = "https://github.com/libracoder/kiri-forge";

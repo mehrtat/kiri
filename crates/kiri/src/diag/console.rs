@@ -106,8 +106,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("guest-console.log");
-        std::fs::write(&path, format!("{HEADER}\nkiri-init: an older boot's error\n{HEADER}\nsome output\nkiri-init: stopping agent 7, left running by a daemon that is gone\nkiri-init: another Kiri engine is running on this machine\n")).unwrap();
-        assert_eq!(agent_error(&path).as_deref(), Some("another Kiri engine is running on this machine"));
+        std::fs::write(&path, format!("{HEADER}\nkiri-init: an older boot's error\n{HEADER}\nsome output\nkiri-init: stopping agent 7, left running by a daemon that is gone\nkiri-init: another Piri engine is running on this machine\n")).unwrap();
+        assert_eq!(agent_error(&path).as_deref(), Some("another Piri engine is running on this machine"));
         std::fs::write(&path, format!("{HEADER}\nkiri-init: an older boot's error\n{HEADER}\nsome output\n")).unwrap();
         assert_eq!(agent_error(&path), None);
         let _ = std::fs::remove_dir_all(&dir);

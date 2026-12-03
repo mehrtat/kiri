@@ -4,10 +4,10 @@
 //! `#[path]`), and by the engine for `dev.kiri.domain`.
 //!
 //! A small hand-written reader of the URL rules, not a general URL parser:
-//! it only has to say yes to the few shapes Kiri opens, and no to anything
+//! it only has to say yes to the few shapes Piri opens, and no to anything
 //! a browser could read as another host.
 
-/// Kiri's own pages, opened as they are written.
+/// Piri's own pages, opened as they are written.
 const EXACT: [&str; 14] = [
     "https://runkiri.com",
     "https://runkiri.com/releases/",
@@ -26,7 +26,7 @@ const EXACT: [&str; 14] = [
     "https://learn.microsoft.com/windows/wsl/about",
 ];
 
-/// A page link the window may open: one of Kiri's own pages, a build
+/// A page link the window may open: one of Piri's own pages, a build
 /// warning's rule page on docs.docker.com/go/, or a container's local
 /// address (`localhost`, `*.kiri.localhost`, `*.kiri.local`, any port).
 pub fn allowed(url: &str) -> bool {
@@ -54,7 +54,7 @@ fn local(url: &str) -> bool {
     // The authority ends at the first `/`, `?` or `#` (and `\`, refused above).
     let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
     // `user@host` puts the real host after the `@`; `%` would be decoded
-    // into the host; `[` starts an IPv6 literal, never a Kiri name.
+    // into the host; `[` starts an IPv6 literal, never a Piri name.
     if authority.bytes().any(|b| b"@%[]".contains(&b)) {
         return false;
     }
@@ -139,7 +139,7 @@ mod tests {
         }
     }
 
-    /// The forms that moved the host out of Kiri's names before, and others
+    /// The forms that moved the host out of Piri's names before, and others
     /// a browser reads differently from a naive split.
     #[test]
     fn bypasses_are_refused() {
@@ -165,7 +165,7 @@ mod tests {
             "http://web.kirі.localhost",
             "http://xn--web-9cd.kiri.locaI",
             "http://web.kiri.local.xn--outside-9cd.example",
-            // Not a Kiri name at all, or only the suffix.
+            // Not a Piri name at all, or only the suffix.
             "http://kiri.localhost",
             "http://.kiri.localhost",
             "http://-x.kiri.local",

@@ -324,13 +324,13 @@ impl BalloonState {
     }
 }
 
-/// What a request that needs the VM gets while Kiri is stopped (Stop in
+/// What a request that needs the VM gets while Piri is stopped (Stop in
 /// the window, the tray or the menu bar): only Start ends that.
-pub const STOPPED: &str = "Kiri is stopped: run `kiri start`, or press Start in the Kiri window, to run containers again";
+pub const STOPPED: &str = "Piri is stopped: run `kiri start`, or press Start in the Piri window, to run containers again";
 /// What one gets while the daemon shuts down (WSL or Windows stopping it,
 /// a restart, an update): not a Stop, so nothing to press; the next
 /// command reaches the engine that comes up after it (#93).
-pub const SHUTTING: &str = "Kiri's engine is shutting down: run the command again in a moment";
+pub const SHUTTING: &str = "Piri's engine is shutting down: run the command again in a moment";
 
 /// The file that keeps "stopped" across engine restarts.
 fn stopped_marker() -> Option<std::path::PathBuf> {
@@ -514,7 +514,7 @@ fn physical_memory() -> u64 {
 }
 
 /// This process's resident memory, in bytes: on a Linux host the daemon runs
-/// beside its containers, so it counts in what Kiri holds.
+/// beside its containers, so it counts in what Piri holds.
 #[cfg(not(target_os = "macos"))]
 fn self_rss() -> u64 {
     let statm = std::fs::read_to_string("/proc/self/statm").unwrap_or_default();
@@ -844,7 +844,7 @@ impl Spec {
 
     /// Leaves the first network of a container (running or stopped), as
     /// `docker network disconnect` does on Docker for any of its networks.
-    /// Kiri keeps the first network apart (`network_mode`, `aliases`,
+    /// Piri keeps the first network apart (`network_mode`, `aliases`,
     /// `ipv4_address`, `ipv6_address`, `mac_address`) because only it gives
     /// the default route and the main address, so one of the others takes
     /// its place, with its own aliases, fixed addresses and MAC: none of the
@@ -903,7 +903,7 @@ impl Spec {
     /// container's capabilities; empty for the default filter and for
     /// `unconfined`. `--privileged` only drops the default filter: an
     /// explicit profile still applies, as in moby's `WithSeccomp`. A profile
-    /// Kiri cannot apply is an error, never the default.
+    /// Piri cannot apply is an error, never the default.
     pub fn seccomp_program(&self) -> Result<Vec<u8>, Error> {
         let super::seccomp::Choice::Profile(json) = super::seccomp::choice(&self.security_opt).map_err(Error::BadRequest)? else {
             return Ok(Vec::new());
@@ -1000,7 +1000,7 @@ struct StartGate {
     shut: Mutex<bool>,
     opened: Condvar,
     /// Set by `Engine::await_start`: a stop, kill or `rm -f` found this start
-    /// stuck (`START_GRACE`, `REMOVE_GRACE`), or Kiri itself is stopping.
+    /// stuck (`START_GRACE`, `REMOVE_GRACE`), or Piri itself is stopping.
     /// `VmLink::run` reads it.
     cancel: std::sync::atomic::AtomicBool,
     /// Why it was cancelled (`Cancel`), for the start's answer.
@@ -1011,7 +1011,7 @@ struct StartGate {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 enum Cancel {
-    /// A stop or kill that waited `START_GRACE` for it, or Kiri's own
+    /// A stop or kill that waited `START_GRACE` for it, or Piri's own
     /// stop (Stop, the VM's sleep).
     Stopped = 1,
     /// `rm -f`, after `REMOVE_GRACE`.
@@ -1208,7 +1208,7 @@ pub struct ExecConfig {
     pub stdin: bool,
     /// `exec --privileged`, or any exec in a privileged container.
     pub privileged: bool,
-    /// Kiri's own (the Kubernetes service watcher): no events.
+    /// Piri's own (the Kubernetes service watcher): no events.
     pub internal: bool,
 }
 
@@ -1516,7 +1516,7 @@ impl Damage {
         let dir = records.parent().map(|d| d.display().to_string()).unwrap_or_default();
         let mut m = Vec::new();
         if let Some(e) = &self.unsaved {
-            m.push(format!("The container list in {dir} is damaged and no copy of it could be kept ({e}), so changes to containers are not saved until Kiri can write to that folder."));
+            m.push(format!("The container list in {dir} is damaged and no copy of it could be kept ({e}), so changes to containers are not saved until Piri can write to that folder."));
         }
         let copies = self.copies.iter().map(|c| c.display().to_string()).collect::<Vec<_>>().join(", ");
         match (self.copies.len(), self.unsaved.is_some()) {
@@ -1527,12 +1527,12 @@ impl Damage {
             (_, true) => m.push(format!("Copies of earlier damaged lists are kept at {copies}.")),
         }
         if let Some(e) = &self.unlistable {
-            m.push(format!("Kiri cannot list {dir} ({e}), so it cannot tell whether a damaged container list was kept there."));
+            m.push(format!("Piri cannot list {dir} ({e}), so it cannot tell whether a damaged container list was kept there."));
         }
         if self.unsaved.is_some() || !self.copies.is_empty() {
             m.push("Containers missing from `docker ps -a` cannot be listed again, but their volumes are still there and their files and logs are kept on disk.".into());
         }
-        let refuses = "Kiri deletes nothing on its own, and refuses volume, image and network prunes and removals of volumes and images without --force";
+        let refuses = "Piri deletes nothing on its own, and refuses volume, image and network prunes and removals of volumes and images without --force";
         let mut until = Vec::new();
         match self.copies.len() {
             0 => {}
@@ -1559,7 +1559,7 @@ fn image_damage_message(damage: &io::Result<Option<kiri_image::store::IndexDamag
     let d = match damage {
         Ok(None) => return None,
         Ok(Some(d)) => d,
-        Err(e) => return Some(format!("Kiri cannot read the image list in {} ({e}), so it cannot tell whether images are missing from it; it keeps every unpacked layer meanwhile.", root.display())),
+        Err(e) => return Some(format!("Piri cannot read the image list in {} ({e}), so it cannot tell whether images are missing from it; it keeps every unpacked layer meanwhile.", root.display())),
     };
     let copies = d.copies.iter().map(|c| c.display().to_string()).collect::<Vec<_>>().join(", ");
     let (one, kept) = if d.copies.len() == 1 { ("a copy of it is", "the copy is") } else { ("copies are", "the copies are") };
@@ -1567,7 +1567,7 @@ fn image_damage_message(damage: &io::Result<Option<kiri_image::store::IndexDamag
         0 => "Every image it names is listed again.".to_owned(),
         n => format!("{n} image(s) it names are missing from `docker images`: {}. Pulled ones can be pulled again; built or committed ones are in the copy.", d.missing.join(", ")),
     };
-    Some(format!("The image list was damaged and repaired; {one} kept at {copies}. {missing} Kiri keeps every unpacked layer until {kept} removed."))
+    Some(format!("The image list was damaged and repaired; {one} kept at {copies}. {missing} Piri keeps every unpacked layer until {kept} removed."))
 }
 
 /// Reads `containers.json`. One that does not parse is kept as a
@@ -2092,7 +2092,7 @@ pub struct Engine {
     pending_copy: Mutex<Option<Vec<u8>>>,
     me: OnceLock<Weak<Engine>>,
     /// Containers that come back on Start: the ones whose restart policy
-    /// would have started them when the daemon came up, held because Kiri
+    /// would have started them when the daemon came up, held because Piri
     /// was stopped (Start starts them) or because the VM did not boot
     /// (`retry_held` tries it again), and the ones Stop (or the VM's sleep on
     /// request) stopped, which `always` and `unless-stopped` bring back.
@@ -2402,7 +2402,7 @@ impl Engine {
         self.records_damage.lock().unwrap_or_else(|e| e.into_inner()).message(&self.records).into_iter().collect()
     }
 
-    /// Actionable error when Kiri's storage filesystem is mounted read-only
+    /// Actionable error when Piri's storage filesystem is mounted read-only
     /// (`ST_RDONLY`, `ro`, or ext4 `emergency_ro`, #768).
     pub fn storage_readonly(&self) -> Option<String> {
         #[cfg(target_os = "macos")]
@@ -2435,7 +2435,7 @@ impl Engine {
         }
     }
 
-    /// Whether Kiri's Linux volumes directory sits on ZFS (#607).
+    /// Whether Piri's Linux volumes directory sits on ZFS (#607).
     pub fn storage_zfs(&self) -> bool {
         super::rofs::is_daemon_storage_zfs(Some(self.store.root()))
     }
@@ -2985,7 +2985,7 @@ impl Engine {
         }
     }
 
-    /// Kiri's own: a port on the Mac's loopback that reaches `ip:port` in
+    /// Piri's own: a port on the Mac's loopback that reaches `ip:port` in
     /// the cluster (a service's ClusterIP or a pod), for sharing it.
     pub fn k8s_forward(&self, ip: [u8; 4], port: u16) -> Result<u16, Error> {
         if !in_k8s_ranges(ip) || port == 0 {
@@ -3100,7 +3100,7 @@ impl Engine {
         true
     }
 
-    /// The window's Stop: Kiri off until Start. Marked stopped first, so
+    /// The window's Stop: Piri off until Start. Marked stopped first, so
     /// nothing that comes in meanwhile boots it again; then every container
     /// stops and the VM powers off.
     pub fn stop_all(&self) -> Result<(), Error> {
@@ -3108,7 +3108,7 @@ impl Engine {
         if let Some(f) = stopped_marker() {
             let _ = std::fs::write(f, b"");
         }
-        crate::diag::info!("Kiri stopped: the VM stays off until Start");
+        crate::diag::info!("Piri stopped: the VM stays off until Start");
         self.sleep_now()
     }
 
@@ -3116,12 +3116,12 @@ impl Engine {
     /// for `/kiri/wake`).
     pub fn unstop(&self) {
         if self.stopped.swap(false, std::sync::atomic::Ordering::SeqCst) {
-            crate::diag::info!("Kiri started");
+            crate::diag::info!("Piri started");
         }
         if let Some(f) = stopped_marker() {
             let _ = std::fs::remove_file(f);
         }
-        // What the daemon would have restarted when it came up, had Kiri
+        // What the daemon would have restarted when it came up, had Piri
         // not been stopped then. Off this thread: the caller boots the VM.
         if let Some(me) = self.me.get().and_then(Weak::upgrade) {
             std::thread::spawn(move || me.start_held());
@@ -3133,7 +3133,7 @@ impl Engine {
     /// keeps a Stop across restarts; nothing boots the VM again until
     /// `resume_after_move`. The container list is written and synced, so
     /// the copy has it as it stands. Returns the containers that were
-    /// running, and whether Kiri was stopped already.
+    /// running, and whether Piri was stopped already.
     pub fn park_for_move(&self) -> Result<(Vec<String>, bool), Error> {
         let running = self.each(|c| (c.status == Status::Running).then(|| c.id.clone()));
         let was_stopped = self.stopped.swap(true, std::sync::atomic::Ordering::SeqCst);
@@ -3146,7 +3146,7 @@ impl Engine {
         Ok((running, was_stopped))
     }
 
-    /// A move that did not finish: Kiri carries on where it was, and the
+    /// A move that did not finish: Piri carries on where it was, and the
     /// containers that were running start again, held ones first (in the
     /// order that starts joined containers after the ones they join).
     pub fn resume_after_move(&self, was_stopped: bool, running: Vec<String>) {
@@ -3216,7 +3216,7 @@ impl Engine {
     /// it. Tries again after 10 s, then twice as long each time, up to every
     /// 5 minutes: what launchd and systemd did by starting a daemon that
     /// exited, without the exits. Ends when the containers have started, when
-    /// Start took them, or when Kiri is stopped (then Start starts them).
+    /// Start took them, or when Piri is stopped (then Start starts them).
     fn retry_held(&self) {
         let Some(me) = self.me.get().and_then(Weak::upgrade) else { return };
         std::thread::spawn(move || {
@@ -3235,7 +3235,7 @@ impl Engine {
         });
     }
 
-    /// Kiri is stopped, parking the VM or shutting down: every one of
+    /// Piri is stopped, parking the VM or shutting down: every one of
     /// them is set before the running containers are signalled.
     fn halting(&self) -> bool {
         self.is_stopped() || self.parking.load(std::sync::atomic::Ordering::SeqCst) || SHUTTING_DOWN.load(std::sync::atomic::Ordering::SeqCst)
@@ -3245,7 +3245,7 @@ impl Engine {
         self.stopped.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// Why the VM may not boot now: Kiri stopped (STOPPED), or the daemon
+    /// Why the VM may not boot now: Piri stopped (STOPPED), or the daemon
     /// shutting down (SHUTTING). Only a Stop says to press Start.
     fn boot_refused(&self) -> Option<&'static str> {
         boot_refusal(self.is_stopped(), SHUTTING_DOWN.load(std::sync::atomic::Ordering::SeqCst))
@@ -3709,12 +3709,12 @@ impl Engine {
         }
         match kiri_image::jsonfile::keep_copy(&self.records, &bytes) {
             Ok(copy) => {
-                crate::diag::warn!("the container list was changed outside Kiri: kept it as a copy before saving", copy = copy.display());
+                crate::diag::warn!("the container list was changed outside Piri: kept it as a copy before saving", copy = copy.display());
                 self.records_damage.lock().unwrap_or_else(|e| e.into_inner()).copies.push(copy);
                 true
             }
             Err(e) => {
-                crate::diag::error!("container records not saved: the list was changed outside Kiri and no copy of it could be kept", file = self.records.display(), error = e);
+                crate::diag::error!("container records not saved: the list was changed outside Piri and no copy of it could be kept", file = self.records.display(), error = e);
                 false
             }
         }
@@ -3946,7 +3946,7 @@ impl Engine {
                         let still_wanted = !me.is_stopped() && me.lock().containers.get(&id).is_some_and(|c| c.status == Status::Exited && !c.stopped_by_user);
                         if still_wanted {
                             match me.start_inner(&id, Start::Restart) {
-                                // Kiri is stopping: still pending, Start brings it back.
+                                // Piri is stopping: still pending, Start brings it back.
                                 Err(Error::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => {}
                                 Err(e) => crate::diag::warn!("container did not restart", id = &id[..12], error = format!("{e:?}")),
                                 Ok(()) => {}
@@ -4028,7 +4028,7 @@ impl Engine {
                 match end {
                     // sleep_if_idle says why it slept.
                     VmEnd::Slept => {}
-                    // The daemon's own shutdown (`systemctl stop kiri`, quitting Kiri): asked for.
+                    // The daemon's own shutdown (`systemctl stop kiri`, quitting Piri): asked for.
                     VmEnd::ShutDown => {
                         self.save();
                         crate::diag::info!("the VM stopped");
@@ -4182,7 +4182,7 @@ impl Engine {
             });
             Some(ExitLog::MemoryKill { name: name.to_owned(), exit_code: code, mem_available_mib, psi_full_avg10, balloon })
         } else if let Some(op) = stopping_op {
-            // A stop Kiri issued under an operation (a restartvm, a recreate,
+            // A stop Piri issued under an operation (a restartvm, a recreate,
             // `kiri k8s set`): logged as that operation, not as a memory kill.
             let kind = op.split('-').next().filter(|k| !k.is_empty()).unwrap_or("op").to_owned();
             Some(ExitLog::OpStop { kind, name: name.to_owned(), exit_code: code, op })
@@ -4224,7 +4224,7 @@ impl Engine {
     }
 
     /// (ceiling, current target) in bytes. On a Linux host there is no VM
-    /// of Kiri's to bound: both are the machine's memory (in WSL, the memory
+    /// of Piri's to bound: both are the machine's memory (in WSL, the memory
     /// .wslconfig gives it), so the window shows use against what is there.
     pub fn memory(&self) -> (u64, u64) {
         if cfg!(target_os = "macos") {
@@ -4235,7 +4235,7 @@ impl Engine {
         }
     }
 
-    /// What Kiri's Linux holds now, in bytes; 0 while asleep.
+    /// What Piri's Linux holds now, in bytes; 0 while asleep.
     pub fn memory_used(&self) -> u64 {
         self.memory_used.load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -4670,7 +4670,7 @@ impl Engine {
                 }
                 return Err(Error::Io(io::Error::other("the VM stopped")));
             }
-            // Kiri stopped or stopping (Stop, the VM's sleep on request): the
+            // Piri stopped or stopping (Stop, the VM's sleep on request): the
             // restart policy waits for Start, still pending, so Stop holds it.
             if reason != Start::User && (self.is_stopped() || self.parking.load(std::sync::atomic::Ordering::SeqCst)) {
                 return Err(Error::Io(io::Error::new(io::ErrorKind::WouldBlock, STOPPED)));
@@ -4944,7 +4944,7 @@ impl Engine {
         // Every container can reach the Mac (or Windows host on WSL 2), as with
         // Docker Desktop and OrbStack. --add-host and links come first:
         // /etc/hosts takes the first match, so `--add-host host.docker.internal:IP`
-        // overrides Kiri's, as on Docker.
+        // overrides Piri's, as on Docker.
         let mut hosts = spec.extra_hosts.clone();
         hosts.extend(links);
         let host_ip = if crate::hostrelay::wsl_host_active() {
@@ -5000,7 +5000,7 @@ impl Engine {
             g.wait();
         }
         // The guest knows nothing of this container while it waits, so a
-        // stop signal sent meanwhile (Kiri's Stop, the VM's sleep, the
+        // stop signal sent meanwhile (Piri's Stop, the VM's sleep, the
         // daemon's shutdown: each sets its flag before it signals) was
         // dropped there. Looked at again under the lock Stop reads the
         // containers with: running it now would leave it running after Stop.
@@ -5391,7 +5391,7 @@ impl Engine {
     /// start must end instead of running, already failed (`fail_start`).
     /// `vm_gone` is read under the engine lock. A start by the restart
     /// policy or recovery took `restart_pending` at its claim; refused
-    /// because Kiri began to stop, it puts it back under that same lock, so
+    /// because Piri began to stop, it puts it back under that same lock, so
     /// Stop's hold keeps the container (Exited, pending) whether its loop
     /// ran before or after this, and Start brings it back, as the same error
     /// at the top of `start_on_vm` leaves it. Not when the VM is gone
@@ -6608,7 +6608,7 @@ impl Engine {
         Ok(self.vm()?.top(&id)?)
     }
 
-    /// Kiri's own: the TCP ports a running container listens on, split into
+    /// Piri's own: the TCP ports a running container listens on, split into
     /// those a published port would reach and those it would not.
     pub fn listening(&self, key: &str) -> Result<(Vec<u16>, Vec<u16>), Error> {
         let id = self.resolve(key)?;
@@ -6628,7 +6628,7 @@ impl Engine {
     }
 
     /// `docker rename`.
-    /// Kiri's own: new published ports for a container. A running one keeps
+    /// Piri's own: new published ports for a container. A running one keeps
     /// running: its ports are relays on the Mac, so only they are replaced.
     /// If the new ones cannot be bound, try to restore the old listeners.
     pub fn set_ports(&self, key: &str, ports: Vec<super::ports::Binding>) -> Result<(), Error> {
@@ -6719,7 +6719,7 @@ impl Engine {
         Ok(())
     }
 
-    /// Kiri's own: a container's environment. Takes effect at its next start;
+    /// Piri's own: a container's environment. Takes effect at its next start;
     /// says whether it is running now, so the caller can restart it.
     pub fn set_env(&self, key: &str, env: Vec<String>) -> Result<bool, Error> {
         let id = self.resolve(key)?;
@@ -6849,7 +6849,7 @@ impl Engine {
         let ended_start = if by_user {
             self.await_start(key, START_GRACE, Cancel::Stopped)
         } else {
-            // Kiri stopping, or its VM going to sleep: not held up by a
+            // Piri stopping, or its VM going to sleep: not held up by a
             // start, as before.
             self.cancel_start(key, Cancel::Stopped)
         };
@@ -6949,7 +6949,7 @@ impl Engine {
         self.cancel_gate(&id, &gate, by)
     }
 
-    /// Kiri's own stop of a container whose start is still under way: the
+    /// Piri's own stop of a container whose start is still under way: the
     /// start is cancelled at once (see `cancel_gate`). True when a start was
     /// under way.
     fn cancel_start(&self, key: &str, by: Cancel) -> bool {
@@ -7458,7 +7458,7 @@ impl Engine {
         ids
     }
 
-    /// Drops a finished exec's record: Kiri's own, which nobody inspects.
+    /// Drops a finished exec's record: Piri's own, which nobody inspects.
     pub fn forget_exec(&self, exec_id: &str) {
         self.lock().execs.remove(exec_id);
     }
@@ -7576,7 +7576,7 @@ impl Engine {
 /// The `--dns` servers a container uses, as with Docker.
 const MAX_DNS_SERVERS: usize = 3;
 
-/// A Docker event in Kiri's log: containers and images coming and going,
+/// A Docker event in Piri's log: containers and images coming and going,
 /// with name, image and exit code; never labels (they can hold anything).
 /// A BuildKit container's exec is a build session (`docker build`).
 /// The `key=value` network settings the guest takes with `Run`.
@@ -7786,7 +7786,7 @@ fn shared_volume_gates(st: &State, id: &str, spec: &Spec) -> Vec<Arc<StartGate>>
 }
 
 /// Whether a start that waited for other starts must not run its container
-/// after all: Kiri began to stop meanwhile (not already when the start was
+/// after all: Piri began to stop meanwhile (not already when the start was
 /// claimed: Stop's signals reach the guest only for containers it knows,
 /// which this one was not), or the VM is gone.
 fn refuse_after_wait(halted_at_claim: bool, halting: bool, vm_gone: bool) -> bool {
@@ -7915,7 +7915,7 @@ mod refusal_tests {
         assert!(shutting.contains("again"), "{shutting}");
         assert_eq!(super::boot_refusal(true, false), Some(super::STOPPED));
         assert_eq!(super::boot_refusal(true, true), Some(super::STOPPED));
-        assert!(super::STOPPED.starts_with("Kiri is stopped") && super::STOPPED.contains("`kiri start`"), "{}", super::STOPPED);
+        assert!(super::STOPPED.starts_with("Piri is stopped") && super::STOPPED.contains("`kiri start`"), "{}", super::STOPPED);
     }
 }
 
@@ -8841,7 +8841,7 @@ fn error_text(e: &Error) -> String {
 const SHUTDOWN_WAIT_CAP: Duration = Duration::from_secs(120);
 
 /// Who stops every container: the daemon shutting down (each wait capped,
-/// no events), or Kiri's Stop (`docker stop`'s waits and events).
+/// no events), or Piri's Stop (`docker stop`'s waits and events).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stopping {
     Shutdown,
@@ -8855,7 +8855,7 @@ impl Engine {
         stop_wait(self.with(key, |c| c.spec.stop_timeout).ok().flatten().unwrap_or(DEFAULT_STOP_TIMEOUT))
     }
 
-    /// Daemon shutdown and Kiri's Stop: every running container gets its
+    /// Daemon shutdown and Piri's Stop: every running container gets its
     /// stop signal and its own stop timeout, as `docker stop` would, then
     /// SIGKILL, all at once. Returns the ones still running after SIGKILL.
     fn stop_together(&self, vm: &VmLink, ids: &[String], how: Stopping) -> Vec<String> {
@@ -8879,7 +8879,7 @@ impl Engine {
             pending.push((id.clone(), t0 + wait, None));
         }
         // A SIGKILLed container's exit is quick; don't hang on one that
-        // isn't. Kiri's Stop waits as long as `docker stop` does.
+        // isn't. Piri's Stop waits as long as `docker stop` does.
         let grace = if engine { Duration::from_secs(10) } else { Duration::from_secs(2) };
         let mut exited = Vec::new();
         let mut st = self.lock();
@@ -9480,7 +9480,7 @@ mod vm_recovery_tests {
         }
         engine.stopped.store(false, std::sync::atomic::Ordering::SeqCst);
         let st = engine.lock();
-        assert_eq!(st.containers[&id].status, Status::Exited, "nothing starts while Kiri stops");
+        assert_eq!(st.containers[&id].status, Status::Exited, "nothing starts while Piri stops");
         assert!(st.containers[&id].restart_pending, "the restart stays pending, for Start to bring back");
         drop(st);
         engine.parking.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -9975,7 +9975,7 @@ mod records_tests {
         assert!(!m.contains("back"), "no advice to put a list back: {m}");
         let unsaved = Damage { unsaved: Some("Permission denied".into()), ..Default::default() };
         let m = unsaved.message(records).unwrap();
-        assert!(m.contains("changes to containers are not saved until Kiri can write to that folder") && m.contains("Permission denied") && m.contains("until a copy can be kept") && !m.contains("tidies up"), "{m}");
+        assert!(m.contains("changes to containers are not saved until Piri can write to that folder") && m.contains("Permission denied") && m.contains("until a copy can be kept") && !m.contains("tidies up"), "{m}");
         let unlistable = Damage { unlistable: Some("Permission denied".into()), ..Default::default() };
         let m = unlistable.message(records).unwrap();
         assert!(m.contains("cannot list /s") && m.contains("until that folder can be listed and the engine itself is restarted") && !m.contains("cannot be listed again"), "{m}");
@@ -10765,14 +10765,14 @@ mod start_wait_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// A start that waited ends instead of running when Kiri began to stop
+    /// A start that waited ends instead of running when Piri began to stop
     /// meanwhile or the VM went; not when it was stopping already at the
     /// claim (its signals did not reach it, as before), and not when it had
     /// nothing to wait for (the caller does not look).
     #[test]
     fn a_start_that_waited_does_not_run_after_a_stop() {
         // (halted at claim, halting now, vm gone) -> refuse
-        assert!(refuse_after_wait(false, true, false), "Kiri began to stop while it waited");
+        assert!(refuse_after_wait(false, true, false), "Piri began to stop while it waited");
         assert!(refuse_after_wait(false, false, true), "the VM went");
         assert!(refuse_after_wait(true, true, true));
         assert!(!refuse_after_wait(false, false, false));
@@ -10791,10 +10791,10 @@ mod start_wait_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// A start by the restart policy that waited and is refused because Kiri
+    /// A start by the restart policy that waited and is refused because Piri
     /// began to stop stays pending, so Stop's hold keeps it and Start
     /// brings it back; a user start is not made pending; nothing is refused
-    /// when Kiri was stopping at the claim, or is not stopping.
+    /// when Piri was stopping at the claim, or is not stopping.
     #[test]
     fn a_refused_policy_start_stays_pending_for_stop_to_hold() {
         let (engine, id, dir) = engine("refused");
@@ -10816,7 +10816,7 @@ mod start_wait_tests {
             let c = &st.containers[&id];
             (c.status == Status::Running || c.restart_pending) && comes_back(c)
         };
-        // (1) Kiri began to stop during the wait (the engine's stopped flag is set).
+        // (1) Piri began to stop during the wait (the engine's stopped flag is set).
         for reason in [Start::Restart, Start::DaemonRestart, Start::Held] {
             claimed(&engine, false);
             let guard = shut(&engine, &id);
@@ -11746,7 +11746,7 @@ mod exit_log_tests {
     #[test]
     fn op_stop_attributes_to_op_while_ordinary_sigkill_is_not_misattributed() {
         let (engine, id, dir) = engine_with_container("ops");
-        // Kiri-initiated stops under `restartvm-...` and `k8s-...` attribute to that op.
+        // Piri-initiated stops under `restartvm-...` and `k8s-...` attribute to that op.
         for (op, expected_kind) in [("restartvm-a1b2", "restartvm"), ("k8s-c3d4", "k8s"), ("k8sset-e5f6", "k8sset")] {
             {
                 let _guard = crate::diag::enter_op(op.into());
@@ -12678,7 +12678,7 @@ mod exit_forwards_tests {
         engine.lock().containers.get_mut(&id).unwrap().paused = false;
         engine.changed.notify_all();
         match rx.recv_timeout(Duration::from_secs(5)).expect("exec_start did not wake on unpause") {
-            Err(Error::Io(e)) => assert!(e.to_string().contains("Kiri is stopped"), "unexpected io error: {e}"),
+            Err(Error::Io(e)) => assert!(e.to_string().contains("Piri is stopped"), "unexpected io error: {e}"),
             other => panic!("expected stopped VM error after unpause, got {other:?}"),
         }
         worker.join().unwrap();

@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::client;
 
-const USAGE: &str = "usage: kiri domains                          the routers' ports, and whether each runs
+const USAGE: &str = "usage: piri domains                          the routers' ports, and whether each runs
        kiri domains set [--http N] [--https N]   move them (no restart)
        kiri domains reset                    back to the ports a start gives (a test copy's: off)
        --json, with any of them, prints the engine's answer as one line of JSON";
@@ -93,7 +93,7 @@ fn run_with(args: &[String], alive: impl FnOnce() -> bool) -> io::Result<()> {
     let v = if !alive() {
         match cmd {
             Cmd::Show => {
-                return Err(io::Error::other("kiri daemon is not running: open Kiri or run `kiri daemon`"));
+                return Err(io::Error::other("kiri daemon is not running: open Piri or run `kiri daemon`"));
             }
             Cmd::Set { http, https } => crate::daemon::domains::set_ports_offline(http, https).map_err(io::Error::other)?,
             Cmd::Reset => crate::daemon::domains::reset_offline().map_err(io::Error::other)?,
@@ -179,7 +179,7 @@ mod tests {
     fn says_when_the_daemon_is_not_running() {
         for cmd in ["", "--json"] {
             let err = run_with(&args(cmd), || false).unwrap_err();
-            assert_eq!(err.to_string(), "kiri daemon is not running: open Kiri or run `kiri daemon`", "{cmd}");
+            assert_eq!(err.to_string(), "kiri daemon is not running: open Piri or run `kiri daemon`", "{cmd}");
         }
     }
 }

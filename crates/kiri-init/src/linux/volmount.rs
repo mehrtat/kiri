@@ -23,7 +23,7 @@ use std::time::Duration;
 /// Where volumes live; nothing outside it is ever mounted over.
 const ROOT: &str = "/var/lib/kiri/volumes/";
 
-/// Data directory of Kiri's Kubernetes (`k3s`) named volume.
+/// Data directory of Piri's Kubernetes (`k3s`) named volume.
 pub const K8S_VOLUME_DATA: &str = "/var/lib/kiri/volumes/kiri-k8s/_data";
 /// Sparse ext4 backing image stored beside `_data` inside `/var/lib/kiri/volumes/kiri-k8s`.
 const K8S_EXT4_IMAGE: &str = "ext4.img";
@@ -205,7 +205,7 @@ fn format_ext4_image(img: &Path) -> io::Result<()> {
     let Some((exe, is_mke2fs)) = find_mkfs_ext4_in(&standard, std::env::var_os("PATH").as_deref()) else {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
-            "Kiri Kubernetes on a ZFS host requires `mkfs.ext4` (`e2fsprogs`) to create the ext4 backing image for `kiri-k8s`; install `e2fsprogs` and retry",
+            "Piri Kubernetes on a ZFS host requires `mkfs.ext4` (`e2fsprogs`) to create the ext4 backing image for `kiri-k8s`; install `e2fsprogs` and retry",
         ));
     };
     let output = Command::new(&exe)
@@ -285,7 +285,7 @@ fn mount_loop_ext4(img_path: &Path, target: &Path) -> io::Result<()> {
         io::Error::new(
             e.kind(),
             format!(
-                "Kiri Kubernetes on a ZFS host needs Linux loop devices (/dev/loop-control: {e}); ensure the `loop` kernel module is loaded (`modprobe loop`) and loop devices are permitted"
+                "Piri Kubernetes on a ZFS host needs Linux loop devices (/dev/loop-control: {e}); ensure the `loop` kernel module is loaded (`modprobe loop`) and loop devices are permitted"
             ),
         )
     })?;

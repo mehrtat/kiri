@@ -1,8 +1,8 @@
 //! Taking the pipe over from a kiri-win that is still going away. A script
-//! that stops Kiri and starts it again at once (`Stop-Process`, then
+//! that stops Piri and starts it again at once (`Stop-Process`, then
 //! `kiri-win --background`) starts the new one while Windows is still
 //! closing the old one's handles: the pipe's name is still held, the new one
-//! took that for a running Kiri and quit, and a moment later no kiri-win was
+//! took that for a running Piri and quit, and a moment later no kiri-win was
 //! left at all (docker: "open //./pipe/kiri: The system cannot find the file
 //! specified"), for hours on a gate PC. Plain code, tested on any host.
 
@@ -10,7 +10,7 @@ use std::io;
 use std::time::{Duration, Instant};
 
 /// Calls `start` until it succeeds. While the name is held
-/// (`AddrInUse`) by something that is not a Kiri answering its window
+/// (`AddrInUse`) by something that is not a Piri answering its window
 /// (`kiri_answers`: one being killed, or hung, does not), it tries again
 /// every `pause` for up to `patience`; otherwise the error comes back.
 pub fn start_when_free(mut start: impl FnMut() -> io::Result<()>, mut kiri_answers: impl FnMut() -> bool, patience: Duration, pause: Duration) -> io::Result<()> {

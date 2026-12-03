@@ -1,4 +1,4 @@
-//! Kiri Dev: a second Kiri beside the installed one, for trying changes
+//! Piri Dev: a second Piri beside the installed one, for trying changes
 //! without touching it (`cargo xtask app-dev` builds `Kiri Dev.app`).
 //!
 //! It is the same binary; running from a bundle whose identifier is
@@ -7,12 +7,12 @@
 //! `~/Library/Application Support/Kiri Dev` (images, volumes, the VM's
 //! disk), the `dev.kiri.daemon.dev` LaunchAgent, the `kiri-dev` docker and
 //! kubectl contexts and `~/Kiri Dev` in Finder. It leaves to the installed
-//! Kiri what there is one of on a Mac: `*.kiri.local`, the container-name
+//! Piri what there is one of on a Mac: `*.kiri.local`, the container-name
 //! routers on ports 80 and 443, docker's default context, the shell PATH
 //! and updates.
 //!
-//! A feature app (`cargo xtask app-dev builds` builds `Kiri Builds.app`,
-//! identifier `dev.kiri.app.builds`) is a Kiri Dev of its own, for
+//! A feature app (`cargo xtask app-dev builds` builds `Piri Builds.app`,
+//! identifier `dev.kiri.app.builds`) is a Piri Dev of its own, for
 //! trying one unreleased feature: every Dev name with `dev` swapped for the
 //! feature's (`~/.kiri-builds`, the `kiri-builds` context, and so on).
 
@@ -25,14 +25,14 @@ use std::sync::OnceLock;
 /// Kiri Dev.app's bundle identifier.
 pub const DEV_APP_ID: &str = "dev.kiri.app.dev";
 
-/// Whether this binary is Kiri Dev (or a feature app): it runs from a
+/// Whether this binary is Piri Dev (or a feature app): it runs from a
 /// bundle (directly, or through `~/.kiri-dev/bin/kiri`, a link into it)
 /// whose identifier is `DEV_APP_ID`, or `dev.kiri.app.<feature>`.
 pub fn dev() -> bool {
     flavor().is_some()
 }
 
-/// `Some("")` for Kiri Dev, `Some("builds")` for Kiri Builds, `None` for Kiri.
+/// `Some("")` for Piri Dev, `Some("builds")` for Piri Builds, `None` for Piri.
 fn flavor() -> Option<&'static str> {
     static FLAVOR: OnceLock<Option<String>> = OnceLock::new();
     FLAVOR
@@ -49,7 +49,7 @@ fn flavor() -> Option<&'static str> {
         .as_deref()
 }
 
-/// A Dev name made a feature's: `Kiri Dev` → `Kiri Builds`, `kiri-dev` →
+/// A Dev name made a feature's: `Piri Dev` → `Piri Builds`, `kiri-dev` →
 /// `kiri-builds`, `dev.kiri.daemon.dev` → `dev.kiri.daemon.builds`.
 fn featured(dev_name: &str, feature: &str) -> String {
     let title = feature[..1].to_ascii_uppercase() + &feature[1..];
@@ -88,7 +88,11 @@ impl fmt::Display for Name {
 }
 
 /// The app's name, as the window and Finder show it.
-pub const APP: Name = Name("Kiri", "Kiri Dev");
+pub const APP: Name = Name("Piri", "Piri Dev");
+/// The app's folders on disk: its data under Application Support and the
+/// folder of container files in HOME. They keep the name the app had, so
+/// an installed copy finds its images and volumes after the rename.
+pub const APP_DIR: Name = Name("Kiri", "Kiri Dev");
 /// Under HOME: the daemon's socket and state, the window's settings.
 pub const STATE: Name = Name(".kiri", ".kiri-dev");
 /// The docker context, and the kubectl one.
@@ -96,13 +100,13 @@ pub const CONTEXT: Name = Name("kiri", "kiri-dev");
 pub const AGENT: Name = Name("dev.kiri.daemon", "dev.kiri.daemon.dev");
 pub const APP_ID: Name = Name("dev.kiri.app", DEV_APP_ID);
 
-/// Kiri Dev keeps its images, volumes and VM disk apart: `KIRI_DATA_DIR`,
+/// Piri Dev keeps its images, volumes and VM disk apart: `KIRI_DATA_DIR`,
 /// which `Store::default_root` reads, set before any thread starts.
 pub fn init() {
     if dev() && std::env::var_os("KIRI_DATA_DIR").is_none() {
         if let Some(home) = std::env::var_os("HOME") {
             // SAFETY: called first thing in main, before any other thread.
-            unsafe { std::env::set_var("KIRI_DATA_DIR", std::path::Path::new(&home).join("Library/Application Support").join(APP.get())) };
+            unsafe { std::env::set_var("KIRI_DATA_DIR", std::path::Path::new(&home).join("Library/Application Support").join(APP_DIR.get())) };
         }
     }
 }
@@ -118,7 +122,7 @@ mod tests {
     #[test]
     fn a_feature_renames_every_dev_name() {
         use super::featured;
-        assert_eq!(featured("Kiri Dev", "builds"), "Kiri Builds");
+        assert_eq!(featured("Piri Dev", "builds"), "Piri Builds");
         assert_eq!(featured(".kiri-dev", "builds"), ".kiri-builds");
         assert_eq!(featured("kiri-dev", "builds"), "kiri-builds");
         assert_eq!(featured("kiri-dev-build", "builds"), "kiri-builds-build");

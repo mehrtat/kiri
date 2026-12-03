@@ -19,7 +19,7 @@ pub struct Effective {
     pub http: Option<String>,
     pub https: Option<String>,
     pub no_proxy: Vec<String>,
-    /// macOS uses a PAC file, which Kiri does not run.
+    /// macOS uses a PAC file, which Piri does not run.
     pub pac: bool,
 }
 
@@ -233,7 +233,7 @@ pub fn for_registry() -> kiri_image::ProxyChoice {
     }
 }
 
-/// Proxy choice for Kiri's HTTP clients (`forge_mgr`, `tools`, `update`,
+/// Proxy choice for Piri's HTTP clients (`forge_mgr`, `tools`, `update`,
 /// `ui::announce`): honours Settings -> Network (`custom` and `none`), Windows
 /// `HOST` + `RELAY` inside WSL2, and daemon `scutil` settings, while preserving
 /// `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` / `NO_PROXY` for standalone CLI runs.

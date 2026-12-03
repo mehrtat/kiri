@@ -1,4 +1,4 @@
-# The steps of Kiri on Windows that need an administrator, run elevated by
+# The steps of Piri on Windows that need an administrator, run elevated by
 # kiri-win (crates/kiri-win/src/setup.rs and dns.rs): Windows asks for an
 # administrator's approval first. Installed beside kiri-win.exe, which checks
 # it against the SHA-256 it was built with and runs
@@ -76,7 +76,7 @@ if ($Dns) {
   $namespace = ".$Suffix"
   Get-DnsClientNrptRule | Where-Object { $_.Namespace -contains $namespace } | Remove-DnsClientNrptRule -Force
   if (-not $Off) {
-    Add-DnsClientNrptRule -Namespace $namespace -NameServers '127.0.0.1' -Comment "Kiri: containers answer at <name>.$Suffix"
+    Add-DnsClientNrptRule -Namespace $namespace -NameServers '127.0.0.1' -Comment "Piri: containers answer at <name>.$Suffix"
   }
   Clear-DnsClientCache
   exit 0

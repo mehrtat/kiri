@@ -7,8 +7,8 @@ const R = [];
 const t = (name, fn) => { try { fn(); R.push("PASS " + name); } catch (e) { R.push("FAIL " + name + ": " + e.message); } };
 const eq = (a, b, m) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(m + ": got " + JSON.stringify(a) + " want " + JSON.stringify(b)); };
 const sysDark = matchMedia("(prefers-color-scheme: dark)").matches;
-const WANT = { dark: { bg: "rgb(15, 20, 25)", panel: "rgb(23, 29, 36)", text: "rgb(242, 240, 235)", scheme: "dark", term: "#0B0F13" },
-               light: { bg: "rgb(245, 247, 250)", panel: "rgb(255, 255, 255)", text: "rgb(15, 20, 25)", scheme: "light", term: "#FFFFFF" } };
+const WANT = { dark: { bg: "rgb(8, 32, 47)", panel: "rgb(14, 49, 70)", text: "rgb(243, 248, 251)", scheme: "dark", term: "#0B0F13" },
+               light: { bg: "rgb(241, 247, 250)", panel: "rgb(255, 255, 255)", text: "rgb(11, 30, 45)", scheme: "light", term: "#FFFFFF" } };
 kiri.on({ type: "prefs", prefs: { theme: "dark", tab: "appearance" } });
 prefs.tab = "appearance"; show("settings");
 const pick = (v) => document.querySelector(`[data-theme-pick="${v}"]`).dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));

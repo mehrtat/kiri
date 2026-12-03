@@ -39,7 +39,7 @@ const FEED: &str = "https://download.runkiri.com/latest-mac-x86_64.json";
 /// Linux reads only the version: its kiri is a .deb or .rpm installed from
 /// this fork's releases, so nothing is downloaded from the feed. The fork's
 /// feeds, not upstream's (download.runkiri.com): an upstream package would
-/// replace the fork's Kiri with one that lacks its changes.
+/// replace the fork's Piri with one that lacks its changes.
 #[cfg(target_os = "linux")]
 const FEED: &str = "https://github.com/mehrtat/kiri/releases/latest/download/latest.json";
 /// Windows CLI checks the architecture's Windows release feed (`kiri-win`
@@ -152,7 +152,7 @@ fn latest_from(url: &str) -> io::Result<Release> {
 }
 
 #[cfg(any(target_os = "macos", test))]
-pub const HOMEBREW_UPDATE_MESSAGE: &str = "Kiri was installed with Homebrew; update it with brew upgrade kiri";
+pub const HOMEBREW_UPDATE_MESSAGE: &str = "Piri was installed with Homebrew; update it with brew upgrade kiri";
 
 #[cfg(any(target_os = "macos", test))]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -293,7 +293,7 @@ pub fn managed_by_homebrew_formula() -> bool {
 pub fn app() -> io::Result<PathBuf> {
     let exe = std::env::current_exe().map(|e| e.canonicalize().unwrap_or(e))?;
     let app = exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).map(Path::to_path_buf);
-    app.ok_or_else(|| io::Error::other("Kiri updates replace Kiri.app; this binary is not running from one"))
+    app.ok_or_else(|| io::Error::other("Piri updates replace Kiri.app; this binary is not running from one"))
 }
 
 /// `.kiri-update/` beside the app: on the same volume, so installing is a
@@ -336,7 +336,7 @@ pub fn download(release: &Release, progress: &mut dyn FnMut(u64, Option<u64>), c
     let app = app()?;
     ensure_self_updatable(&app)?;
     if !newer(&release.version, env!("CARGO_PKG_VERSION")) {
-        return Err(io::Error::other(format!("Kiri {} is not newer than this {}", release.version, env!("CARGO_PKG_VERSION"))));
+        return Err(io::Error::other(format!("Piri {} is not newer than this {}", release.version, env!("CARGO_PKG_VERSION"))));
     }
     let dir = stage_dir(&app)?;
     let _ = std::fs::remove_dir_all(&dir);
@@ -466,7 +466,7 @@ pub fn restart_engine(expect: &str) -> io::Result<String> {
 }
 
 /// Starts the engine if it is not running: through the LaunchAgent when it
-/// starts this copy of Kiri, so launchd owns the one engine there is, falling
+/// starts this copy of Piri, so launchd owns the one engine there is, falling
 /// back to spawning the daemon directly when `launchctl kickstart` exits 0
 /// without bringing the engine up (#602). Returns once it answers.
 #[cfg(target_os = "macos")]
@@ -663,13 +663,13 @@ pub fn wait_for_version(expect: &str, limit: std::time::Duration) -> Option<Stri
     last
 }
 
-/// Whether `new_app` is a genuine Kiri `promised`, newer than this build.
+/// Whether `new_app` is a genuine Piri `promised`, newer than this build.
 #[cfg(target_os = "macos")]
 fn check(new_app: &Path, app: &Path, promised: &str) -> io::Result<()> {
     // A valid signature is not enough: `--verify` alone passes for any
     // self-consistent signature, including an attacker's own Developer ID or
     // an ad-hoc one. Pin the update to the SAME signing identity as the app
-    // already installed (its designated requirement), so only a genuine Kiri
+    // already installed (its designated requirement), so only a genuine Piri
     // release is accepted, and require Gatekeeper/notarization acceptance.
     let dr = Command::new("/usr/bin/codesign").args(["-d", "-r", "-"]).arg(app).output()?;
     let requirement = String::from_utf8_lossy(&dr.stdout)
@@ -682,7 +682,7 @@ fn check(new_app: &Path, app: &Path, promised: &str) -> io::Result<()> {
     let mut verify = Command::new("/usr/bin/codesign");
     verify.args(["--verify", "--deep", "--strict"]).arg(format!("-R={requirement}"));
     if !verify.arg(new_app).status()?.success() {
-        return Err(io::Error::other("the update is not signed by Kiri's own signing identity"));
+        return Err(io::Error::other("the update is not signed by Piri's own signing identity"));
     }
     if !Command::new("/usr/sbin/spctl").args(["-a", "-t", "exec"]).arg(new_app).status()?.success() {
         return Err(io::Error::other("the update is not notarized"));
@@ -704,10 +704,10 @@ fn check(new_app: &Path, app: &Path, promised: &str) -> io::Result<()> {
     };
     let promised = promised.trim_start_matches('v');
     if version != promised {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("the update is Kiri {version}, but the feed promised {promised}")));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("the update is Piri {version}, but the feed promised {promised}")));
     }
     if !newer(&version, env!("CARGO_PKG_VERSION")) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("the update is Kiri {version}, which is not newer than this {}", env!("CARGO_PKG_VERSION"))));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("the update is Piri {version}, which is not newer than this {}", env!("CARGO_PKG_VERSION"))));
     }
     Ok(())
 }
@@ -743,9 +743,9 @@ fn has_cpu(head: &[u8], want: u32) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-const USAGE: &str = "usage: kiri update [--check] [--forge [-y|--yes]]";
+const USAGE: &str = "usage: piri update [--check] [--forge [-y|--yes]]";
 #[cfg(any(target_os = "linux", windows))]
-const USAGE: &str = "usage: kiri update --check | --forge [-y|--yes]";
+const USAGE: &str = "usage: piri update --check | --forge [-y|--yes]";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ForgeStatus {
@@ -919,7 +919,7 @@ fn run_release(
     #[cfg(not(any(target_os = "macos", test)))]
     let _ = homebrew_formula;
     if !newer(&release.version, current) {
-        writeln!(out, "Kiri {current} is up to date")?;
+        writeln!(out, "Piri {current} is up to date")?;
         if let Some(f) = forge
             && let Ok(Some(status)) = f.check()
         {
@@ -930,7 +930,7 @@ fn run_release(
         }
         return Ok(());
     }
-    writeln!(out, "Kiri {} is available (this is {current}){}", release.version, if release.notes.is_empty() { String::new() } else { format!(": {}", release.notes) })?;
+    writeln!(out, "Piri {} is available (this is {current}){}", release.version, if release.notes.is_empty() { String::new() } else { format!(": {}", release.notes) })?;
     #[cfg(any(target_os = "macos", test))]
     if homebrew_formula {
         if !flags.check {
@@ -948,7 +948,7 @@ fn run_release(
     #[cfg(target_os = "linux")]
     writeln!(out, "download the new .deb or .rpm from {RELEASES_URL} and install it as before")?;
     #[cfg(windows)]
-    writeln!(out, "update from Kiri's window, or download the new installer from {RELEASES_URL}")?;
+    writeln!(out, "update from Piri's window, or download the new installer from {RELEASES_URL}")?;
     #[cfg(target_os = "macos")]
     {
         if !flags.check {
@@ -956,7 +956,7 @@ fn run_release(
             let version = install_staged()?;
             // The daemon runs from the app: restart it on the new binary.
             restart_engine(&version)?;
-            writeln!(out, "updated to Kiri {version}, and the engine runs it")?;
+            writeln!(out, "updated to Piri {version}, and the engine runs it")?;
         }
     }
     if let Some(f) = forge
@@ -1008,9 +1008,9 @@ mod tests {
     #[test]
     fn help_skips_release_lookup() {
         #[cfg(target_os = "macos")]
-        assert_eq!(USAGE, "usage: kiri update [--check] [--forge [-y|--yes]]");
+        assert_eq!(USAGE, "usage: piri update [--check] [--forge [-y|--yes]]");
         #[cfg(any(target_os = "linux", windows))]
-        assert_eq!(USAGE, "usage: kiri update --check | --forge [-y|--yes]");
+        assert_eq!(USAGE, "usage: piri update --check | --forge [-y|--yes]");
 
         for dev in [false, true] {
             for (args, help) in [
@@ -1116,12 +1116,12 @@ mod tests {
         let url = serve_feed("200 OK", r#"{"version":"0.0.1","url":"https://runkiri.com/download","sha256":""}"#);
         let mut out = Vec::new();
         run_with(&["--check".into()], &url, "0.2.0", &mut out).unwrap();
-        assert_eq!(String::from_utf8(out).unwrap(), "Kiri 0.2.0 is up to date\n");
+        assert_eq!(String::from_utf8(out).unwrap(), "Piri 0.2.0 is up to date\n");
 
         let url = serve_feed("200 OK", r#"{"version":"0.0.0","url":"https://runkiri.com/download","sha256":""}"#);
         let mut out = Vec::new();
         run_with(&["--check".into()], &url, env!("CARGO_PKG_VERSION"), &mut out).unwrap();
-        assert_eq!(String::from_utf8(out).unwrap(), format!("Kiri {} is up to date\n", env!("CARGO_PKG_VERSION")));
+        assert_eq!(String::from_utf8(out).unwrap(), format!("Piri {} is up to date\n", env!("CARGO_PKG_VERSION")));
     }
 
     #[test]
@@ -1130,7 +1130,7 @@ mod tests {
         let mut out = Vec::new();
         run_with(&["--check".into()], &url, env!("CARGO_PKG_VERSION"), &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
-        assert!(text.starts_with(&format!("Kiri 99.0.0 is available (this is {})\n", env!("CARGO_PKG_VERSION"))), "got {text:?}");
+        assert!(text.starts_with(&format!("Piri 99.0.0 is available (this is {})\n", env!("CARGO_PKG_VERSION"))), "got {text:?}");
         if cfg!(target_os = "linux") {
             assert!(text.contains("download the new .deb or .rpm from https://github.com/mehrtat/kiri/releases/latest and install it as before\n"), "got {text:?}");
             let url = serve_feed("200 OK", r#"{"version":"99.0.0","url":"https://runkiri.com/download","sha256":""}"#);
@@ -1139,7 +1139,7 @@ mod tests {
             assert_eq!(String::from_utf8(bare_out).unwrap(), text);
         }
         if cfg!(windows) {
-            assert!(text.contains("update from Kiri's window, or download the new installer from https://github.com/mehrtat/kiri/releases/latest\n"), "got {text:?}");
+            assert!(text.contains("update from Piri's window, or download the new installer from https://github.com/mehrtat/kiri/releases/latest\n"), "got {text:?}");
             let url = serve_feed("200 OK", r#"{"version":"99.0.0","url":"https://runkiri.com/download","sha256":""}"#);
             let mut bare_out = Vec::new();
             run_with(&[], &url, env!("CARGO_PKG_VERSION"), &mut bare_out).unwrap();
@@ -1202,22 +1202,22 @@ mod tests {
             calls: RefCell::new(Vec::new()),
         };
 
-        // `--forge` skips Kiri's dev guard and calls Forge directly.
+        // `--forge` skips Piri's dev guard and calls Forge directly.
         let mut out = Vec::new();
         super::run_with_hooks(&["--forge".into(), "-y".into()], true, "0.3.0", &mut out, || unreachable!(), Some(&stub)).unwrap();
         super::run_with_hooks(&["--forge".into(), "--check".into()], false, "0.3.0", &mut out, || unreachable!(), Some(&stub)).unwrap();
         assert_eq!(*stub.calls.borrow(), vec![(false, true), (true, false)]);
         stub.calls.borrow_mut().clear();
 
-        // `kiri update --check` when Kiri is up to date also reports Forge availability.
+        // `kiri update --check` when Piri is up to date also reports Forge availability.
         let mut out = Vec::new();
         super::run_with_hooks(&["--check".into()], false, "0.3.0", &mut out, rel_same, Some(&stub)).unwrap();
         let text = String::from_utf8(out).unwrap();
-        assert!(text.contains("Kiri 0.3.0 is up to date"), "{text}");
+        assert!(text.contains("Piri 0.3.0 is up to date"), "{text}");
         assert!(text.contains("Forge (kiri-forge) 0.2.0 is available (installed: 0.1.0)"), "{text}");
         assert!(stub.calls.borrow().is_empty());
 
-        // `kiri update` when Kiri is up to date and Forge has an update upgrades Forge directly.
+        // `kiri update` when Piri is up to date and Forge has an update upgrades Forge directly.
         let mut out = Vec::new();
         super::run_with_hooks(&["-y".into()], false, "0.3.0", &mut out, rel_same, Some(&stub)).unwrap();
         assert_eq!(*stub.calls.borrow(), vec![(false, true)]);
@@ -1446,7 +1446,7 @@ mod tests {
         let mut check_out = Vec::new();
         run_with_all_hooks(&["--check".into()], false, true, "0.3.0", &mut check_out, rel, None).unwrap();
         let check_txt = String::from_utf8(check_out).unwrap();
-        assert!(check_txt.contains("Kiri 0.3.1 is available"), "{check_txt}");
+        assert!(check_txt.contains("Piri 0.3.1 is available"), "{check_txt}");
         assert!(check_txt.contains(HOMEBREW_UPDATE_MESSAGE), "{check_txt}");
 
         let mut apply_out = Vec::new();

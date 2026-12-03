@@ -1,4 +1,4 @@
-//! `kiri scan <image>`: scan an image in Kiri's store for known
+//! `kiri scan <image>`: scan an image in Piri's store for known
 //! vulnerabilities from the terminal. The same scan the window's Security
 //! tab runs (`crate::scan`): Grype reads the image through an OCI layout of
 //! the store's own blobs, so the VM isn't woken and nothing is uploaded.
@@ -17,7 +17,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use serde_json::{Map, Value};
 
-const USAGE: &str = "usage: kiri scan [--json] [--history] <image>";
+const USAGE: &str = "usage: piri scan [--json] [--history] <image>";
 
 const SEVERITIES: [&str; 6] = ["Critical", "High", "Medium", "Low", "Negligible", "Unknown"];
 

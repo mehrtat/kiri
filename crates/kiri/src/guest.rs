@@ -1,4 +1,4 @@
-//! A running Kiri guest: the VM plus the agent connection, with boot timings.
+//! A running Piri guest: the VM plus the agent connection, with boot timings.
 
 // Parts of this serve only the Mac (the window, boot timings).
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -145,11 +145,11 @@ impl Guest {
         // Virtualization.framework cannot boot its x86-64 guest.
         #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
         if translated() {
-            return Err(io::Error::other("this is Kiri for Intel Macs, and this Mac has Apple silicon: install Kiri for Apple silicon from runkiri.com"));
+            return Err(io::Error::other("this is Piri for Intel Macs, and this Mac has Apple silicon: install Piri for Apple silicon from runkiri.com"));
         }
         if !Vm::is_supported() {
             return Err(io::Error::other(if cfg!(target_os = "linux") {
-                "on Linux, Kiri runs containers on this machine's kernel and needs root: sudo kiri daemon"
+                "on Linux, Piri runs containers on this machine's kernel and needs root: sudo kiri daemon"
             } else {
                 "this Mac does not support virtualization"
             }));
@@ -249,7 +249,7 @@ impl Guest {
             other => return Err(io::Error::other(format!("expected Hello, got {other:?}"))),
         };
         // The agent comes from the same install, so another version means the
-        // files changed under a running Kiri: stop rather than misread it.
+        // files changed under a running Piri: stop rather than misread it.
         kiri_proto::check_protocol(guest.hello.protocol).map_err(|e| io::Error::other(e.to_string()))?;
         guest.timings.agent_ready = t0.elapsed();
         // The guest has no real-time clock source of its own.
@@ -551,9 +551,9 @@ fn translated() -> bool {
 #[cfg(target_os = "macos")]
 fn missing_kernel(kernel: &std::path::Path, exe: Option<&std::path::Path>) -> io::Error {
     let msg = match exe {
-        Some(exe) if !exe.exists() => format!("{} was deleted or moved while it ran: open Kiri again from where it is now", crate::flavor::APP),
-        // The whole path, so it shows where Kiri looked.
-        _ => format!("the guest kernel {} is missing: reinstall Kiri", std::path::absolute(kernel).unwrap_or_else(|_| kernel.to_owned()).display()),
+        Some(exe) if !exe.exists() => format!("{} was deleted or moved while it ran: open Piri again from where it is now", crate::flavor::APP),
+        // The whole path, so it shows where Piri looked.
+        _ => format!("the guest kernel {} is missing: reinstall Piri", std::path::absolute(kernel).unwrap_or_else(|_| kernel.to_owned()).display()),
     };
     io::Error::new(io::ErrorKind::NotFound, msg)
 }

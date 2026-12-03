@@ -1,5 +1,5 @@
-# Kiri (mehrtat/kiri fork) for Arch Linux: the fork's released .deb, laid
-# out as on Arch. It replaces the AUR's kiri-bin (upstream's Kiri) and keeps
+# Piri (mehrtat/kiri fork) for Arch Linux: the fork's released .deb, laid
+# out as on Arch. It replaces the AUR's kiri-bin (upstream's Piri) and keeps
 # that package's paths for `docker` (/usr/lib/kiri/docker, /usr/lib/kiri/path
 # on PATH through /etc/profile.d/kiri.sh), so links made to them keep working.
 #

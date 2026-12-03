@@ -34,7 +34,7 @@ t("Settings → Storage tab asks for storage status and renders default location
 t("Change… sends storagepick, validation error renders cleanly", () => {
   document.querySelector("[data-stpick]").click();
   if (!last("storagepick")) throw new Error("didn't send storagepick");
-  kiri.on({ type: "storagecheck", path: "/Volumes/FAT/kiri", error: "/Volumes/FAT/kiri is on a exFAT drive, which can't hold Kiri's data" });
+  kiri.on({ type: "storagecheck", path: "/Volumes/FAT/kiri", error: "/Volumes/FAT/kiri is on a exFAT drive, which can't hold Piri's data" });
   const err = document.querySelector(".st-box.err");
   if (!err || !err.textContent.includes("exFAT")) throw new Error("missing validation error");
   err.querySelector("[data-sterrclose]").click();
@@ -61,7 +61,7 @@ t("valid storagecheck opens confirmation dialog with move and start fresh modes"
 t("default move mode sends fresh: false", () => {
   kiri.on({ type: "storagecheck", path: "/Volumes/SSD/kiri", needed: 5_000_000_000, free: 400_000_000_000, replaces: true, reset: false });
   const dlg = document.getElementById("st-dlg");
-  if (!dlg.textContent.includes("Existing Kiri data in this folder will be replaced")) throw new Error("missing replaces warning");
+  if (!dlg.textContent.includes("Existing Piri data in this folder will be replaced")) throw new Error("missing replaces warning");
   dlg.querySelector("[data-stgo]").click();
   const req = last("storagemove");
   if (!req || req.path !== "/Volumes/SSD/kiri" || req.value?.fresh !== false) throw new Error("bad storagemove: " + JSON.stringify(req));

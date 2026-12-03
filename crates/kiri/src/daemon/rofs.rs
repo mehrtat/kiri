@@ -1,4 +1,4 @@
-//! Detection and actionable diagnostics when Kiri's Linux or WSL 2 storage
+//! Detection and actionable diagnostics when Piri's Linux or WSL 2 storage
 //! filesystem is mounted read-only (`ST_RDONLY`, `ro`, or ext4 `emergency_ro`
 //! after an unclean shutdown or journal abort, #768).
 
@@ -164,7 +164,7 @@ pub fn format_readonly_error(kind: ReadOnlyKind, wsl: bool) -> String {
             ReadOnlyKind::ReadOnly => "is mounted read-only (emergency_ro)",
         };
         format!(
-            "Kiri's WSL2 disk (ext4.vhdx) {state} after an unclean shutdown or filesystem error. \
+            "Piri's WSL2 disk (ext4.vhdx) {state} after an unclean shutdown or filesystem error. \
              To recover: 1) run `wsl --shutdown` in PowerShell; \
              2) attach the disk bare with `wsl --mount <path>\\ext4.vhdx --vhd --bare` (default `%LOCALAPPDATA%\\Kiri\\wsl\\kiri\\ext4.vhdx`); \
              3) from another Linux distro in WSL, find the device with `lsblk` and run `sudo e2fsck -f -y -D /dev/<disk>`, then `wsl --unmount`; \
@@ -173,10 +173,10 @@ pub fn format_readonly_error(kind: ReadOnlyKind, wsl: bool) -> String {
     } else {
         match kind {
             ReadOnlyKind::EmergencyRo => {
-                "Kiri's container storage filesystem (/var/lib/kiri) was remounted read-only by Linux (emergency_ro) after a filesystem error: check `dmesg` and run `fsck` to repair the filesystem, then restart Kiri.".to_owned()
+                "Piri's container storage filesystem (/var/lib/kiri) was remounted read-only by Linux (emergency_ro) after a filesystem error: check `dmesg` and run `fsck` to repair the filesystem, then restart Piri.".to_owned()
             }
             ReadOnlyKind::ReadOnly => {
-                "Kiri's container storage filesystem (/var/lib/kiri) is mounted read-only: check `dmesg` and mount options, or run `fsck` to repair the filesystem, then restart Kiri.".to_owned()
+                "Piri's container storage filesystem (/var/lib/kiri) is mounted read-only: check `dmesg` and mount options, or run `fsck` to repair the filesystem, then restart Piri.".to_owned()
             }
         }
     }
@@ -314,12 +314,12 @@ pub fn macos_readonly_message(_data_dir: &Path, free_bytes: Option<u64>) -> Stri
         Some(free) if free < MACOS_LOW_DISK_BYTES => {
             let mib = free / (1024 * 1024);
             format!(
-                "Kiri's VM storage went read-only because your Mac is low on free disk space ({mib} MiB free). \
-                 Free disk space on your Mac, then restart Kiri's engine (kiri engine restart) so Kiri can repair and remount the VM disk automatically."
+                "Piri's VM storage went read-only because your Mac is low on free disk space ({mib} MiB free). \
+                 Free disk space on your Mac, then restart Piri's engine (kiri engine restart) so Piri can repair and remount the VM disk automatically."
             )
         }
-        _ => "Kiri's VM storage (/var/lib/kiri) went read-only after a disk write error. \
-              Restart Kiri's engine (kiri engine restart) to check and remount the VM disk automatically; \
+        _ => "Piri's VM storage (/var/lib/kiri) went read-only after a disk write error. \
+              Restart Piri's engine (kiri engine restart) to check and remount the VM disk automatically; \
               if the VM disk itself is full, prune unused images or volumes with docker system prune."
             .to_owned(),
     }
@@ -373,20 +373,20 @@ pub fn macos_nospace_message(msg: &str, free_bytes: Option<u64>) -> String {
             )
         }
         _ => format!(
-            "{msg} (Kiri's VM disk is full: prune unused images, containers, and build cache with `docker system prune`, \
+            "{msg} (Piri's VM disk is full: prune unused images, containers, and build cache with `docker system prune`, \
              or raise the VM disk limit in Settings -> Resources)"
         ),
     }
 }
 
-/// Appends concise WSL 2 recovery guidance to `msg` when Kiri's `ext4.vhdx`
+/// Appends concise WSL 2 recovery guidance to `msg` when Piri's `ext4.vhdx`
 /// storage runs out of space (`ENOSPC`), preserving `"No space left on device"` (#1143).
 pub fn wsl_nospace_message(msg: &str) -> String {
     if msg.contains("docker system prune") {
         return msg.to_owned();
     }
     format!(
-        "{msg} (Kiri's WSL2 disk is full: prune unused images, containers, and build cache with `docker system prune`, \
+        "{msg} (Piri's WSL2 disk is full: prune unused images, containers, and build cache with `docker system prune`, \
          or reclaim/move storage in Settings -> Storage)"
     )
 }
@@ -551,15 +551,15 @@ tmpfs /run tmpfs rw,nosuid,nodev,mode=755 0 0
         // 2. Host has >= 1 GiB free (or unknown): points to `kiri engine restart` and `docker system prune`.
         for plenty in [Some(MACOS_LOW_DISK_BYTES), Some(40 * MACOS_LOW_DISK_BYTES), None] {
             let msg = macos_readonly_message(data_dir, plenty);
-            assert!(msg.contains("Kiri's VM storage (/var/lib/kiri) went read-only after a disk write error."), "{msg}");
+            assert!(msg.contains("Piri's VM storage (/var/lib/kiri) went read-only after a disk write error."), "{msg}");
             assert!(msg.contains("kiri engine restart") && msg.contains("docker system prune"), "{msg}");
             assert!(!msg.contains("dmesg") && !msg.contains("run `fsck`"), "{msg}");
         }
 
         // 3. Rewrites guest storage EROFS messages across run/start/unpack/syncfs.
         for guest_err in [
-            "run c1: Kiri's container storage filesystem (/var/lib/kiri) is mounted read-only: check `dmesg`, restart Kiri, or run `fsck` on the VM data disk.",
-            "run c1: Kiri's container storage filesystem (/var/lib/kiri) was remounted read-only by Linux (emergency_ro) after a filesystem error: check `dmesg`, restart Kiri, or run `fsck` on the VM data disk.",
+            "run c1: Piri's container storage filesystem (/var/lib/kiri) is mounted read-only: check `dmesg`, restart Piri, or run `fsck` on the VM data disk.",
+            "run c1: Piri's container storage filesystem (/var/lib/kiri) was remounted read-only by Linux (emergency_ro) after a filesystem error: check `dmesg`, restart Piri, or run `fsck` on the VM data disk.",
             "unpack sha256:abcd: Read-only file system (os error 30)",
             "syncfs: Read-only file system (os error 30)",
             "mkdir /var/lib/kiri/volumes/db/_data: Read-only file system (os error 30)",

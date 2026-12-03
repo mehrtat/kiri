@@ -1,6 +1,6 @@
 //! The roots every outbound TLS connection trusts: the system's own store
 //! (the macOS keychain trust settings, the Windows store, `/etc/ssl` on
-//! Linux) merged with the Mozilla set Kiri bundles. A company root CA the
+//! Linux) merged with the Mozilla set Piri bundles. A company root CA the
 //! system trusts then works for pulls, logins and Share (#303), and a
 //! Linux host without `ca-certificates` still reaches Docker Hub.
 //!
@@ -71,7 +71,7 @@ pub fn merge(
     roots
 }
 
-/// The Mozilla set Kiri bundles.
+/// The Mozilla set Piri bundles.
 pub fn bundled() -> &'static [CertificateDer<'static>] {
     webpki_root_certs::TLS_SERVER_ROOT_CERTS
 }

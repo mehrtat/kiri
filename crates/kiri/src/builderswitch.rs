@@ -1,5 +1,5 @@
 //! `kiri builder` and `kiri forge`: which builder `kiri build` uses, Forge
-//! (Kiri's standalone `kiri-forge` build engine) or BuildKit, plus independent
+//! (Piri's standalone `kiri-forge` build engine) or BuildKit, plus independent
 //! `kiri-forge` update checks, verified hot-swap installations, and Windows
 //! parity (`kiri build`, `kiri builder`, `kiri forge`, and multicall `kiri-forge.exe`).
 //!
@@ -28,7 +28,7 @@ use serde_json::json;
 /// Which builder a `kiri build` uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Builder {
-    /// Forge, Kiri's own build engine (`kiri-forge`).
+    /// Forge, Piri's own build engine (`kiri-forge`).
     Forge,
     /// BuildKit, as `kiri build` always built.
     Buildkit,
@@ -52,7 +52,7 @@ impl Builder {
     }
 }
 
-/// A `kiri builder` subcommand that is Kiri's, not docker's.
+/// A `kiri builder` subcommand that is Piri's, not docker's.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Cmd {
     Status,
@@ -64,7 +64,7 @@ pub enum Cmd {
     Usage,
 }
 
-/// `kiri builder ARGS` (ARGS without `builder`): Kiri's form, or None for
+/// `kiri builder ARGS` (ARGS without `builder`): Piri's form, or None for
 /// docker's (`prune`, `ls`, `use NAME` for a buildx builder…).
 pub fn parse(args: &[String]) -> Option<Cmd> {
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -84,14 +84,14 @@ pub fn parse(args: &[String]) -> Option<Cmd> {
 }
 
 pub const HELP: &str = "\
-usage: kiri builder [status]
+usage: piri builder [status]
        kiri builder use forge|buildkit
        kiri builder check
        kiri builder update [-y|--yes]
 
-Which builder kiri build uses: Forge, Kiri's own build engine, or BuildKit.
+Which builder kiri build uses: Forge, Piri's own build engine, or BuildKit.
 
-Forge makes images in Kiri's engine and reads the folder in place. It is
+Forge makes images in Piri's engine and reads the folder in place. It is
 on by default. A build it can't do yet goes to BuildKit, with a line saying why.
 BuildKit is always there.
 
@@ -112,11 +112,11 @@ kiri builder use NAME (a buildx builder).
 ";
 
 pub const FORGE_HELP: &str = "\
-usage: kiri forge [build] [OPTIONS] CONTEXT
+usage: piri forge [build] [OPTIONS] CONTEXT
        kiri forge check | update [-y|--yes]
        kiri forge images | rmi | du | prune | version
 
-Build images with Forge (Kiri's standalone build engine, kiri-forge), or manage
+Build images with Forge (Piri's standalone build engine, kiri-forge), or manage
 standalone Forge releases and cache:
   kiri forge [OPTIONS] .       Build with Forge (`build` is optional)
   kiri forge check             Check for a newer kiri-forge release
@@ -124,7 +124,7 @@ standalone Forge releases and cache:
   kiri forge SUBCOMMAND ...    Run `kiri-forge SUBCOMMAND` (build, images, rmi, du, prune, version)
 ";
 
-/// `WSLENV` variables forwarded from Windows `kiri.exe` to Kiri's Linux WSL distro.
+/// `WSLENV` variables forwarded from Windows `kiri.exe` to Piri's Linux WSL distro.
 #[cfg(windows)]
 const WSLENV_VARS: &[&str] = &[
     "KIRI_NATIVE_BUILD",
@@ -336,7 +336,7 @@ pub fn run_windows(args: &[String]) -> io::Result<()> {
             print!("{HELP}");
             Ok(())
         }
-        Cmd::Usage => Err(io::Error::other("usage: kiri builder use forge|buildkit")),
+        Cmd::Usage => Err(io::Error::other("usage: piri builder use forge|buildkit")),
         Cmd::Status | Cmd::Use(_) | Cmd::Check | Cmd::Update { .. } => {
             let all: Vec<String> = std::iter::once("builder".to_owned()).chain(args.iter().cloned()).collect();
             crate::wsl::run_with_env(&all, WSLENV_VARS)
@@ -344,7 +344,7 @@ pub fn run_windows(args: &[String]) -> io::Result<()> {
     }
 }
 
-/// `kiri build ARGS` on Windows: runs Forge inside Kiri's WSL engine by default,
+/// `kiri build ARGS` on Windows: runs Forge inside Piri's WSL engine by default,
 /// transparently translating Windows paths and falling back to `docker.exe` on BuildKit cases.
 #[cfg(windows)]
 pub fn build_windows(args: &[String]) -> io::Result<()> {
@@ -480,13 +480,13 @@ pub fn run(args: &[String]) -> io::Result<()> {
             print!("{HELP}");
             return Ok(());
         }
-        Cmd::Usage => return Err(io::Error::other("usage: kiri builder use forge|buildkit")),
+        Cmd::Usage => return Err(io::Error::other("usage: piri builder use forge|buildkit")),
         Cmd::Check => return run_check(),
         Cmd::Update { yes } => return run_update(yes),
         _ => {}
     }
     if !crate::client::alive() {
-        return Err(io::Error::other("Kiri isn't running. Open Kiri, or start it with `kiri daemon`"));
+        return Err(io::Error::other("Piri isn't running. Open Piri, or start it with `kiri daemon`"));
     }
     let env = std::env::var("KIRI_NATIVE_BUILD").ok();
     let report = match cmd {
@@ -693,7 +693,7 @@ pub(crate) fn run_update(yes: bool) -> io::Result<()> {
     // SAFETY: `geteuid` has no preconditions.
     if !daemon_up && unsafe { libc::geteuid() } != 0 {
         return Err(io::Error::other(
-            "Kiri isn't running. Start it first (`sudo systemctl start kiri`), or run `sudo kiri builder update`",
+            "Piri isn't running. Start it first (`sudo systemctl start kiri`), or run `sudo kiri builder update`",
         ));
     }
     let (current, latest, update_available, _) = check_info()?;
@@ -744,7 +744,7 @@ pub(crate) fn run_update(yes: bool) -> io::Result<()> {
 #[cfg(unix)]
 fn set_line(b: Builder) -> &'static str {
     match b {
-        Builder::Forge => "Set: kiri build uses Forge, Kiri's own build engine, from now on. A build it can't do yet goes to BuildKit.",
+        Builder::Forge => "Set: kiri build uses Forge, Piri's own build engine, from now on. A build it can't do yet goes to BuildKit.",
         Builder::Buildkit => "Set: kiri build uses BuildKit from now on, as before Forge.",
     }
 }
@@ -786,8 +786,8 @@ fn status_lines(report: &Value, here: Option<&str>, full: bool) -> Vec<String> {
     let mut out = Vec::new();
     if full {
         out.push(match used {
-            Builder::Forge => "kiri build uses Forge, Kiri's own build engine. A build it can't do yet goes to BuildKit. Back to BuildKit: kiri builder use buildkit".to_owned(),
-            Builder::Buildkit => "kiri build uses BuildKit. Forge, Kiri's own build engine, is off; to turn it on: kiri builder use forge".to_owned(),
+            Builder::Forge => "kiri build uses Forge, Piri's own build engine. A build it can't do yet goes to BuildKit. Back to BuildKit: kiri builder use buildkit".to_owned(),
+            Builder::Buildkit => "kiri build uses BuildKit. Forge, Piri's own build engine, is off; to turn it on: kiri builder use forge".to_owned(),
         });
     }
     if let Some(by) = by.filter(|_| used != setting) {
@@ -872,21 +872,21 @@ mod tests {
 
     #[test]
     fn help_names_both_builders_and_the_order() {
-        assert!(HELP.starts_with("usage: kiri builder"));
+        assert!(HELP.starts_with("usage: piri builder"));
         for w in [
             "use forge",
             "use buildkit",
             "check",
             "update [-y|--yes]",
             "--builder forge|buildkit",
-            "Forge, Kiri's own build engine",
+            "Forge, Piri's own build engine",
             "KIRI_NATIVE_BUILD",
             "on by default",
             "docker build is not changed",
         ] {
             assert!(HELP.contains(w), "{w}");
         }
-        assert!(FORGE_HELP.starts_with("usage: kiri forge"));
+        assert!(FORGE_HELP.starts_with("usage: piri forge"));
         assert!(FORGE_HELP.contains("`build` is optional"));
     }
 
@@ -1037,7 +1037,7 @@ mod tests {
             }
         });
         let l = status_lines(&on, None, true);
-        assert!(l[0].starts_with("kiri build uses Forge, Kiri's own build engine."), "{l:?}");
+        assert!(l[0].starts_with("kiri build uses Forge, Piri's own build engine."), "{l:?}");
         assert_eq!(l[1], "Forge: kiri-forge 0.1.1 (worker running)");
         assert_eq!(l[2], "Update available: kiri-forge 0.1.2 — run `kiri builder update` to install");
         assert_eq!(l[3], "BuildKit: running, never stops when idle");

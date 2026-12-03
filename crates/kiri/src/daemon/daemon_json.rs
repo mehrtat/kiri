@@ -1,5 +1,5 @@
-//! `~/.kiri/daemon.json`: Kiri's own daemon.json, with Docker's key names,
-//! so a setup copied from Docker's file works unchanged. Kiri reads the
+//! `~/.kiri/daemon.json`: Piri's own daemon.json, with Docker's key names,
+//! so a setup copied from Docker's file works unchanged. Piri reads the
 //! registry keys (`insecure-registries`, `registry-mirrors`; see
 //! kiri_image::config) and keeps every other key as it finds it. Docker
 //! Desktop's daemon.json is never read or written.
@@ -91,7 +91,7 @@ struct Read {
 static READ: Mutex<Option<Read>> = Mutex::new(None);
 
 /// What the file says now. A stat per call; read and parsed again only when
-/// it changed. No file, or one Kiri can't read, is no settings.
+/// it changed. No file, or one Piri can't read, is no settings.
 pub fn current() -> Arc<RegistryConfig> {
     with_current(|r| r.config.clone())
 }

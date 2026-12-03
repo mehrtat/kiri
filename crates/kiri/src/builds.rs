@@ -1,7 +1,7 @@
-//! Builds: BuildKit's history of `docker build`s on Kiri, for the window's
+//! Builds: BuildKit's history of `docker build`s on Piri, for the window's
 //! Builds view, read through `docker buildx history` (ls, inspect, logs).
 //!
-//! Only builders whose BuildKit container already exists on Kiri's engine
+//! Only builders whose BuildKit container already exists on Piri's engine
 //! are asked: asking any other would make buildx create one (and pull
 //! moby/buildkit). Asking a stopped one starts it, which wakes the VM, so
 //! the window asks only while the Builds view is open.
@@ -17,7 +17,7 @@ use crate::flavor::{CONTEXT, Name};
 #[path = "singleflight.rs"]
 pub(crate) mod singleflight;
 
-/// Kiri's BuildKit builder, a docker-container one on Kiri's context.
+/// Piri's BuildKit builder, a docker-container one on Piri's context.
 pub const BUILDER: Name = Name("kiri-build", "kiri-dev-build");
 
 /// Time limit for polled `docker buildx` list queries so a hung subprocess
@@ -67,12 +67,12 @@ fn buildx_command(args: &[&str]) -> io::Result<Command> {
     let docker = crate::client::docker_cli().ok_or_else(|| io::Error::other("no docker CLI found (Kiri.app bundles one)"))?;
     let host = kiri_host()?;
     let mut cmd = Command::new(docker);
-    // No console window flashing up from Kiri's window on Windows.
+    // No console window flashing up from Piri's window on Windows.
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
-    // Clear DOCKER_CONTEXT and point DOCKER_HOST at Kiri's socket/pipe so the
+    // Clear DOCKER_CONTEXT and point DOCKER_HOST at Piri's socket/pipe so the
     // implicit "default" builder (used by `docker compose build`) resolves to
-    // Kiri's engine while named builders on Kiri's context still work.
+    // Piri's engine while named builders on Piri's context still work.
     cmd.env_remove("DOCKER_CONTEXT").env("DOCKER_HOST", host).arg("buildx").args(args).stdin(Stdio::null());
     Ok(cmd)
 }
@@ -359,7 +359,7 @@ fn buildx_version_cached(
     }
 }
 
-/// The docker-container builders on Kiri's engine whose BuildKit container exists.
+/// The docker-container builders on Piri's engine whose BuildKit container exists.
 /// No buildx plugin (a distribution's plain docker CLI) means no builds yet, not an error.
 fn builders() -> io::Result<Vec<String>> {
     // Without the plugin, docker reads `buildx` as an unknown command or flag.
@@ -570,7 +570,7 @@ pub fn layers(builder: &str, id: &str) -> io::Result<Value> {
     Ok(json!({"builder": builder, "id": id, "images": images, "materials": info["Materials"]}))
 }
 
-/// An image in Kiri's store, pulled or built, the same way: read from the
+/// An image in Piri's store, pulled or built, the same way: read from the
 /// store's files, so the engine isn't asked and the VM isn't woken. Not on
 /// Windows, whose store is inside WSL.
 #[cfg(not(windows))]
@@ -605,7 +605,7 @@ pub(crate) fn stored_pinned(store: &kiri_image::Store, name: &str) -> io::Result
             let pins = store.hold_image(&found);
             Some((found, pins))
         })?
-        .ok_or_else(|| io::Error::other(format!("no image {name} in Kiri")))?;
+        .ok_or_else(|| io::Error::other(format!("no image {name} in Piri")))?;
     let manifest = json!({"config": {"digest": i.config_digest}, "layers": i.layers.iter().map(|l| json!({"size": l.size, "digest": l.digest})).collect::<Vec<_>>()});
     let config: Value = serde_json::from_slice(&store.read_config(&i.config_digest)?).map_err(io::Error::other)?;
     Ok((i, manifest, config, pins))
@@ -642,7 +642,7 @@ pub(crate) fn image(manifest: &Value, config: &Value, platform: Option<&str>) ->
     json!({
         "platform": platform.map(str::to_owned).unwrap_or_else(|| format!("{}/{}", config["os"].as_str().unwrap_or("linux"), config["architecture"].as_str().unwrap_or("?"))),
         "size": manifest["layers"].as_array().into_iter().flatten().filter_map(|l| l["size"].as_u64()).sum::<u64>(),
-        // The image's ID, to find it among Kiri's images.
+        // The image's ID, to find it among Piri's images.
         "config_digest": manifest["config"]["digest"],
         "layers": rows,
         "config": {
@@ -702,12 +702,12 @@ fn unbase64(s: &str) -> Vec<u8> {
     out
 }
 
-/// buildx's docker-container builder `kiri-build` on the Kiri context,
-/// loading every build into Kiri. Its BuildKit is the daemon's managed
+/// buildx's docker-container builder `kiri-build` on the Piri context,
+/// loading every build into Piri. Its BuildKit is the daemon's managed
 /// builder (daemon/builder.rs): the daemon makes that container when buildx
 /// first looks for it, starts it on demand and stops it when idle, so this
 /// only registers the name with buildx and makes it the builder docker uses
-/// for Kiri. Without buildx there is nothing to do: `docker build` sends
+/// for Piri. Without buildx there is nothing to do: `docker build` sends
 /// the classic POST /build, which the daemon runs in the same BuildKit.
 /// The window calls this once the daemon answers: the builder setup skips
 /// when the daemon is not up yet.
@@ -722,7 +722,7 @@ pub fn builder() -> io::Result<bool> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while !crate::client::alive() {
         if std::time::Instant::now() > deadline {
-            return Err(io::Error::other("the Kiri daemon isn't answering yet"));
+            return Err(io::Error::other("the Piri daemon isn't answering yet"));
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
@@ -735,7 +735,7 @@ pub fn builder() -> io::Result<bool> {
         cmd
     };
     if !new_docker().args(["buildx", "version"]).stdout(quiet()).stderr(quiet()).status()?.success() {
-        println!("docker build: no buildx plugin here, so docker builds with Kiri's classic builder API (the same BuildKit, run by the daemon)");
+        println!("docker build: no buildx plugin here, so docker builds with Piri's classic builder API (the same BuildKit, run by the daemon)");
         return Ok(false);
     }
     let inspect = new_docker().args(["buildx", "inspect", BUILDER.get()]).stderr(quiet()).output()?;
@@ -748,8 +748,8 @@ pub fn builder() -> io::Result<bool> {
         exists = !new_docker().args(["buildx", "rm", "--keep-state", BUILDER.get()]).stdout(quiet()).stderr(quiet()).status()?.success();
     }
     if !exists {
-        // buildx create takes the Kiri context's name; without that context
-        // (Linux makes it only in the optional "docker uses Kiri" step) buildx
+        // buildx create takes the Piri context's name; without that context
+        // (Linux makes it only in the optional "docker uses Piri" step) buildx
         // reads the name as a host and fails on tcp://kiri:2375.
         ensure_context(&docker)?;
         let made = new_docker()
@@ -760,7 +760,7 @@ pub fn builder() -> io::Result<bool> {
             return Err(io::Error::other(failure("docker buildx create failed", &made.stderr)));
         }
     }
-    // Which builder plain `docker build` uses, Docker's or Kiri's, as
+    // Which builder plain `docker build` uses, Docker's or Piri's, as
     // chosen (crate::buildwith): it needs this builder to exist.
     if let Err(e) = crate::buildwith::apply() {
         println!("docker build: could not set which builder it uses ({e})");
@@ -768,7 +768,7 @@ pub fn builder() -> io::Result<bool> {
     Ok(true)
 }
 
-/// The docker context named CONTEXT, pointing at Kiri's socket or Windows
+/// The docker context named CONTEXT, pointing at Piri's socket or Windows
 /// named pipe, made when missing. It is only made, never made current: which
 /// engine plain docker uses stays the user's choice.
 #[cfg(windows)]
@@ -784,7 +784,7 @@ fn ensure_context(docker: impl AsRef<std::ffi::OsStr>) -> io::Result<()> {
         return Ok(());
     }
     let host = format!("host=npipe://{}", crate::client::pipe().replace('\\', "/"));
-    let out = new_cmd().args(["context", "create", CONTEXT.get(), "--description", "Kiri (WSL2)", "--docker", &host]).stdout(quiet()).output()?;
+    let out = new_cmd().args(["context", "create", CONTEXT.get(), "--description", "Piri (WSL2)", "--docker", &host]).stdout(quiet()).output()?;
     if out.status.success() { Ok(()) } else { Err(io::Error::other(failure("docker context create failed", &out.stderr))) }
 }
 
@@ -796,7 +796,7 @@ fn ensure_context(docker: impl AsRef<std::ffi::OsStr>) -> io::Result<()> {
         return Ok(());
     }
     let host = format!("host=unix://{}", crate::client::socket()?.display());
-    let out = Command::new(docker).args(["context", "create", CONTEXT.get(), "--description", "Kiri", "--docker", &host]).stdout(quiet()).output()?;
+    let out = Command::new(docker).args(["context", "create", CONTEXT.get(), "--description", "Piri", "--docker", &host]).stdout(quiet()).output()?;
     if out.status.success() { Ok(()) } else { Err(io::Error::other(failure("docker context create failed", &out.stderr))) }
 }
 
@@ -832,7 +832,7 @@ mod tests {
     /// A build already removed (a second click, or several removed at once)
     /// is removed: BuildKit's "lease not found" isn't an error to show. But
     /// BuildKit says the same for a build still running, which stays listed:
-    /// that one, or one Kiri can't list, still says so.
+    /// that one, or one Piri can't list, still says so.
     #[test]
     fn removing_a_build_already_gone_is_done() {
         let lost = r#"lease "ref_b1d0ne": not found"#;
@@ -900,7 +900,7 @@ mod tests {
             json!({"Name": "custom-kiri", "Driver": "docker-container", "Nodes": [{"Name": "custom-kiri0", "Endpoint": "kiri"}]}),
             // Duplicate name must appear only once, keeping first-seen order.
             json!({"Name": "kiri-build", "Driver": "docker-container", "Nodes": [{"Name": "kiri-build0", "Endpoint": "kiri"}]}),
-            // Builder on Kiri without an existing BuildKit container must be skipped (never wake/create).
+            // Builder on Piri without an existing BuildKit container must be skipped (never wake/create).
             json!({"Name": "not-started", "Driver": "docker-container", "Nodes": [{"Name": "not-started0", "Endpoint": "kiri"}]}),
             json!({"Name": "default-missing", "Driver": "docker-container", "Nodes": [{"Name": "default-missing0", "Endpoint": "default"}]}),
             // Non-docker-container driver must be skipped.

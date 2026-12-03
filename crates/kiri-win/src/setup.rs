@@ -1,7 +1,7 @@
 //! First run on Windows: from a PC with no WSL to `docker run` working, in
 //! the window (setup.html; the protocol is in setup-protocol.md). Steps:
 //! WSL (downloaded with progress, installed after one administrator
-//! approval, then a restart), a Linux for Kiri (Kiri Linux, from the
+//! approval, then a restart), a Linux for Piri (Piri Linux, from the
 //! bundle; or Ubuntu, downloaded), the engine, the Docker tools, ready.
 //! Progress lives in %LOCALAPPDATA%\Kiri\setup.json, so a restart resumes.
 
@@ -82,7 +82,7 @@ struct Saved {
     /// Unix seconds of the last time setup turned WSL's optional components
     /// on and went to the restart step for them.
     components_on_at: Option<u64>,
-    /// Why setup last stopped, kept so a restart of Kiri doesn't lose it.
+    /// Why setup last stopped, kept so a restart of Piri doesn't lose it.
     last_error: Option<String>,
 }
 
@@ -102,11 +102,11 @@ struct State {
     sizes: Value,
     existing_ubuntu: bool,
     other_docker: bool,
-    /// The engine besides Kiri, by name (crate::buildwith), for the build question.
+    /// The engine besides Piri, by name (crate::buildwith), for the build question.
     other_engine: Option<&'static str>,
     make_default: bool,
-    /// Builds on Kiri: the answer to "Keep building with Docker / Build
-    /// with Kiri", asked only with another engine here.
+    /// Builds on Piri: the answer to "Keep building with Docker / Build
+    /// with Piri", asked only with another engine here.
     build_kiri: bool,
     autostart: bool,
     /// A first start: the page asks for the language before anything else.
@@ -161,14 +161,14 @@ fn save(s: &Saved) {
     save_to(&dir().join("setup.json"), s);
 }
 
-/// Whether setup put the engine in Kiri Linux (its own distro, `kiri`),
+/// Whether setup put the engine in Piri Linux (its own distro, `kiri`),
 /// not an Ubuntu of the person's own.
 pub(crate) fn kiri_linux() -> bool {
     let s = saved();
     s.linux.as_deref() == Some("kiri") && s.distro.as_deref() == Some(KIRI_DISTRO)
 }
 
-/// Kiri Linux made again from this build's kiri-linux.tar.gz, in `base`
+/// Piri Linux made again from this build's kiri-linux.tar.gz, in `base`
 /// (where it was): for a distro whose disk failed (wsldisk.rs). Everything
 /// in it is lost: images, containers, volumes, build cache.
 pub(crate) fn reimport_kiri_linux(base: &Path) -> io::Result<()> {
@@ -179,7 +179,7 @@ pub(crate) fn reimport_kiri_linux(base: &Path) -> io::Result<()> {
     wsl_ok(quiet("wsl.exe").args(["--import", KIRI_DISTRO]).arg(base).arg(&tar).args(["--version", "2"]))
 }
 
-/// The folder Kiri Linux is imported into: on the internal drive with the
+/// The folder Piri Linux is imported into: on the internal drive with the
 /// most room (wsldisk::roomiest), else in %LOCALAPPDATA%\Kiri\wsl.
 pub(crate) fn kiri_linux_dir() -> PathBuf {
     let local = dir();
@@ -190,7 +190,7 @@ pub(crate) fn kiri_linux_dir() -> PathBuf {
     }
 }
 
-/// The distro setup put Kiri in, for the bridge.
+/// The distro setup put Piri in, for the bridge.
 pub fn distro() -> Option<String> {
     saved_distro()
 }
@@ -215,11 +215,11 @@ pub(crate) fn verified(rel: &str) -> io::Result<PathBuf> {
         return Err(io::Error::other(format!("this build carries no checksum for {rel}; build the bundle with `cargo xtask windows`")));
     };
     if !path.is_file() {
-        return Err(io::Error::other(format!("{rel} is missing from Kiri's folder")));
+        return Err(io::Error::other(format!("{rel} is missing from Piri's folder")));
     }
     let got = sha256(&path)?;
     if got != want {
-        return Err(io::Error::other(format!("{rel} in Kiri's folder does not match this build (SHA-256 {got}); download Kiri again")));
+        return Err(io::Error::other(format!("{rel} in Piri's folder does not match this build (SHA-256 {got}); download Piri again")));
     }
     Ok(path)
 }
@@ -291,7 +291,7 @@ enum Wsl {
     Silent(String),
 }
 
-/// The most `wsl.exe --version` or `wsl.exe -l -q` may take when Kiri
+/// The most `wsl.exe --version` or `wsl.exe -l -q` may take when Piri
 /// works out whether to open setup, and at which step.
 /// It reads WSL's installed version and answers in well under a second;
 /// right after Windows starts or wakes the WSL service can take a few
@@ -381,7 +381,7 @@ fn existing_ubuntu() -> Option<String> {
     distros().unwrap_or_default().into_iter().find(|d| d.starts_with("Ubuntu"))
 }
 
-/// Another Docker on this PC: Docker Desktop, or a docker CLI on PATH that is not Kiri's.
+/// Another Docker on this PC: Docker Desktop, or a docker CLI on PATH that is not Piri's.
 fn other_docker() -> bool {
     let desktop = std::env::var_os("ProgramFiles").is_some_and(|p| Path::new(&p).join(r"Docker\Docker\Docker Desktop.exe").is_file());
     let ours = dir().join("bin");
@@ -400,7 +400,7 @@ fn restarted_since(at: u64) -> bool {
     now_secs().saturating_sub(uptime) > at
 }
 
-/// Whether the window should open on setup rather than Kiri.
+/// Whether the window should open on setup rather than Piri.
 /// Never opens setup (which could re-create an empty distro) when a custom
 /// storage folder in `storage.json` is currently offline.
 pub fn needed() -> bool {
@@ -775,14 +775,14 @@ fn install_wsl() -> io::Result<()> {
         s.restart_after = Some(now_secs());
         s.components_on_at = s.restart_after;
         save(&s);
-        // After the restart, Kiri opens once by itself and carries on.
+        // After the restart, Piri opens once by itself and carries on.
         if let Ok(exe) = std::env::current_exe() {
             let registered = quiet("reg.exe")
                 .args(["add", r"HKCU\Software\Microsoft\Windows\CurrentVersion\RunOnce", "/v", "KiriSetup", "/t", "REG_SZ", "/d", &format!("\"{}\"", exe.display()), "/f"])
                 .status()
                 .is_ok_and(|s| s.success());
                 if !registered {
-                    return Err(io::Error::other("Windows would not register Kiri to carry on after the restart"));
+                    return Err(io::Error::other("Windows would not register Piri to carry on after the restart"));
                 }
         }
         update(|s| {
@@ -798,16 +798,16 @@ fn install_wsl() -> io::Result<()> {
     Ok(())
 }
 
-/// Step 2: Kiri Linux from the bundle, or Ubuntu (already here, or downloaded).
+/// Step 2: Piri Linux from the bundle, or Ubuntu (already here, or downloaded).
 fn install_linux(kind: &str) -> io::Result<()> {
-    // The engine and Kiri Linux in the bundle are this build's architecture.
+    // The engine and Piri Linux in the bundle are this build's architecture.
     if let Some(e) = crate::win::arch_mismatch() {
         return Err(io::Error::other(e));
     }
     let base = dir().join("wsl");
     std::fs::create_dir_all(&base)?;
     let distro = if kind == "kiri" {
-        update(|s| s.tasks = tasks(&[tr("Unpack Kiri Linux"), tr("Add it to WSL"), tr("Start it")]));
+        update(|s| s.tasks = tasks(&[tr("Unpack Piri Linux"), tr("Add it to WSL"), tr("Start it")]));
         task(0, "active", "");
         let tar = verified("kiri-linux.tar.gz")?;
         task(0, "done", &format!("{} MB", std::fs::metadata(&tar)?.len().div_ceil(1_000_000)));
@@ -827,12 +827,12 @@ fn install_linux(kind: &str) -> io::Result<()> {
         let existing = existing_ubuntu();
         let distro = match existing {
             Some(d) => {
-                update(|s| s.tasks = tasks(&[tr("Use the Ubuntu already here"), tr("Install Kiri's engine in it"), tr("Start it")]));
+                update(|s| s.tasks = tasks(&[tr("Use the Ubuntu already here"), tr("Install Piri's engine in it"), tr("Start it")]));
                 task(0, "done", &d);
                 d
             }
             None => {
-                update(|s| s.tasks = tasks(&[tr("Download Ubuntu"), tr("Unpack it into WSL"), tr("Install Kiri's engine in it"), tr("Start it")]));
+                update(|s| s.tasks = tasks(&[tr("Download Ubuntu"), tr("Unpack it into WSL"), tr("Install Piri's engine in it"), tr("Start it")]));
                 let file = download(&UBUNTU, 0)?;
                 update(|s| s.progress = None);
                 task(1, "active", "≈ 1.6 GB");
@@ -900,8 +900,8 @@ fn engine() -> io::Result<()> {
     });
     task(0, "active", "");
     let t0 = Instant::now();
-    // Started here, not only waited for: setup resumed after Kiri or
-    // Windows restarted finds Kiri's Linux there but its engine not running,
+    // Started here, not only waited for: setup resumed after Piri or
+    // Windows restarted finds Piri's Linux there but its engine not running,
     // and nothing else starts it while the window is on setup.
     if !crate::client::alive()
         && let Err(e) = crate::engine::ensure_daemon()
@@ -913,7 +913,7 @@ fn engine() -> io::Result<()> {
             return Err(io::Error::other("cancelled"));
         }
         if t0.elapsed() > Duration::from_secs(60) {
-            return Err(io::Error::other("Kiri's engine did not answer within a minute"));
+            return Err(io::Error::other("Piri's engine did not answer within a minute"));
         }
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -969,7 +969,7 @@ fn tools() -> io::Result<()> {
     update(|s| {
         s.step = "tools";
         s.progress = None;
-        s.tasks = tasks(&["docker 29.9.2".to_owned(), "Compose v5.8.0".to_owned(), "buildx v0.38.1".to_owned(), tr("docker build on Kiri"), tr("Make Kiri the default")]);
+        s.tasks = tasks(&["docker 29.9.2".to_owned(), "Compose v5.8.0".to_owned(), "buildx v0.38.1".to_owned(), tr("docker build on Piri"), tr("Make Piri the default")]);
     });
     task(0, "active", "");
     for f in ["bin/docker.exe", "bin/kiri.exe", "bin/cli-plugins/docker-compose.exe", "bin/cli-plugins/docker-buildx.exe"] {
@@ -1025,7 +1025,7 @@ fn tools() -> io::Result<()> {
             .unwrap_or_else(|| "installing the Docker tools failed".to_owned());
         return Err(io::Error::other(why));
     }
-    // The user may have toggled "Make Kiri the default for docker" while
+    // The user may have toggled "Make Piri the default for docker" while
     // setup-tools.ps1 ran, after `make_default` above was already read (#369).
     let want_default = STATE.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|s| s.make_default);
     if want_default {
@@ -1041,7 +1041,7 @@ fn tools() -> io::Result<()> {
     }
     let bin_dir = dir().join("bin");
     let _ = crate::dockerctx::ensure_windows_forge_exe(&bin_dir, &bin_dir.join("kiri.exe"));
-    // From here on Kiri runs from %LOCALAPPDATA%\Kiri, not the download folder.
+    // From here on Piri runs from %LOCALAPPDATA%\Kiri, not the download folder.
     if let Ok(exe) = std::env::current_exe() {
         let installed = dir().join("kiri-win.exe");
         if exe != installed {
@@ -1055,20 +1055,20 @@ fn tools() -> io::Result<()> {
     Ok(())
 }
 
-/// Ready → Open Kiri: remember setup is done, start at sign-in if asked.
+/// Ready → Open Piri: remember setup is done, start at sign-in if asked.
 fn finish() {
     let autostart = STATE.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_none_or(|s| s.autostart);
     crate::engine::heal_docker_config(&crate::client::pipe());
-    // Apply "Make Kiri the default for docker" on finish too (e.g. if checked after tools finished).
+    // Apply "Make Piri the default for docker" on finish too (e.g. if checked after tools finished).
     if STATE.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|s| s.make_default)
         && let Err(e) = crate::engine::use_kiri_context()
     {
         crate::serve::log(&format!("docker context: could not make kiri default ({e})"));
     }
-    // Which builder docker build uses: asked with another engine here, Kiri's without.
+    // Which builder docker build uses: asked with another engine here, Piri's without.
     let asked = STATE.lock().unwrap_or_else(PoisonError::into_inner).as_ref().filter(|s| s.other_docker).map(|s| s.build_kiri);
     let built = match asked {
-        Some(kiri) => crate::buildwith::choose(if kiri { crate::buildwith::With::Kiri } else { crate::buildwith::With::Docker }),
+        Some(kiri) => crate::buildwith::choose(if kiri { crate::buildwith::With::Piri } else { crate::buildwith::With::Docker }),
         None => crate::buildwith::apply(),
     };
     if let Err(e) = built {
@@ -1211,7 +1211,7 @@ pub fn on_message(msg: &str) {
         }
         "setup-install-wsl" => run("wsl", install_wsl),
         "setup-restart" => {
-            let _ = quiet("shutdown.exe").args(["/r", "/t", "5", "/c", "Kiri: finishing Windows Subsystem for Linux"]).status();
+            let _ = quiet("shutdown.exe").args(["/r", "/t", "5", "/c", "Piri: finishing Windows Subsystem for Linux"]).status();
         }
         "setup-later" => Handle.run(crate::app::Ui::hide),
         "setup-choose" => {
@@ -1493,7 +1493,7 @@ mod tests {
         // First run, or no distro picked yet: setup, without asking WSL.
         assert!(needs_setup(false, Some("kiri"), || panic!("asked WSL")));
         assert!(needs_setup(true, None, || panic!("asked WSL")));
-        // Kiri's distro listed: Kiri. Gone from the list: setup again.
+        // Piri's distro listed: Piri. Gone from the list: setup again.
         assert!(!needs_setup(true, Some("kiri"), || listed(&["docker-desktop", "kiri"])));
         assert!(needs_setup(true, Some("kiri"), || listed(&["Ubuntu"])));
         assert!(needs_setup(true, Some("kiri"), || listed(&[])));
@@ -1522,7 +1522,7 @@ mod tests {
         assert!(t.elapsed() < ten, "waited {:?}", t.elapsed());
         // It fails with WSL's own time-out: the main window too.
         assert!(!needs_setup(true, Some("kiri"), || listed_by(quiet("cmd.exe").raw_arg("/c echo Error code: Wsl/Service/WSAETIMEDOUT 1>&2 & exit 1"), ten)));
-        // It answers: Kiri's distro listed, the main window; gone, setup.
+        // It answers: Piri's distro listed, the main window; gone, setup.
         assert!(!needs_setup(true, Some("kiri"), || listed_by(quiet("cmd.exe").raw_arg("/c echo docker-desktop& echo kiri"), ten)));
         assert!(needs_setup(true, Some("kiri"), || listed_by(quiet("cmd.exe").raw_arg("/c echo Ubuntu"), ten)));
         // No WSL at all lists nothing: setup.

@@ -35,7 +35,7 @@ pub fn start() -> io::Result<()> {
     Ok(())
 }
 
-/// True when macOS will send `*.kiri.local` lookups to Kiri.
+/// True when macOS will send `*.kiri.local` lookups to Piri.
 pub fn installed() -> bool {
     std::fs::read_to_string(RESOLVER).is_ok_and(|s| s.contains(&format!("port {PORT}")))
 }
@@ -879,7 +879,7 @@ where
 /// longest domain that `name` is in (VPNs such as NetBird, Tailscale, WireGuard
 /// and AnyConnect register split-DNS in `scutil --dns`, #1067), else
 /// `/etc/resolv.conf`'s (falling back to `scutil --dns`'s primary resolver).
-/// Kiri's own `kiri.local` resolver is skipped: its server answers 127.0.0.1,
+/// Piri's own `kiri.local` resolver is skipped: its server answers 127.0.0.1,
 /// the Mac's loopback, which means nothing in a container.
 #[cfg_attr(not(test), allow(dead_code))]
 fn mac_resolvers(name: &str, resolv_conf: &Path, resolver_dir: &Path) -> Vec<SocketAddr> {
@@ -1077,7 +1077,7 @@ mod tests {
         assert_eq!(r("corp.example"), ["10.0.0.53:53"]);
         assert_eq!(r("db.eu.corp.example"), ["10.1.0.53:5353"], "the longest domain wins");
         assert_eq!(r("notcorp.example"), ["192.168.1.1:53", "[2001:db8::53]:53"]);
-        assert_eq!(r("web.kiri.local"), ["192.168.1.1:53", "[2001:db8::53]:53"], "Kiri's own resolver is the Mac's loopback");
+        assert_eq!(r("web.kiri.local"), ["192.168.1.1:53", "[2001:db8::53]:53"], "Piri's own resolver is the Mac's loopback");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1339,7 +1339,7 @@ resolver #1
         assert_eq!(pick("app.doh.corp.internal", false), (Vec::<String>::new(), true));
         // Scoped-only section after `DNS configuration (for scoped queries)` is ignored.
         assert_eq!(pick("a.scoped-only.internal", false).0, ["192.168.1.1:53", "[2001:db8::53]:53"]);
-        // `kiri.local` never loops back to Kiri's host stub.
+        // `kiri.local` never loops back to Piri's host stub.
         assert_eq!(pick("web.kiri.local", false).0, ["192.168.1.1:53", "[2001:db8::53]:53"]);
 
         // An explicit `/etc/resolver/corp.internal` file overrides `scutil --dns` on an exact domain tie,

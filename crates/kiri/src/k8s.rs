@@ -1,5 +1,5 @@
 //! `kiri k8s`: a single-node Kubernetes cluster (k3s) in one privileged
-//! Kiri container, as OrbStack and Docker Desktop offer. Its API server is
+//! Piri container, as OrbStack and Docker Desktop offer. Its API server is
 //! on `127.0.0.1:6443` (or the next free port), its state in the `kiri-k8s` volume, and `kubectl`
 //! gets a `kiri` context in its own file (src/kubeconfig.rs), at each start, at the engine's
 //! start while the node runs, and by `kiri k8s status`; `delete` takes it out.
@@ -75,8 +75,8 @@ const MAX_K3S_ARGS: usize = 64;
 /// Maximum size in bytes of an auto-deployed manifest in `~/.kiri/k8s-manifests`.
 const MAX_MANIFEST_BYTES: u64 = 4 << 20;
 
-const USAGE_SET: &str = "usage: kiri k8s set [--lan on|off] [--tls-san NAME,…] [--port N] [--version TAG|default] [--k3s-arg ARG]… [--clear-k3s-args]";
-const USAGE_K8S: &str = "usage: kiri k8s start [--use] | stop | status [--json] | delete | set [--lan on|off] [--tls-san NAME,…] [--port N] [--version TAG|default] [--k3s-arg ARG]… [--clear-k3s-args]";
+const USAGE_SET: &str = "usage: piri k8s set [--lan on|off] [--tls-san NAME,…] [--port N] [--version TAG|default] [--k3s-arg ARG]… [--clear-k3s-args]";
+const USAGE_K8S: &str = "usage: piri k8s start [--use] | stop | status [--json] | delete | set [--lan on|off] [--tls-san NAME,…] [--port N] [--version TAG|default] [--k3s-arg ARG]… [--clear-k3s-args]";
 
 impl Config {
     pub(crate) fn api_port(&self) -> u16 {
@@ -103,7 +103,7 @@ pub(crate) fn bound_port(info: &serde_json::Value) -> Option<u16> {
     live.as_str().or(made.as_str()).and_then(|p| p.parse().ok())
 }
 
-/// A port no program on the Mac holds (another Kiri's cluster, Docker
+/// A port no program on the Mac holds (another Piri's cluster, Docker
 /// Desktop's, a tunnel): nothing answers on it and it can be bound.
 fn port_free(port: u16, lan: bool) -> bool {
     let local = std::net::SocketAddr::from(([127, 0, 0, 1], port));
@@ -119,7 +119,7 @@ fn pick_port(want: u16, lan: bool) -> io::Result<u16> {
     let last = want.saturating_add(PORT_TRIES);
     (want..=last).find(|&p| port_free(p, lan)).ok_or_else(|| {
         io::Error::other(format!(
-            "ports {want}–{last} are all in use on this Mac, so the cluster's API server has none to take. Choose another in Settings → Kubernetes (or `kiri k8s set --port N`), or stop what holds them, such as another Kiri's Kubernetes"
+            "ports {want}–{last} are all in use on this Mac, so the cluster's API server has none to take. Choose another in Settings → Kubernetes (or `kiri k8s set --port N`), or stop what holds them, such as another Piri's Kubernetes"
         ))
     })
 }
@@ -985,7 +985,7 @@ fn host_manifest() -> String {
     };
     let zones: Vec<String> = HOST_NAMES.iter().map(|n| format!("{n}:53")).collect();
     format!(
-        "# Written by Kiri at each `kiri k8s start`: pods resolve the host's names, as containers do.\n\
+        "# Written by Piri at each `kiri k8s start`: pods resolve the host's names, as containers do.\n\
 apiVersion: v1\n\
 kind: ConfigMap\n\
 metadata:\n\
@@ -1006,7 +1006,7 @@ data:\n\
 /// A CoreDNS that was running before the manifest was there doesn't see it
 /// (its `reload` watches the Corefile, not what it imports), so once k3s
 /// has applied the ConfigMap, CoreDNS is restarted: only when the manifest
-/// was just written, so a cluster's first start with it, or a Kiri that
+/// was just written, so a cluster's first start with it, or a Piri that
 /// changes it.
 fn restart_coredns() -> io::Result<()> {
     let script = "k='kubectl -n kube-system'; for i in $(seq 90); do \
@@ -1073,7 +1073,7 @@ pub(crate) fn sync(wait: Duration) -> io::Result<bool> {
         return Ok(false);
     }
     let initial_restarts = initial["RestartCount"].as_u64();
-    // A cluster made by an older Kiri gets it here too, at the engine's start.
+    // A cluster made by an older Piri gets it here too, at the engine's start.
     let host_names_written = host_names().unwrap_or_else(|e| {
         crate::diag::warn!("host names manifest not written", error = e);
         false
@@ -1152,7 +1152,7 @@ fn status(json: bool) -> io::Result<()> {
     }
     println!("{}", format_status(Some(&info), &cfg));
     if state == "running" {
-        // A context missing or out of date (written by an older Kiri, or not at all) is put right.
+        // A context missing or out of date (written by an older Piri, or not at all) is put right.
         if let Err(e) = sync(Duration::ZERO) {
             println!("kubectl context `{CONTEXT}` not written: {e}");
         }

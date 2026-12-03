@@ -248,7 +248,7 @@ t("USB periodic polls do not churn DOM when unchanged", () => {
   const payload = {
     type: "usb",
     can: "attach",
-    note: "A device in Kiri is gone from the Mac until you detach it.",
+    note: "A device in Piri is gone from the Mac until you detach it.",
     devices: [{ key: "0x01", name: "Zigbee Stick", id: "10c4:ea60", speed: "full", state: "host", path: "" }],
   };
   kiri.on(payload);

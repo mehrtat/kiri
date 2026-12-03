@@ -1,4 +1,4 @@
-//! Settings → Storage: the folder a person chose for Kiri's data, kept in
+//! Settings → Storage: the folder a person chose for Piri's data, kept in
 //! `~/.kiri/storage.json` (`{"path": "/Volumes/External/kiri"}`), beside
 //! `vm.json` and never inside the data folder itself.
 //!
@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 pub const FILE: &str = "storage.json";
 
 /// Written into a data folder once a move into it is complete: what tells
-/// a Kiri data folder from an empty mount point or someone else's files.
+/// a Piri data folder from an empty mount point or someone else's files.
 pub const MARKER: &str = ".kiri-storage";
 
 /// What `storage.json` holds.
@@ -33,14 +33,14 @@ pub struct Choice {
     pub previous: Option<PathBuf>,
 }
 
-/// The chosen folder isn't there, or isn't Kiri's (its drive isn't
+/// The chosen folder isn't there, or isn't Piri's (its drive isn't
 /// connected): the error [`crate::Store::default_root`] gives for it.
 #[derive(Debug)]
 pub struct Unavailable(pub PathBuf);
 
 impl std::fmt::Display for Unavailable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Kiri's data folder {} isn't available: connect its drive, or choose Settings → Storage → Reset to default", self.0.display())
+        write!(f, "Piri's data folder {} isn't available: connect its drive, or choose Settings → Storage → Reset to default", self.0.display())
     }
 }
 

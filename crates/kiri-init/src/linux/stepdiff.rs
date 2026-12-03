@@ -641,7 +641,7 @@ impl<W: Write> Writer<'_, W> {
     /// file, content), so it is a changed version of that code and not the
     /// original. BuildKit is Copyright The BuildKit Authors, licensed under
     /// the Apache License 2.0. Licence texts and upstream notices are in
-    /// NOTICE, section "Code ported into Kiri".
+    /// NOTICE, section "Code ported into Piri".
     fn same(&self, b: &Stat, bfd: &OwnedFd, u: &Stat, upath: &Path, ucpath: &CString) -> io::Result<bool> {
         if b.mode != u.mode || b.uid != u.uid || b.gid != u.gid || b.rdev != u.rdev {
             return Ok(false);

@@ -1,14 +1,14 @@
-//! `kiri build`: the native builder in Kiri's engine, with the folder read
+//! `kiri build`: the native builder in Piri's engine, with the folder read
 //! in place (`POST /kiri/build`), and BuildKit for what it does not cover.
 //!
-//! The native builder (Forge, Kiri's own build engine) is on by default.
+//! The native builder (Forge, Piri's own build engine) is on by default.
 //! The first one given wins: `--builder forge|buildkit` (or `kiri`, Forge's
 //! name before) for this build, `KIRI_NATIVE_BUILD` (here, else the engine's),
 //! then the setting (`kiri builder use`, Settings → Builds; builderswitch.rs).
 //!
 //! The fallback is the build `kiri build` has always run, unchanged: the
-//! docker CLI's `docker build` on Kiri's daemon (docker.rs), which builds
-//! with Kiri's pinned BuildKit. It is taken, with one line saying why, when
+//! docker CLI's `docker build` on Piri's daemon (docker.rs), which builds
+//! with Piri's pinned BuildKit. It is taken, with one line saying why, when
 //! the native builder says it does not cover the build, and as before the
 //! native builder existed when BuildKit is the builder chosen.
 //!
@@ -209,7 +209,7 @@ fn parse_with(args: &[String], mut held: Option<&mut Vec<HeldSecret>>) -> Parsed
                 }
             }
             "-q" | "--quiet" => flags.quiet = true,
-            // The image always lands in Kiri's store.
+            // The image always lands in Piri's store.
             "--load" => {}
             other => return Parsed::Fallback(other.to_owned()),
         }
@@ -220,7 +220,7 @@ fn parse_with(args: &[String], mut held: Option<&mut Vec<HeldSecret>>) -> Parsed
         return Parsed::Fallback("a context from stdin".into());
     }
     // BuildKit's own test (dockerui DetectGitContext): a context it reads as
-    // Git, or fails to read as Git, never goes to the plain URL fetch. Kiri's
+    // Git, or fails to read as Git, never goes to the plain URL fetch. Piri's
     // builder fetches no git repository: such a build is BuildKit's.
     let git = !matches!(crate::forge_rpc::parse_git_ref(&context), Ok(None));
     let http = context.starts_with("http://") || context.starts_with("https://");
@@ -336,7 +336,7 @@ pub(crate) fn builder_line(b: Builder) -> &'static str {
 pub(crate) const HELP: &str = "\
 Usage:  kiri build [OPTIONS] PATH
 
-Build an image from a Dockerfile, with Forge, Kiri's own build engine, or
+Build an image from a Dockerfile, with Forge, Piri's own build engine, or
 with BuildKit. Forge is on by default; it reads the folder in place, and a
 build it does not cover yet goes to BuildKit, with a line saying why.
 Switch back to BuildKit with `kiri builder use buildkit`, or for one build with --builder buildkit.
@@ -364,7 +364,7 @@ Options:
       --network string       Set the networking mode for the RUN instructions during build (default, none, host)
       --shm-size bytes       Shared memory size for build containers
       --ulimit ulimit        Ulimit options
-      --builder string       Builder for this build only: forge (Kiri's own build engine;
+      --builder string       Builder for this build only: forge (Piri's own build engine;
                              kiri is the same) or buildkit.
                              Default: KIRI_NATIVE_BUILD (1 or 0) if set, else the setting
                              (kiri builder use forge|buildkit; Forge by default).
@@ -814,7 +814,7 @@ pub(crate) fn docker_args(rest: &[String]) -> Vec<String> {
     std::iter::once("build".to_owned()).chain(rest.iter().cloned()).collect()
 }
 
-/// When `kiri build` runs inside Kiri's Windows WSL distro (which has no
+/// When `kiri build` runs inside Piri's Windows WSL distro (which has no
 /// `docker` binary) with `KIRI_FALLBACK_EXIT=86`, return that exit code so
 /// `kiri.exe` on Windows falls back to `docker.exe build`.
 #[cfg(unix)]
@@ -1027,7 +1027,7 @@ mod tests {
         assert_eq!(p(&["--build-context", "a=git@example.invalid:x/y", "."]), Parsed::Fallback("--build-context".into()));
         assert_eq!(p(&["-"]), Parsed::Fallback("a context from stdin".into()));
         // A Git context is BuildKit's, in every form it reads as one, and
-        // whatever else the build asks (Kiri's builder fetches no git
+        // whatever else the build asks (Piri's builder fetches no git
         // repository in this release).
         let gits = [
             "https://github.com/a/b.git",

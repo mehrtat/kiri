@@ -109,7 +109,7 @@ mod tests {
         assert_eq!(Mirror::parse("http://127.0.0.1:5000").unwrap().as_url(), "http://127.0.0.1:5000");
         assert!(!Mirror::parse("127.0.0.1:5000").unwrap().http);
         assert_eq!(Mirror::parse("https://mirror.example.net/docker.io").unwrap().buildkit(), "mirror.example.net/docker.io");
-        // Docker asks a mirror written http:// over plain HTTP; so does Kiri.
+        // Docker asks a mirror written http:// over plain HTTP; so does Piri.
         let plain = Mirror::parse("http://Mirror.Lan:5000/").unwrap();
         assert_eq!((plain.host.as_str(), plain.http, plain.as_url().as_str()), ("mirror.lan:5000", true, "http://mirror.lan:5000"));
         assert!(!Mirror::parse("mirror.lan:5000").unwrap().http);

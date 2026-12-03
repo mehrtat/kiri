@@ -1,4 +1,4 @@
-# Kiri on Windows: installs the Linux engine into a WSL2 distro, and
+# Piri on Windows: installs the Linux engine into a WSL2 distro, and
 # kiri-win.exe, which serves the Docker API on \\.\pipe\kiri for the Windows
 # docker CLI (as the `kiri` context) and carries it into WSL. It brings the
 # docker CLI, Compose and buildx too, as Kiri.app does, so no other Docker
@@ -11,9 +11,9 @@
 # runs `-Uninstall -IfSetUp` when removed: nothing happens unless first-run
 # setup completed, and the distro setup chose is taken from setup.json.
 # kiri-win.exe runs `-Update` (update.rs) when it quits for an update it
-# downloaded: once that process is gone the staged MSI upgrades Kiri
-# silently and the new Kiri opens.
-# Kiri becomes docker's default engine (the current context, and the builder
+# downloaded: once that process is gone the staged MSI upgrades Piri
+# silently and the new Piri opens.
+# Piri becomes docker's default engine (the current context, and the builder
 # `docker build` uses) unless Docker Desktop is installed; -Default makes it
 # the default anyway.
 param(
@@ -34,7 +34,7 @@ $ErrorActionPreference = "Stop"
 # signature (matching kiri-win.exe's SignerCertificate.Thumbprint when
 # kiri-win.exe is signed, refusing silent /qn install of unsigned MSIs),
 # upgrades silently (per user, no prompt; 3010 is "done, restart Windows
-# later"), clears the stage when that went through, and opens the new Kiri.
+# later"), clears the stage when that went through, and opens the new Piri.
 if ($Update) {
   if (-not $Msi) { throw "-Update needs -Msi" }
   if (-not $Sha256 -or $Sha256 -notmatch '^[0-9a-fA-F]{64}$') { throw "-Update needs a 64-character hex -Sha256" }
@@ -86,7 +86,7 @@ $link = Join-Path ([Environment]::GetFolderPath("Startup")) "Kiri.lnk"
 $dockerConfig = Join-Path $env:USERPROFILE ".docker\config.json"
 $elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 
-# Kiri's bin on this user's PATH: last, so a docker CLI already installed
+# Piri's bin on this user's PATH: last, so a docker CLI already installed
 # (Docker Desktop's is on the system PATH, which comes first) keeps winning.
 # Through the registry, not [Environment]::SetEnvironmentVariable, which
 # would write REG_SZ and turn %USERPROFILE% and the like in the user's PATH
@@ -116,7 +116,7 @@ function Set-KiriPath([bool]$On) {
 
 # Compose and buildx in ~/.docker/cli-plugins only when no other engine
 # already provides them (leaving Docker Desktop's plugins in Program Files
-# untouched), and any legacy Kiri cliPluginsExtraDirs entry removed (#1138).
+# untouched), and any legacy Piri cliPluginsExtraDirs entry removed (#1138).
 function Set-KiriPlugins([bool]$On) {
   if (-not $On -and (Test-Path $exe)) {
     $p = Start-Process $exe -ArgumentList "--uninstall-plugins" -Wait -PassThru
@@ -181,7 +181,7 @@ if ($Uninstall) {
     Start-Transcript -Path (Join-Path $env:TEMP "kiri-uninstall.log") -Force | Out-Null
     "PowerShell $PSHOME ($([IntPtr]::Size * 8)-bit), elevated: $elevated, interactive: $([Environment]::UserInteractive), distro: $Distro"
     if ($elevated) {
-      Write-Host "Kiri: not undoing setup from an elevated session (it would act on the administrator's WSL and docker settings, not yours): uninstall from a non-elevated session"
+      Write-Host "Piri: not undoing setup from an elevated session (it would act on the administrator's WSL and docker settings, not yours): uninstall from a non-elevated session"
       Stop-Transcript | Out-Null
       exit 1
     }
@@ -193,16 +193,16 @@ if ($Uninstall) {
   function Step([string]$What, [scriptblock]$Do) {
     try { & $Do; Write-Host "- $What" } catch { Write-Host "- $What : FAILED: $_"; $script:problems += $What }
   }
-  # Uninstalling stops everything Kiri runs: kiri-win is gone (above); any
-  # kiri or docker command still running from Kiri's folder (`kiri share`, a
+  # Uninstalling stops everything Piri runs: kiri-win is gone (above); any
+  # kiri or docker command still running from Piri's folder (`kiri share`, a
   # docker compose up) goes too, before the engine in WSL stops (below).
-  Step "Kiri commands still running stopped" {
+  Step "Piri commands still running stopped" {
     Get-Process kiri, kiri-forge, kfg, docker, docker-compose, docker-buildx -ErrorAction SilentlyContinue |
       Where-Object { $_.Path -and $_.Path.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase) } |
       Stop-Process -Force
   }
   # Before the builder goes: docker build's own builder back as it was
-  # before Kiri changed it (crates/kiri/src/buildwith.rs), from kiri-win.
+  # before Piri changed it (crates/kiri/src/buildwith.rs), from kiri-win.
   Step "docker build given back its own builder" {
     if (Test-Path $exe) { $p = Start-Process $exe -ArgumentList "--uninstall-builds" -Wait -PassThru; if ($p.ExitCode -ne 0) { throw "kiri-win exited $($p.ExitCode)" } }
   }
@@ -224,13 +224,13 @@ if ($Uninstall) {
   Step "Compose and buildx taken out of $dockerConfig" { Set-KiriPlugins $false }
   Step "$bin taken off PATH" { Set-KiriPath $false }
   # Both ways it was ever set: the Startup-folder shortcut, and the Run
-  # value setup's "Start Kiri when I sign in" writes (setup.rs).
+  # value setup's "Start Piri when I sign in" writes (setup.rs).
   Step "start at sign-in removed" {
     Remove-Item $link -Force -ErrorAction SilentlyContinue
     Remove-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "Kiri" -ErrorAction SilentlyContinue
   }
   # The engine in WSL. A distro setup imported under %LOCALAPPDATA%\Kiri\wsl
-  # (Kiri Linux as `kiri`, or Ubuntu when `wsl --install` was not available)
+  # (Piri Linux as `kiri`, or Ubuntu when `wsl --install` was not available)
   # keeps its disk, with the images and containers, in the folder the MSI
   # deletes next: it is unregistered here, so WSL does not keep a distro
   # whose disk is gone. A distro of the user's own only loses the engine.
@@ -239,9 +239,9 @@ if ($Uninstall) {
   if ($Distro -eq "kiri" -or $kiriOwned) {
     Step "WSL distro '$Distro' stopped" { wsl.exe --terminate $Distro 2>$null | Out-Null }
     if ($base) {
-      Write-Host "The WSL distro '$Distro' is Kiri's (its disk is $base\ext4.vhdx): it is unregistered, and the images, containers and volumes on that disk are deleted with it."
+      Write-Host "The WSL distro '$Distro' is Piri's (its disk is $base\ext4.vhdx): it is unregistered, and the images, containers and volumes on that disk are deleted with it."
       Step "WSL distro '$Distro' unregistered" { wsl.exe --unregister $Distro 2>$null | Out-Null; if ($LASTEXITCODE -ne 0) { throw "wsl --unregister exited $LASTEXITCODE" } }
-      # Setup may put Kiri Linux on another drive (<X>:\Kiri\wsl\kiri, the
+      # Setup may put Piri Linux on another drive (<X>:\Kiri\wsl\kiri, the
       # one with the most room): its folders, now empty, go too; a folder
       # that still holds anything stays.
       if (-not $kiriOwned) {
@@ -280,7 +280,7 @@ if ($Uninstall) {
       Write-Host "  To remove it, in an elevated PowerShell:  Get-DnsClientNrptRule | Where-Object { `$_.Namespace -contains '.kiri.local' } | Remove-DnsClientNrptRule -Force"
     }
   }
-  if ($problems.Count) { Write-Host "Kiri is removed, with $($problems.Count) step(s) that failed (above)." } else { Write-Host "Kiri is removed." }
+  if ($problems.Count) { Write-Host "Piri is removed, with $($problems.Count) step(s) that failed (above)." } else { Write-Host "Piri is removed." }
   if ($IfSetUp) { Stop-Transcript | Out-Null }
   if ($problems.Count) { exit 1 }
   return
@@ -310,22 +310,22 @@ Start-Process $exe -ArgumentList "--distro", $Distro
 
 $docker = (Get-Command docker.exe).Source
 & $docker context rm -f kiri 2>$null | Out-Null
-& $docker context create kiri --description "Kiri (WSL2)" --docker "host=npipe:////./pipe/kiri" | Out-Null
-# docker build: BuildKit in a Kiri container, loading what it builds into
-# Kiri (kiri-win makes it too, if this finds the engine not up yet).
+& $docker context create kiri --description "Piri (WSL2)" --docker "host=npipe:////./pipe/kiri" | Out-Null
+# docker build: BuildKit in a Piri container, loading what it builds into
+# Piri (kiri-win makes it too, if this finds the engine not up yet).
 & $docker buildx inspect kiri-build 2>$null | Out-Null
 if ($LASTEXITCODE -ne 0) { & $docker buildx create --name kiri-build --driver docker-container --driver-opt default-load=true kiri 2>$null | Out-Null }
 
 # The default engine. `docker build` picks its builder by context name:
-# kiri-win makes the `kiri` one a copy of Kiri's, and which builder plain
+# kiri-win makes the `kiri` one a copy of Piri's, and which builder plain
 # `docker build` uses beside Docker Desktop is asked in its window
 # (crates/kiri/src/buildwith.rs).
 $desktop = Test-Path (Join-Path $env:ProgramFiles "Docker\Docker\Docker Desktop.exe")
 if ($Default -or -not $desktop) {
   & $docker context use kiri | Out-Null
-  Write-Host "Kiri is docker's default engine: docker run --rm alpine echo hello"
+  Write-Host "Piri is docker's default engine: docker run --rm alpine echo hello"
 } else {
   Write-Host "Docker Desktop is installed and stays the default: docker --context kiri run --rm alpine echo hello"
-  Write-Host "(to make Kiri the default, run kiri.ps1 -Default; docker buildx build --builder kiri-build builds on Kiri)"
+  Write-Host "(to make Piri the default, run kiri.ps1 -Default; docker buildx build --builder kiri-build builds on Piri)"
 }
 Write-Host "(docker: $docker; open a new terminal for PATH to apply)"

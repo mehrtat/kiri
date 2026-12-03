@@ -1,4 +1,4 @@
-//! Kiri's Linux disk failing under the engine. When the drive that holds the
+//! Piri's Linux disk failing under the engine. When the drive that holds the
 //! distro's ext4.vhdx runs out of room, or the disk is damaged, ext4 goes
 //! read-only (the daemon answers "Read-only file system (os error 30)") and
 //! then reads fail too: wsl.exe answers `getpwnam(root) failed 5`
@@ -12,7 +12,7 @@ pub const LOW_FREE: u64 = 5_000_000_000;
 
 /// The window's warning when the drive runs low.
 pub fn low_notice(drive: &str, free: u64) -> String {
-    format!("The drive {drive} that holds Kiri's Linux disk has {} MB free: Kiri starts no new containers, pulls or builds until there is more room on {drive}", free / 1_000_000)
+    format!("The drive {drive} that holds Piri's Linux disk has {} MB free: Piri starts no new containers, pulls or builds until there is more room on {drive}", free / 1_000_000)
 }
 
 /// Whether what wsl.exe said, starting the engine, means the distro's disk
@@ -37,7 +37,7 @@ pub fn reason(said: &str) -> Option<&'static str> {
 pub const REBUILD_EVERY: u64 = 60 * 60;
 
 /// Whether kiri-win rebuilds the failed distro on its own (`autoRebuild`,
-/// for unattended machines whose engine data is disposable). Only Kiri
+/// for unattended machines whose engine data is disposable). Only Piri
 /// Linux, never a distro of the person's own; only with the drive's room
 /// known and above the floor, since a rebuild on a full drive fails the
 /// same way; at most once in [`REBUILD_EVERY`].
@@ -45,7 +45,7 @@ pub fn may_rebuild(on: bool, kiri_linux: bool, free: Option<u64>, last: Option<u
     on && kiri_linux && free.is_some_and(|f| f >= LOW_FREE) && last.is_none_or(|at| now.saturating_sub(at) >= REBUILD_EVERY)
 }
 
-/// Where setup puts Kiri Linux's disk: `<root>Kiri\wsl` on the drive with
+/// Where setup puts Piri Linux's disk: `<root>Kiri\wsl` on the drive with
 /// the most room among `drives` (each usable drive's root, `D:\`, and its
 /// free bytes), when that is more than `local` (the drive %LOCALAPPDATA%
 /// is on) has; None keeps it in %LOCALAPPDATA%\Kiri\wsl. The disk grows
@@ -62,19 +62,19 @@ pub fn rebuilt_line(why: &str) -> String {
 
 /// The error shown when the engine did not start. `drive` is the drive
 /// that holds the distro's disk and its free bytes, when known. Each
-/// message about the disk starts "Kiri's Linux disk failed", for scripts
+/// message about the disk starts "Piri's Linux disk failed", for scripts
 /// that sort engine faults.
 pub fn not_started(said: &str, distro: &str, drive: Option<(&str, u64)>) -> String {
     if !failed(said) {
-        return "Kiri's engine did not start in WSL: run contrib\\windows\\kiri.ps1 to install it".to_owned();
+        return "Piri's engine did not start in WSL: run contrib\\windows\\kiri.ps1 to install it".to_owned();
     }
     match drive {
         Some((d, free)) if free < LOW_FREE => format!(
-            "Kiri's Linux disk failed: the drive {d} that holds it (WSL distro {distro}) has {} MB free. Free space on {d}, then run wsl --shutdown and open Kiri again",
+            "Piri's Linux disk failed: the drive {d} that holds it (WSL distro {distro}) has {} MB free. Free space on {d}, then run wsl --shutdown and open Piri again",
             free / 1_000_000
         ),
         _ => format!(
-            "Kiri's Linux disk failed (WSL distro {distro}: read-only or input/output errors). Repair it with e2fsck from another distro after wsl --mount --vhd <its ext4.vhdx> --bare, or remove it with wsl --unregister {distro} (its images and volumes are lost) and open Kiri to set it up again"
+            "Piri's Linux disk failed (WSL distro {distro}: read-only or input/output errors). Repair it with e2fsck from another distro after wsl --mount --vhd <its ext4.vhdx> --bare, or remove it with wsl --unregister {distro} (its images and volumes are lost) and open Piri to set it up again"
         ),
     }
 }
@@ -103,20 +103,20 @@ mod tests {
     #[test]
     fn a_full_drive_is_named() {
         let m = not_started("getpwnam(root) failed 5", "kiri", Some(("C:", 300_000_000)));
-        assert!(m.starts_with("Kiri's Linux disk failed"), "{m}");
+        assert!(m.starts_with("Piri's Linux disk failed"), "{m}");
         assert!(m.contains("C:") && m.contains("300 MB free"), "{m}");
     }
 
     #[test]
     fn the_low_warning_names_the_drive() {
-        assert!(low_notice("C:", 4_200_000_000).starts_with("The drive C: that holds Kiri's Linux disk has 4200 MB free"));
+        assert!(low_notice("C:", 4_200_000_000).starts_with("The drive C: that holds Piri's Linux disk has 4200 MB free"));
     }
 
     #[test]
     fn a_damaged_disk_says_how_to_repair_it() {
         for drive in [None, Some(("D:", LOW_FREE))] {
             let m = not_started("Read-only file system", "kiri", drive);
-            assert!(m.starts_with("Kiri's Linux disk failed"), "{m}");
+            assert!(m.starts_with("Piri's Linux disk failed"), "{m}");
             assert!(m.contains("e2fsck") && m.contains("wsl --unregister kiri"), "{m}");
         }
     }
