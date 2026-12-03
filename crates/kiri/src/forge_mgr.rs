@@ -822,7 +822,11 @@ pub fn fetch_latest_release() -> io::Result<ForgeRelease> {
     let body = http_agent_for(feed_url)
         .get(feed_url)
         .call()
-        .map_err(io::Error::other)?
+        .map_err(|e| match e {
+            // No feed at that address means no release was ever published there.
+            ureq::Error::StatusCode(404) => io::Error::new(io::ErrorKind::NotFound, "no Forge release is published"),
+            e => io::Error::other(e),
+        })?
         .body_mut()
         .with_config()
         .limit(64 << 10)
@@ -851,8 +855,26 @@ pub fn fetch_latest_release() -> io::Result<ForgeRelease> {
 
 /// Checks the remote release feed and caches any available update for `GET /kiri/builder`.
 pub fn check_update() -> io::Result<UpdateCheck> {
-    let rel = fetch_latest_release()?;
     let active = best_binary();
+    let rel = match fetch_latest_release() {
+        Ok(rel) => rel,
+        // A fork that publishes no Forge feed has nothing newer to offer: that is "up to date",
+        // not a failed check. Installing still fails, since there is nothing to install.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            *CACHED_UPDATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            let current = active.as_ref().map(|b| b.version.clone());
+            return Ok(UpdateCheck {
+                installed: active.is_some(),
+                latest: current.clone().unwrap_or_default(),
+                current,
+                update_available: false,
+                notes: String::new(),
+                notes_url: String::new(),
+                size: 0,
+            });
+        }
+        Err(e) => return Err(e),
+    };
     let current = active.as_ref().map(|b| b.version.clone());
     let update_available = match current.as_deref() {
         Some(cur) => crate::update::newer(&rel.version, cur),
@@ -1850,6 +1872,34 @@ mod tests {
             }
         });
         format!("http://{addr}")
+    }
+
+    #[test]
+    fn a_feed_that_is_not_published_is_up_to_date_for_the_check_and_an_error_for_the_install() {
+        let _g = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("kiri-forge-mgr-{}", random_hex(6).unwrap()));
+        fs::create_dir_all(&tmp).unwrap();
+        // The server answers 404 for every path but /feed.json.
+        let base = serve_feed_and_archive(String::new(), Vec::new());
+        // SAFETY: serialized under `TEST_ENV_LOCK` in unit tests.
+        unsafe {
+            for k in ["ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy", "KIRI_FORGE_BIN"] {
+                std::env::remove_var(k);
+            }
+            std::env::set_var("KIRI_FORGE_DIR", tmp.join("forge-install"));
+            std::env::set_var("KIRI_FORGE_UPDATE_URL", format!("{base}/missing.json"));
+            std::env::set_var("KIRI_FORGE_ALLOW_LOOPBACK_HTTP", "1");
+        }
+        let chk = check_update().expect("a 404 feed is not a failed check");
+        assert!(!chk.update_available);
+        assert_eq!(fetch_latest_release().unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert!(install_latest().is_err(), "nothing to install from a feed that does not exist");
+        unsafe {
+            std::env::remove_var("KIRI_FORGE_UPDATE_URL");
+            std::env::remove_var("KIRI_FORGE_ALLOW_LOOPBACK_HTTP");
+            std::env::remove_var("KIRI_FORGE_DIR");
+        }
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]

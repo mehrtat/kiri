@@ -8,10 +8,11 @@
 //! a browser could read as another host.
 
 /// Piri's own pages, opened as they are written.
-const EXACT: [&str; 14] = [
+const EXACT: [&str; 15] = [
     "https://runkiri.com",
     "https://runkiri.com/releases/",
     // This fork's releases: where its window sends a Linux update.
+    "https://github.com/mehrtat/piri",
     "https://github.com/mehrtat/piri/releases/latest",
     "https://runkiri.com/share/notice",
     "https://canestack.com",
@@ -122,6 +123,7 @@ mod tests {
             "https://docs.docker.com/go/dockerfile/rule/from-as-casing/",
             "https://runkiri.com",
             "https://runkiri.com/releases/",
+            "https://github.com/mehrtat/piri",
             "https://github.com/mehrtat/piri/releases/latest",
             "https://runkiri.com/share/notice",
             "https://canestack.com",

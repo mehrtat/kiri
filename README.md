@@ -245,6 +245,15 @@ removed) that you can attach to an issue.
 - Linux: install the newer package the same way (`apt install ./…deb` or
   `dnf install ./…rpm`). The engine restarts on the new version.
 
+### Taking in upstream's changes
+
+`scripts/sync-upstream.sh` keeps the fork level with libracoder/kiri without losing its own changes. It never writes to `develop` or to upstream. When upstream has new commits it merges them into a `feature/sync-upstream-*` branch and opens a pull request, so the fork's CI judges the result; once every check except CodeQL has passed, the next run merges it. A merge that conflicts opens one issue naming the files and pushes nothing. Run it from a systemd user timer:
+
+```
+mkdir -p ~/.config/systemd/user && cp contrib/linux/upstream-sync.{service,timer} ~/.config/systemd/user/
+systemctl --user daemon-reload && systemctl --user enable --now upstream-sync.timer
+```
+
 ### Remove
 
 - Windows: **Settings > Apps > Installed apps > Piri > Uninstall**. This
