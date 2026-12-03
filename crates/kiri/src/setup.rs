@@ -1,34 +1,37 @@
-//! `kiri setup`: makes this Mac use Kiri the way OrbStack's installer does,
+//! `kiri setup`: makes this Mac use Piri the way OrbStack's installer does,
 //! without touching anything another engine owns.
 //!
 //! - a `kiri` docker context (`--use` also makes it the current one)
 //! - a LaunchAgent that starts `kiri daemon` at login (`--no-agent` skips it)
 //! - the app's bundled `docker`, Compose and buildx, when run from Kiri.app
+//!   (Compose and buildx are linked into `~/.docker/cli-plugins` only when the
+//!   Docker CLI would find no plugin of that name; any earlier Piri entry in
+//!   `cliPluginsExtraDirs` is removed)
 //! - `docker` and `kiri` in `~/.kiri/bin`, which a marked line in the shell
 //!   profiles (zsh's, bash's, and fish's if used) adds to the end of PATH
-//!   once (`--no-profiles` skips the profile edits and takes back any Kiri
+//!   once (`--no-profiles` skips the profile edits and takes back any Piri
 //!   added), so a docker CLI already installed keeps priority; and
 //!   `/usr/local/bin/kiri` when that directory is the user's
 //! - on a Mac with no other Docker engine, `kiri` as docker's default context
-//! - a buildx builder, `kiri-build`, that loads what it builds into Kiri,
+//! - a buildx builder, `kiri-build`, that loads what it builds into Piri,
 //!   and the choice of builder for plain `docker build` (src/buildwith.rs)
 //! - `*.kiri.local` names for containers: `/etc/resolver/kiri.local`, which
 //!   needs an administrator once (`--no-domains` skips it; `--domains` does
 //!   only this)
-//! - `/var/run/docker.sock` linked to Kiri's socket, for tools that ignore
+//! - `/var/run/docker.sock` linked to Piri's socket, for tools that ignore
 //!   docker contexts (docker-py, Go's `client.FromEnv`, docker-java,
 //!   Testcontainers, IDE plugins), when no other engine has it: asked for
 //!   with `*.kiri.local`'s password (`--docker-socket` does only this), and
 //!   put back at boot by a LaunchDaemon. Until then, or if the password is
-//!   declined, `~/.testcontainers.properties` points Testcontainers at Kiri,
+//!   declined, `~/.testcontainers.properties` points Testcontainers at Piri,
 //!   unless the user has a file of their own there
 //!
 //! `kiri setup --uninstall` takes back exactly those, and the `kiri` kubectl
 //! context that `kiri k8s` adds.
 //!
-//! Kiri Dev (src/flavor.rs) sets up only its own: the `kiri-dev` context,
+//! Piri Dev (src/flavor.rs) sets up only its own: the `kiri-dev` context,
 //! its LaunchAgent, its builder and `~/.kiri-dev/bin`. PATH, docker's
-//! default context and `*.kiri.local` stay the installed Kiri's.
+//! default context and `*.kiri.local` stay the installed Piri's.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -37,7 +40,7 @@ use std::process::Command;
 use serde_json::Value;
 
 // The bundle identifier (`APP_ID`) named in the LaunchAgent makes macOS
-// say "Kiri" in Login Items, rather than the name on the signing
+// say "Piri" in Login Items, rather than the name on the signing
 // certificate.
 use crate::flavor::{AGENT, APP_ID, CONTEXT, dev};
 
@@ -65,11 +68,26 @@ fn context_dir(name: &str) -> io::Result<PathBuf> {
     Ok(docker_dir()?.join("contexts/meta").join(digest.trim_start_matches("sha256:")))
 }
 
-/// Kiri.app's `Contents`, when this binary runs from the app.
-fn bundle_contents() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
-    let contents = exe.parent()?.parent()?.to_path_buf();
+fn resolved_exe() -> Option<PathBuf> {
+    std::env::current_exe().ok().map(|e| e.canonicalize().unwrap_or(e))
+}
+
+fn persisted_exe() -> io::Result<PathBuf> {
+    let exe = std::env::current_exe().map(|e| e.canonicalize().unwrap_or(e))?;
+    Ok(crate::update::normalize_homebrew_cellar_path(&exe))
+}
+
+fn bundle_contents_for(exe: &Path) -> Option<PathBuf> {
+    let resolved = exe.canonicalize().unwrap_or_else(|_| exe.to_path_buf());
+    let contents = crate::update::normalize_homebrew_cellar_path(resolved.parent()?.parent()?);
     contents.join("Info.plist").is_file().then_some(contents)
+}
+
+/// Kiri.app's `Contents`, when this binary runs from the app, normalized to
+/// `<prefix>/opt/kiri/libexec/Kiri.app/Contents` for Homebrew formula installs
+/// so persisted CLI, plugin and LaunchAgent paths survive `brew upgrade kiri`.
+fn bundle_contents() -> Option<PathBuf> {
+    bundle_contents_for(&std::env::current_exe().ok()?)
 }
 
 /// Whether this process is Kiri.app being opened from Finder or the Dock:
@@ -87,14 +105,19 @@ pub fn launched_from_app() -> bool {
 /// errors. Without the login item, the window starts the engine itself
 /// (update::start_engine).
 pub fn first_launch() {
-    let set_up = agent_plist().and_then(|p| Ok(p.is_file() && agent_runs_this()?)).map_err(step("checking how Kiri starts at login"));
+    let set_up = if is_homebrew_service_active() {
+        Ok(true)
+    } else {
+        agent_plist().and_then(|p| Ok(p.is_file() && agent_runs_this()?))
+    }
+    .map_err(step("checking how Piri starts at login"));
     // Not knowing is not set up: the steps run, and say what failed.
     let set_up = set_up.unwrap_or_else(|e| {
         crate::diag::warn!("setup step failed", step = "check", error = e);
         false
     });
     if set_up {
-        // Set up by an older Kiri: make sure the commands are there too,
+        // Set up by an older Piri: make sure the commands are there too,
         // without re-adding shell profile lines the user removed (#556).
         if !dev()
             && let Ok(h) = home()
@@ -104,7 +127,9 @@ pub fn first_launch() {
         if let Some(contents) = bundle_contents() {
             let _ = bundled_cli(&contents);
         }
-        let _ = name_agent();
+        if !is_homebrew_service_active() {
+            let _ = name_agent();
+        }
         if !dev() {
             let _ = crate::daemon::socket_path().map(|s| docker_socket_fallback(&s));
         }
@@ -131,7 +156,7 @@ pub fn first_launch() {
 }
 
 /// The first launch's steps, as the window's checklist names them: the
-/// docker context (docker reaches Kiri), the kiri and docker commands, and
+/// docker context (docker reaches Piri), the kiri and docker commands, and
 /// starting the engine at login.
 pub const FIRST_STEPS: [&str; 3] = ["context", "commands", "login"];
 
@@ -170,7 +195,7 @@ fn step(what: &'static str) -> impl Fn(io::Error) -> io::Error {
     move |e| io::Error::new(e.kind(), format!("{what}: {e}"))
 }
 
-const USAGE: &str = "usage: kiri setup [--use] [--no-agent] [--no-profiles] [--no-domains]\n       kiri setup --domains | --docker-socket | --uninstall";
+const USAGE: &str = "usage: piri setup [--use] [--no-agent] [--no-profiles] [--no-domains]\n       piri setup --domains | --docker-socket | --uninstall";
 
 pub fn run(args: &[String]) -> io::Result<()> {
     if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help"))
@@ -192,11 +217,11 @@ pub fn run(args: &[String]) -> io::Result<()> {
         return uninstall();
     }
     if flag("--domains") {
-        return if dev() { Err(io::Error::other(format!("*.kiri.local belongs to the installed Kiri, not {}", crate::flavor::APP))) } else { domains() };
+        return if dev() { Err(io::Error::other(format!("*.kiri.local belongs to the installed Piri, not {}", crate::flavor::APP))) } else { domains() };
     }
     if flag("--docker-socket") {
         if dev() {
-            return Err(io::Error::other(format!("/var/run/docker.sock belongs to the installed Kiri, not {}", crate::flavor::APP)));
+            return Err(io::Error::other(format!("/var/run/docker.sock belongs to the installed Piri, not {}", crate::flavor::APP)));
         }
         let result = docker_socket();
         println!("{}", docker_socket_fallback(&crate::daemon::socket_path()?));
@@ -208,9 +233,15 @@ pub fn run(args: &[String]) -> io::Result<()> {
     if flag("--use") && !dev() {
         let path = docker_dir().map(|d| d.join("config.json")).map_err(step("making kiri docker's current context"))?;
         let mut cfg = read_json(&path).map_err(step("making kiri docker's current context"))?;
+        if !cfg.is_object() {
+            return Err(step("making kiri docker's current context")(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{}: not a JSON object", path.display()),
+            )));
+        }
         cfg["currentContext"] = CONTEXT.get().into();
         write_json(&path, &cfg).map_err(step("making kiri docker's current context"))?;
-        println!("docker now uses Kiri by default (`docker context use default` to switch back)");
+        println!("docker now uses Piri by default (`docker context use default` to switch back)");
     }
     if !dev() {
         let h = home().map_err(step("setting up the kiri and docker commands"))?;
@@ -223,16 +254,20 @@ pub fn run(args: &[String]) -> io::Result<()> {
     }
     first_step("commands")?;
     if !flag("--no-agent") {
-        first_step("login")?;
-        println!("kiri daemon starts at login ({})", agent_plist()?.display());
+        let plist = agent().map_err(step("starting the engine at login"))?;
+        if is_homebrew_service_active() && !plist.is_file() {
+            println!("kiri daemon is managed by brew services ({HOMEBREW_AGENT})");
+        } else {
+            println!("kiri daemon starts at login ({})", plist.display());
+        }
     }
     match builder() {
         Ok(true) => match crate::buildwith::places().map(|p| p.saved()) {
-            Ok(Some(crate::buildwith::With::Kiri)) => println!("docker build uses BuildKit in Kiri (builder `{BUILDER}`)"),
-            _ => println!("docker build follows docker's context, and builds on Kiri when docker uses Kiri (`kiri build-with kiri` sends every build to Kiri)"),
+            Ok(Some(crate::buildwith::With::Piri)) => println!("docker build uses BuildKit in Piri (builder `{BUILDER}`)"),
+            _ => println!("docker build follows docker's context, and builds on Piri when docker uses Piri (`kiri build-with kiri` sends every build to Piri)"),
         },
         Ok(false) => {}
-        Err(e) => println!("docker build: the `{BUILDER}` builder comes later ({e}); the window makes it once Kiri is running"),
+        Err(e) => println!("docker build: the `{BUILDER}` builder comes later ({e}); the window makes it once Piri is running"),
     }
     if !flag("--no-domains") && !dev() {
         // domains() asks for /var/run/docker.sock with the same password;
@@ -252,7 +287,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
     Ok(())
 }
 
-/// Points macOS at Kiri for `*.kiri.local`. Writing /etc/resolver needs an
+/// Points macOS at Piri for `*.kiri.local`. Writing /etc/resolver needs an
 /// administrator, so macOS asks for the password, once.
 pub fn domains() -> io::Result<()> {
     use crate::daemon::dns;
@@ -265,9 +300,9 @@ pub fn domains() -> io::Result<()> {
     let link = docker_socket_script()?;
     let command = resolver_install_command(dns::PORT, dns::RESOLVER, link.as_deref());
     let why = if link.is_some() {
-        "Kiri wants to give your containers names like myapp.kiri.local, and to answer at /var/run/docker.sock for tools that look for Docker there."
+        "Piri wants to give your containers names like myapp.kiri.local, and to answer at /var/run/docker.sock for tools that look for Docker there."
     } else {
-        "Kiri wants to give your containers names like myapp.kiri.local."
+        "Piri wants to give your containers names like myapp.kiri.local."
     };
     let result = as_admin(&command, why);
     if link.is_some() {
@@ -282,7 +317,7 @@ fn resolver_install_command(port: u16, resolver: &str, link_cmd: Option<&str>) -
     let r_new = sh_quote(&format!("{resolver}.new"));
     let r_dst = sh_quote(resolver);
     let base = format!(
-        "mkdir -p /etc/resolver && printf '%s\\n' '# Kiri: container names (kiri setup --uninstall removes this)' 'nameserver 127.0.0.1' 'port {port}' > {r_new} && chown root:wheel {r_new} && chmod 644 {r_new} && mv -f {r_new} {r_dst}"
+        "mkdir -p /etc/resolver && printf '%s\\n' '# Piri: container names (kiri setup --uninstall removes this)' 'nameserver 127.0.0.1' 'port {port}' > {r_new} && chown root:wheel {r_new} && chmod 644 {r_new} && mv -f {r_new} {r_dst}"
     );
     match link_cmd {
         Some(l) => format!("{base} && ({l} || true)"),
@@ -293,7 +328,7 @@ fn resolver_install_command(port: u16, resolver: &str, link_cmd: Option<&str>) -
 /// Where tools that ignore docker contexts look for Docker: docker-py, Go's
 /// `client.FromEnv`, docker-java, Testcontainers, many IDE plugins.
 const DOCKER_SOCK: &str = "/var/run/docker.sock";
-/// macOS empties /var/run at every boot, so a LaunchDaemon puts Kiri's link
+/// macOS empties /var/run at every boot, so a LaunchDaemon puts Piri's link
 /// back then, only if nothing else has taken the path by that time. Docker
 /// Desktop's and OrbStack's helpers replace it when they start, as they
 /// replace each other's.
@@ -336,7 +371,7 @@ fn sh_quote(s: &str) -> String {
 }
 
 /// The commands for when /var/run/docker.sock is free; None when it is
-/// Kiri's already or another engine's, or for Kiri Dev.
+/// Piri's already or another engine's, or for Piri Dev.
 fn docker_socket_script() -> io::Result<Option<String>> {
     let ours = crate::daemon::socket_path()?;
     if dev() || docker_sock_at_ours(&ours) != Endpoint::Free {
@@ -380,44 +415,44 @@ fn docker_socket_command_for(ours: &Path) -> io::Result<String> {
     ))
 }
 
-/// `kiri setup --docker-socket`: /var/run/docker.sock to Kiri, if free
+/// `kiri setup --docker-socket`: /var/run/docker.sock to Piri, if free
 /// (macOS asks for the password).
 pub fn docker_socket() -> io::Result<()> {
     let Some(command) = docker_socket_script()? else { return Ok(()) };
-    as_admin(&command, "Kiri wants to answer at /var/run/docker.sock, for tools that look for Docker there.")
+    as_admin(&command, "Piri wants to answer at /var/run/docker.sock, for tools that look for Docker there.")
 }
 
-/// Says where tools that ignore docker contexts find Kiri, and keeps
+/// Says where tools that ignore docker contexts find Piri, and keeps
 /// `~/.testcontainers.properties` for when /var/run/docker.sock is not
-/// Kiri's but could be (a declined password, not yet asked).
+/// Piri's but could be (a declined password, not yet asked).
 fn docker_socket_fallback(ours: &Path) -> String {
     match docker_sock_at_ours(ours) {
-        Endpoint::Kiri => {
+        Endpoint::Piri => {
             let _ = testcontainers(ours, false);
-            format!("{DOCKER_SOCK} → Kiri (docker-py, Testcontainers and other tools that ignore docker contexts)")
+            format!("{DOCKER_SOCK} → Piri (docker-py, Testcontainers and other tools that ignore docker contexts)")
         }
         Endpoint::Taken(t) => {
             let _ = testcontainers(ours, false);
-            format!("{DOCKER_SOCK} is another engine's ({t}) and stays so; DOCKER_HOST=unix://{} points a tool at Kiri", ours.display())
+            format!("{DOCKER_SOCK} is another engine's ({t}) and stays so; DOCKER_HOST=unix://{} points a tool at Piri", ours.display())
         }
         Endpoint::Free => match testcontainers(ours, true) {
-            Ok(true) => format!("{DOCKER_SOCK} is not Kiri's yet (`kiri setup --docker-socket` asks for the password); Testcontainers finds Kiri through ~/.testcontainers.properties"),
-            _ => format!("{DOCKER_SOCK} is not Kiri's yet (`kiri setup --docker-socket` asks for the password); until then DOCKER_HOST=unix://{} points a tool at Kiri", ours.display()),
+            Ok(true) => format!("{DOCKER_SOCK} is not Piri's yet (`kiri setup --docker-socket` asks for the password); Testcontainers finds Piri through ~/.testcontainers.properties"),
+            _ => format!("{DOCKER_SOCK} is not Piri's yet (`kiri setup --docker-socket` asks for the password); until then DOCKER_HOST=unix://{} points a tool at Piri", ours.display()),
         },
     }
 }
 
-/// The first line of the `~/.testcontainers.properties` Kiri writes: only a
-/// file that starts with it is Kiri's to change or remove.
-const TESTCONTAINERS_MARK: &str = "# Written by Kiri while /var/run/docker.sock is not Kiri's (kiri setup --uninstall removes it)";
+/// The first line of the `~/.testcontainers.properties` Piri writes: only a
+/// file that starts with it is Piri's to change or remove.
+const TESTCONTAINERS_MARK: &str = "# Written by Piri while /var/run/docker.sock is not Piri's (kiri setup --uninstall removes it)";
 
 fn testcontainers_text(ours: &Path) -> String {
     format!("{TESTCONTAINERS_MARK}\ndocker.host=unix://{}\n", ours.display())
 }
 
-/// Writes (`on`) or removes Kiri's `~/.testcontainers.properties`. A file
+/// Writes (`on`) or removes Piri's `~/.testcontainers.properties`. A file
 /// the user (or Testcontainers itself) wrote is never touched. True when
-/// Kiri's file is there afterwards.
+/// Piri's file is there afterwards.
 fn testcontainers(ours: &Path, on: bool) -> io::Result<bool> {
     testcontainers_at(&home()?.join(".testcontainers.properties"), ours, on)
 }
@@ -425,7 +460,7 @@ fn testcontainers(ours: &Path, on: bool) -> io::Result<bool> {
 fn testcontainers_at(path: &Path, ours: &Path, on: bool) -> io::Result<bool> {
     let ours_text = testcontainers_text(ours);
     match std::fs::read_to_string(path) {
-        // Only exactly what Kiri wrote: Testcontainers adds keys of its own.
+        // Only exactly what Piri wrote: Testcontainers adds keys of its own.
         Ok(text) if text.starts_with(TESTCONTAINERS_MARK) && text.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')).all(|l| l.starts_with("docker.host=")) => {
             if on {
                 if text != ours_text {
@@ -449,7 +484,7 @@ fn testcontainers_at(path: &Path, ours: &Path, on: bool) -> io::Result<bool> {
 }
 
 /// For the window, after the password prompt: how /var/run/docker.sock
-/// went, if it is not Kiri's.
+/// went, if it is not Piri's.
 pub fn docker_socket_note() -> Option<String> {
     let ours = crate::daemon::socket_path().ok()?;
     match docker_sock_at_ours(&ours) {
@@ -458,12 +493,12 @@ pub fn docker_socket_note() -> Option<String> {
     }
 }
 
-/// Takes /var/run/docker.sock back, if it is still Kiri's, and the
+/// Takes /var/run/docker.sock back, if it is still Piri's, and the
 /// LaunchDaemon that put it there.
 fn remove_docker_socket() -> io::Result<()> {
     let ours = crate::daemon::socket_path()?;
     let _ = testcontainers(&ours, false);
-    let linked = docker_sock_at_ours(&ours) == Endpoint::Kiri;
+    let linked = docker_sock_at_ours(&ours) == Endpoint::Piri;
     if !linked && !Path::new(SOCKET_DAEMON).exists() {
         return Ok(());
     }
@@ -471,7 +506,7 @@ fn remove_docker_socket() -> io::Result<()> {
     if linked {
         command.push_str(&format!("; [ \"$(readlink {DOCKER_SOCK})\" = {} ] && rm -f {DOCKER_SOCK}; true", sh_quote(&ours.to_string_lossy())));
     }
-    as_admin(&command, "Kiri wants to remove its /var/run/docker.sock.")?;
+    as_admin(&command, "Piri wants to remove its /var/run/docker.sock.")?;
     println!("removed {DOCKER_SOCK}");
     Ok(())
 }
@@ -482,14 +517,14 @@ pub fn remove_domains() -> io::Result<()> {
     if !Path::new(resolver).exists() {
         return Ok(());
     }
-    as_admin(&format!("rm -f {resolver}"), "Kiri wants to remove its *.kiri.local names.")?;
+    as_admin(&format!("rm -f {resolver}"), "Piri wants to remove its *.kiri.local names.")?;
     println!("removed *.kiri.local");
     Ok(())
 }
 
 /// Runs a shell command as root through macOS's own password prompt. The
 /// script runs in this process, not through `osascript`, so the prompt says
-/// "Kiri wants to make changes". AppleScript belongs on the main thread: the
+/// "Piri wants to make changes". AppleScript belongs on the main thread: the
 /// window's workers hand it there, and the CLI is already on it.
 pub(crate) fn as_admin(command: &str, why: &str) -> io::Result<()> {
     let script = apple_script_source(command, why)?;
@@ -534,7 +569,7 @@ fn apple_script(source: &str) -> io::Result<()> {
     Err(io::Error::other(format!("{} ({})", field("NSAppleScriptErrorMessage").unwrap_or_default(), field("NSAppleScriptErrorNumber").unwrap_or_default())))
 }
 
-/// Kiri Lite, once its tools are downloaded: the CLI links and the build
+/// Piri Lite, once its tools are downloaded: the CLI links and the build
 /// builder that `kiri setup` could not make without them.
 pub fn after_tools() -> io::Result<()> {
     if let Some(contents) = bundle_contents() {
@@ -543,9 +578,9 @@ pub fn after_tools() -> io::Result<()> {
     builder().map(drop)
 }
 
-/// After Settings → Storage moved the data folder from `old`: Kiri Lite's
-/// docker link (`~/.kiri/bin/docker`) and docker's plugin folder, which
-/// point into the data folder, point into the new one.
+/// After Settings → Storage moved the data folder from `old`: Piri Lite's
+/// docker link (`~/.kiri/bin/docker`) and its `~/.docker/cli-plugins` links,
+/// which point into the data folder, point into the new one.
 pub fn relink_cli(old: &Path) -> io::Result<()> {
     let new = kiri_image::Store::default_root()?;
     let link = bin_dir()?.join("docker");
@@ -553,12 +588,7 @@ pub fn relink_cli(old: &Path) -> io::Result<()> {
         std::fs::remove_file(&link)?;
         std::os::unix::fs::symlink(to, &link)?;
     }
-    let path = docker_dir()?.join("config.json");
-    let mut cfg = read_json(&path)?;
-    if repoint_plugin_dirs(&mut cfg, old, &new) {
-        write_json(&path, &cfg)?;
-    }
-    Ok(())
+    relink_cli_plugins_in(&docker_dir()?, old, &new)
 }
 
 /// `path` under `new` instead of `old`, if it was under `old`.
@@ -566,16 +596,26 @@ fn moved(path: &Path, old: &Path, new: &Path) -> Option<PathBuf> {
     path.strip_prefix(old).ok().map(|rest| new.join(rest))
 }
 
-/// Moves docker's plugin folders under `old` to `new`; whether any moved.
-fn repoint_plugin_dirs(cfg: &mut Value, old: &Path, new: &Path) -> bool {
-    let mut changed = false;
-    for d in cfg["cliPluginsExtraDirs"].as_array_mut().into_iter().flatten() {
-        if let Some(to) = d.as_str().and_then(|s| moved(Path::new(s), old, new)) {
-            *d = to.to_string_lossy().into_owned().into();
-            changed = true;
+/// Repoints any symlinks in `docker_dir/cli-plugins` under `old` to `new`, and
+/// drops any legacy Piri `cliPluginsExtraDirs` entry left in `config.json`.
+fn relink_cli_plugins_in(docker_dir: &Path, old: &Path, new: &Path) -> io::Result<()> {
+    let user_plugins_dir = docker_dir.join("cli-plugins");
+    if let Ok(entries) = std::fs::read_dir(&user_plugins_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if let Ok(meta) = std::fs::symlink_metadata(&path)
+                && meta.file_type().is_symlink()
+                && let Ok(target) = std::fs::read_link(&path)
+                && let Some(to) = moved(&resolve_link_target(&path, &target), old, new)
+            {
+                replace_symlink(&to, &path)?;
+            }
         }
     }
-    changed
+    let old_plugins = old.join("cli/cli-plugins");
+    let new_plugins = new.join("cli/cli-plugins");
+    let _ = clean_kiri_plugin_dirs_in_config(&docker_dir.join("config.json"), None, &[old_plugins, new_plugins])?;
+    Ok(())
 }
 
 /// The context, as `docker context create kiri --docker host=…` writes it.
@@ -583,7 +623,7 @@ fn context(socket: &Path) -> io::Result<()> {
     crate::dockerctx::write_context(&context_dir(CONTEXT.get())?, CONTEXT.get(), crate::flavor::APP.get(), &format!("unix://{}", socket.display()))
 }
 
-/// Makes `name` the context plain `docker` uses: Kiri's own (made first if
+/// Makes `name` the context plain `docker` uses: Piri's own (made first if
 /// missing), "default", or another context that exists, to switch back to.
 pub fn use_context(name: &str) -> io::Result<()> {
     let dir = docker_dir()?;
@@ -629,9 +669,11 @@ fn ensure_forge_cli_link(ours: &Path, app_kiri: &Path, state_dir: Option<&Path>)
 }
 
 /// Links `kiri` and the app's `docker` into `~/.kiri/bin`, puts that
-/// directory on PATH, and adds docker's plugins (Compose, buildx) to the
-/// CLI's plugin search path. An existing `docker` on PATH is left alone.
-/// The docker CLI, Compose and buildx are bundled in Kiri.app, or in Kiri
+/// directory on PATH, links Piri's Compose and buildx plugins into
+/// `~/.docker/cli-plugins` only where no plugin of that name is already found,
+/// and removes any earlier Piri entry from `cliPluginsExtraDirs`. An existing
+/// `docker` on PATH and existing plugins from other engines are left alone.
+/// The docker CLI, Compose and buildx are bundled in Kiri.app, or in Piri
 /// Lite downloaded to tools::dir() (nothing yet if not downloaded); `kiri`
 /// is linked either way.
 fn bundled_cli(contents: &Path) -> io::Result<()> {
@@ -645,7 +687,7 @@ fn bundled_cli(contents: &Path) -> io::Result<()> {
     let state = home().ok().map(|h| h.join(crate::flavor::STATE.get()));
     ensure_forge_cli_link(&ours, &app_kiri, state.as_deref());
     let brew_linked = !dev() && homebrew_links_this_app(&app_kiri);
-    // Kiri Dev's commands are run by path: ~/.kiri-dev/bin/kiri.
+    // Piri Dev's commands are run by path: ~/.kiri-dev/bin/kiri.
     // When Homebrew's cask `binary` stanza already links `kiri` on PATH to
     // this app (#733), leave shell profiles and Homebrew's symlink untouched.
     if !dev() && !brew_linked {
@@ -663,27 +705,275 @@ fn bundled_cli(contents: &Path) -> io::Result<()> {
     let link = ours.join("docker");
     let _ = std::fs::remove_file(&link);
     std::os::unix::fs::symlink(bin.join("docker"), &link)?;
-    // Kiri Dev's plugins stay its own: `docker --context kiri-dev`, or
+    // Piri Dev's plugins stay its own: `docker --context kiri-dev`, or
     // ~/.kiri-dev/bin/docker.
     if dev() {
         println!("docker and kiri commands: {}", ours.display());
         return Ok(());
     }
     default_context()?;
-    let plugins = bin.join("cli-plugins").to_string_lossy().into_owned();
-    let path = docker_dir()?.join("config.json");
-    let mut cfg = read_json(&path)?;
-    let mut dirs: Vec<Value> = cfg["cliPluginsExtraDirs"].as_array().cloned().unwrap_or_default();
-    if !dirs.iter().any(|d| d.as_str() == Some(plugins.as_str())) {
-        dirs.push(plugins.into());
-    }
-    cfg["cliPluginsExtraDirs"] = dirs.into();
-    write_json(&path, &cfg)?;
+    let plugins = bin.join("cli-plugins");
+    let extra_kiri = extra_kiri_plugin_dirs();
+    let system_dirs: Vec<&Path> = SYSTEM_PLUGIN_DIRS.iter().map(Path::new).collect();
+    setup_cli_plugins_in(&docker_dir()?, &plugins, &extra_kiri, &system_dirs, &mut io::stdout())?;
     if brew_linked || home().is_ok_and(|h| no_profiles_file(&h).exists()) {
         println!("docker and kiri commands: {}", ours.display());
     } else {
         println!("docker and kiri commands: {} (on PATH in new terminal windows)", ours.display());
     }
+    Ok(())
+}
+
+/// The Docker CLI plugins Piri ships in `Resources/bin/cli-plugins` (or Piri
+/// Lite's `tools::dir()/cli-plugins`).
+const CLI_PLUGINS: [&str; 2] = ["docker-compose", "docker-buildx"];
+
+/// The standard system directories the Docker CLI searches for plugins on
+/// Unix (`cli-plugins/manager/manager_unix.go` in docker/cli), after
+/// `cliPluginsExtraDirs` and `~/.docker/cli-plugins`.
+const SYSTEM_PLUGIN_DIRS: [&str; 4] = [
+    "/usr/local/lib/docker/cli-plugins",
+    "/usr/local/libexec/docker/cli-plugins",
+    "/usr/lib/docker/cli-plugins",
+    "/usr/libexec/docker/cli-plugins",
+];
+
+fn extra_kiri_plugin_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(root) = kiri_image::Store::default_root() {
+        dirs.push(root.join("cli/cli-plugins"));
+    }
+    dirs
+}
+
+/// Lexically normalizes a path (collapsing `.` and `..`, dropping trailing
+/// slashes) without touching the filesystem, so dangling symlinks resolve too.
+fn normalize_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Resolves a symlink target relative to `link`'s parent directory, lexically.
+fn resolve_link_target(link: &Path, target: &Path) -> PathBuf {
+    if target.is_relative() {
+        normalize_path(&link.parent().map_or_else(|| target.to_path_buf(), |p| p.join(target)))
+    } else {
+        normalize_path(target)
+    }
+}
+
+/// Whether `norm` (already lexically normalized) has the shape of a Piri app
+/// bundle's `cli-plugins` folder: `<bundle>.app/Contents/Resources/bin/cli-plugins`
+/// where `<bundle>` is a Piri app (its name contains `kiri`, case-insensitively,
+/// or `<bundle>/Contents/MacOS/kiri` exists on disk).
+fn is_kiri_app_plugins_dir(norm: &Path) -> bool {
+    let Some(bin) = norm.parent().filter(|_| norm.file_name() == Some(std::ffi::OsStr::new("cli-plugins"))) else {
+        return false;
+    };
+    let Some(resources) = bin.parent().filter(|_| bin.file_name() == Some(std::ffi::OsStr::new("bin"))) else {
+        return false;
+    };
+    let Some(contents) = resources.parent().filter(|_| resources.file_name() == Some(std::ffi::OsStr::new("Resources"))) else {
+        return false;
+    };
+    let Some(bundle) = contents.parent().filter(|_| contents.file_name() == Some(std::ffi::OsStr::new("Contents"))) else {
+        return false;
+    };
+    let Some(name) = bundle.file_name().and_then(std::ffi::OsStr::to_str) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".app") && (lower.contains("kiri") || contents.join("MacOS/kiri").is_file())
+}
+
+/// Whether `dir` is a Piri `cli-plugins` folder: the current `our_plugins`,
+/// any `extra_kiri_dirs` (such as a moved Piri Lite data folder), any Piri
+/// `.app` bundle's `Contents/Resources/bin/cli-plugins`, or Piri Lite's
+/// default `Library/Application Support/Kiri/cli/cli-plugins`.
+fn is_kiri_plugin_dir(dir: &Path, our_plugins: Option<&Path>, extra_kiri_dirs: &[PathBuf]) -> bool {
+    let norm = normalize_path(dir);
+    if our_plugins.is_some_and(|p| normalize_path(p) == norm) {
+        return true;
+    }
+    if extra_kiri_dirs.iter().any(|p| normalize_path(p) == norm) {
+        return true;
+    }
+    is_kiri_app_plugins_dir(&norm)
+        || norm.to_string_lossy().ends_with("/Library/Application Support/Kiri/cli/cli-plugins")
+}
+
+/// Whether a symlink at `link` pointing to `target` points into Piri's
+/// `cli-plugins` folder.
+fn is_kiri_plugin_target(link: &Path, target: &Path, our_plugins: Option<&Path>, extra_kiri_dirs: &[PathBuf]) -> bool {
+    let resolved = resolve_link_target(link, target);
+    resolved.parent().is_some_and(|p| is_kiri_plugin_dir(p, our_plugins, extra_kiri_dirs))
+}
+
+/// Where an existing plugin at `path` comes from: its resolved symlink target
+/// if `path` is a symlink, otherwise `path` itself.
+fn plugin_origin(path: &Path) -> PathBuf {
+    match std::fs::read_link(path) {
+        Ok(target) => resolve_link_target(path, &target),
+        Err(_) => path.to_path_buf(),
+    }
+}
+
+/// Atomically installs or replaces symlink `dst` pointing to `src`.
+fn replace_symlink(src: &Path, dst: &Path) -> io::Result<()> {
+    let dir = dst.parent().unwrap_or(Path::new("."));
+    let name = dst.file_name().and_then(|n| n.to_str()).unwrap_or("plugin");
+    let tmp = dir.join(format!(".{name}.lnk-{}", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    std::os::unix::fs::symlink(src, &tmp)?;
+    if let Err(e) = std::fs::rename(&tmp, dst) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Removes Piri's own entries from `cliPluginsExtraDirs` in `config_path`
+/// (dropping the key when the list becomes empty), leaving every other entry
+/// and every other key untouched. When nothing needs removing (or
+/// `config.json` is missing), the file is never written so unknown keys and
+/// formatting stay byte-for-byte identical. Returns the remaining non-Kiri
+/// directories from `cliPluginsExtraDirs`.
+fn clean_kiri_plugin_dirs_in_config(config_path: &Path, our_plugins: Option<&Path>, extra_kiri_dirs: &[PathBuf]) -> io::Result<Vec<PathBuf>> {
+    let bytes = match std::fs::read(config_path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let raw = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+    let mut cfg: Value = serde_json::from_slice(raw)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {e}", config_path.display())))?;
+    let Some(obj) = cfg.as_object_mut() else {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{}: not a JSON object", config_path.display())));
+    };
+    let mut changed = false;
+    let mut remaining = Vec::new();
+    let mut drop_key = false;
+    if let Some(dirs) = obj.get_mut("cliPluginsExtraDirs").and_then(Value::as_array_mut) {
+        let before = dirs.len();
+        dirs.retain(|d| !d.as_str().is_some_and(|s| is_kiri_plugin_dir(Path::new(s), our_plugins, extra_kiri_dirs)));
+        changed = dirs.len() != before;
+        for d in dirs.iter() {
+            if let Some(s) = d.as_str().filter(|s| !s.is_empty()) {
+                remaining.push(PathBuf::from(s));
+            }
+        }
+        if changed && dirs.is_empty() {
+            drop_key = true;
+        }
+    }
+    if drop_key {
+        obj.remove("cliPluginsExtraDirs");
+    }
+    if changed {
+        write_json(config_path, &cfg)?;
+    }
+    Ok(remaining)
+}
+
+/// Removes any Piri entry left in `cliPluginsExtraDirs` by an earlier setup,
+/// then links each plugin Piri ships into `docker_dir/cli-plugins` only when
+/// the Docker CLI would find no plugin of that name. An existing non-Kiri
+/// plugin is left untouched and reported in one plain line.
+fn setup_cli_plugins_in(
+    docker_dir: &Path,
+    plugins_src: &Path,
+    extra_kiri_dirs: &[PathBuf],
+    system_dirs: &[&Path],
+    out: &mut impl io::Write,
+) -> io::Result<()> {
+    let config_path = docker_dir.join("config.json");
+    let extra_dirs = clean_kiri_plugin_dirs_in_config(&config_path, Some(plugins_src), extra_kiri_dirs)?;
+    let user_plugins_dir = docker_dir.join("cli-plugins");
+
+    for name in CLI_PLUGINS {
+        let src = plugins_src.join(name);
+        if !src.is_file() {
+            continue;
+        }
+        let dst = user_plugins_dir.join(name);
+
+        let existing_kiri_target = match std::fs::symlink_metadata(&dst) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink()
+                    && let Ok(target) = std::fs::read_link(&dst)
+                    && is_kiri_plugin_target(&dst, &target, Some(plugins_src), extra_kiri_dirs)
+                {
+                    Some(target)
+                } else {
+                    let origin = plugin_origin(&dst);
+                    writeln!(out, "{name}: keeping existing plugin ({})", origin.display())?;
+                    continue;
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+
+        let found_elsewhere = extra_dirs
+            .iter()
+            .map(PathBuf::as_path)
+            .chain(system_dirs.iter().copied())
+            .map(|dir| dir.join(name))
+            .find(|cand| {
+                if !cand.is_file() {
+                    return false;
+                }
+                if let Ok(target) = std::fs::read_link(cand)
+                    && is_kiri_plugin_target(cand, &target, Some(plugins_src), extra_kiri_dirs)
+                {
+                    return false;
+                }
+                true
+            });
+        if let Some(existing) = found_elsewhere {
+            if existing_kiri_target.is_some() {
+                std::fs::remove_file(&dst)?;
+            }
+            let origin = plugin_origin(&existing);
+            writeln!(out, "{name}: keeping existing plugin ({})", origin.display())?;
+            continue;
+        }
+
+        if existing_kiri_target.as_deref() == Some(src.as_path()) {
+            continue;
+        }
+        std::fs::create_dir_all(&user_plugins_dir)?;
+        replace_symlink(&src, &dst)?;
+    }
+    Ok(())
+}
+
+/// Removes Piri's symlinks in `docker_dir/cli-plugins` (and only those) and
+/// removes Piri's entries from `cliPluginsExtraDirs` in `docker_dir/config.json`.
+fn uninstall_cli_plugins_in(docker_dir: &Path, our_plugins: Option<&Path>, extra_kiri_dirs: &[PathBuf]) -> io::Result<()> {
+    let user_plugins_dir = docker_dir.join("cli-plugins");
+    if let Ok(entries) = std::fs::read_dir(&user_plugins_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if let Ok(meta) = std::fs::symlink_metadata(&path)
+                && meta.file_type().is_symlink()
+                && let Ok(target) = std::fs::read_link(&path)
+                && is_kiri_plugin_target(&path, &target, our_plugins, extra_kiri_dirs)
+            {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+    let _ = clean_kiri_plugin_dirs_in_config(&docker_dir.join("config.json"), our_plugins, extra_kiri_dirs)?;
     Ok(())
 }
 
@@ -716,13 +1006,20 @@ fn homebrew_links_app_in(candidates: &[PathBuf], app_kiri: &Path) -> bool {
 }
 
 fn homebrew_links_this_app(app_kiri: &Path) -> bool {
-    homebrew_links_app_in(&homebrew_kiri_candidates(std::env::var_os("HOMEBREW_PREFIX").as_deref()), app_kiri)
+    let mut cands = homebrew_kiri_candidates(std::env::var_os("HOMEBREW_PREFIX").as_deref());
+    if let Some(layout) = crate::update::homebrew_formula_layout(app_kiri) {
+        let cand = layout.prefix.join("bin/kiri");
+        if !cands.contains(&cand) {
+            cands.push(cand);
+        }
+    }
+    homebrew_links_app_in(&cands, app_kiri)
 }
 
 /// `/usr/local/bin/kiri`, when the user can write there (Homebrew on Intel
 /// Macs makes it theirs). That directory is on every shell's PATH already,
-/// so `kiri` works even in a terminal opened before Kiri was. A `kiri`
-/// there that isn't Kiri's (or that Homebrew's cask already linked directly to
+/// so `kiri` works even in a terminal opened before Piri was. A `kiri`
+/// there that isn't Piri's (or that Homebrew's cask already linked directly to
 /// this app) is left alone.
 const SYSTEM_LINK: &str = "/usr/local/bin/kiri";
 
@@ -731,7 +1028,7 @@ fn system_link(kiri: &Path, app_kiri: &Path) {
 }
 
 fn system_link_at(link: &Path, kiri: &Path, app_kiri: &Path) {
-    // Missing, or a link an older Kiri left (to a Kiri.app or ~/.kiri/bin
+    // Missing, or a link an older Piri left (to a Kiri.app or ~/.kiri/bin
     // that moved, or to nothing): made again to this one. If Homebrew's cask
     // already linked `/usr/local/bin/kiri` directly to `app_kiri`, keep
     // Homebrew's link so `brew uninstall` owns it (#733).
@@ -748,8 +1045,8 @@ fn system_link_at(link: &Path, kiri: &Path, app_kiri: &Path) {
     }
 }
 
-/// A link target that is some Kiri's `kiri`: inside a Kiri app bundle, or a
-/// Kiri bin directory (~/.kiri/bin, ~/.kiri-dev/bin).
+/// A link target that is some Piri's `kiri`: inside a Piri app bundle, or a
+/// Piri bin directory (~/.kiri/bin, ~/.kiri-dev/bin).
 fn kiri_link(target: &Path) -> bool {
     let t = target.to_string_lossy();
     t.ends_with("/kiri") && (t.contains(".app/Contents/MacOS/") || t.contains("/.kiri/bin/") || t.contains("/.kiri-dev/bin/"))
@@ -787,19 +1084,19 @@ fn regex_escape(s: &str) -> String {
     })
 }
 
-/// The marked lines Kiri adds to shell profiles, and removes on uninstall.
-const PROFILE_MARK: &str = "# Added by Kiri: its docker and kiri commands (kiri setup --uninstall removes this)";
+/// The marked lines Piri adds to shell profiles, and removes on uninstall.
+const PROFILE_MARK: &str = "# Added by Piri: its docker and kiri commands (kiri setup --uninstall removes this)";
 
 /// Adds `~/.kiri/bin` to the end of PATH once, however many of the
 /// profiles a shell reads. Plain sh, for zsh and bash alike.
 const SH_LINE: &str = r#"case ":$PATH:" in *":$HOME/.kiri/bin:"*) ;; *) export PATH="$PATH:$HOME/.kiri/bin" ;; esac"#;
 
-/// The line Kiri 0.1.0 wrote, only to `~/.zprofile`; taken back on uninstall.
+/// The line Piri 0.1.0 wrote, only to `~/.zprofile`; taken back on uninstall.
 const OLD_SH_LINE: &str = "export PATH=\"$PATH:$HOME/.kiri/bin\"";
 
 const FISH_LINE: &str = "fish_add_path --append $HOME/.kiri/bin";
 
-/// The shell profiles Kiri puts `~/.kiri/bin` in, so `kiri` is found in
+/// The shell profiles Piri puts `~/.kiri/bin` in, so `kiri` is found in
 /// every terminal:
 /// - zsh (the macOS default) reads `.zprofile` only in login shells, which
 ///   Terminal opens but VS Code, tmux and IDE terminals do not, and a
@@ -825,11 +1122,11 @@ fn zdotdir(home: &Path) -> PathBuf {
     std::env::var_os("ZDOTDIR").filter(|d| !d.is_empty()).map_or_else(|| home.to_path_buf(), PathBuf::from)
 }
 
-/// Recorded in `~/.kiri` once Kiri has edited shell profiles on initial setup,
+/// Recorded in `~/.kiri` once Piri has edited shell profiles on initial setup,
 /// so subsequent app launches leave removed lines removed (#556).
 const PROFILES_CONFIGURED: &str = "profiles-configured";
 
-/// Recorded in `~/.kiri` by `kiri setup --no-profiles` so Kiri never edits
+/// Recorded in `~/.kiri` by `kiri setup --no-profiles` so Piri never edits
 /// shell profiles (#556).
 const NO_PROFILES: &str = "no-profiles";
 
@@ -859,16 +1156,16 @@ fn shell_path(home: &Path, zdotdir: &Path) -> io::Result<()> {
         return Ok(());
     }
     for (file, line) in profiles(home, zdotdir) {
-        // A link to nothing (or to a place Kiri can't reach): writing
+        // A link to nothing (or to a place Piri can't reach): writing
         // through it fails when the target's folder is gone (#250), or makes
         // a file where it points. It stays as the user left it.
         if file.symlink_metadata().is_ok() && !file.try_exists().unwrap_or(false) {
             crate::diag::warn!("shell profile skipped: a link to nothing", file = file.display());
             continue;
         }
-        // Only a profile Kiri could read, or one that isn't there, is
+        // Only a profile Piri could read, or one that isn't there, is
         // written: a read error (not UTF-8, no read permission) must never
-        // turn into a profile holding only Kiri's lines.
+        // turn into a profile holding only Piri's lines.
         let text = match std::fs::read_to_string(&file) {
             Ok(t) => t,
             Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
@@ -900,7 +1197,7 @@ fn shell_path_once(home: &Path, zdotdir: &Path) -> io::Result<()> {
     shell_path(home, zdotdir)
 }
 
-/// `kiri setup --no-profiles`: removes any profile lines Kiri added and
+/// `kiri setup --no-profiles`: removes any profile lines Piri added and
 /// records `no-profiles` in `~/.kiri` so future launches and `kiri setup`
 /// runs leave shell profiles alone (#556).
 fn opt_out_shell_path(home: &Path, zdotdir: &Path) -> io::Result<()> {
@@ -969,30 +1266,92 @@ fn remove_shell_path(home: &Path, zdotdir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// On a Mac with no other Docker engine, plain `docker` uses Kiri. With
+/// On a Mac with no other Docker engine, plain `docker` uses Piri. With
 /// OrbStack or Docker Desktop around, the user's choice stays as it is.
 fn default_context() -> io::Result<()> {
     let h = home()?;
-    // Kiri's own /var/run/docker.sock is not another engine.
+    // Piri's own /var/run/docker.sock is not another engine.
     let ours = crate::daemon::socket_path()?;
-    let system = !matches!(docker_sock_at_ours(&ours), Endpoint::Kiri) && Path::new(DOCKER_SOCK).exists();
+    let system = !matches!(docker_sock_at_ours(&ours), Endpoint::Piri) && Path::new(DOCKER_SOCK).exists();
     let other = system
         || [h.join(".orbstack/run/docker.sock"), h.join(".docker/run/docker.sock")].iter().any(|p| p.exists())
         || Path::new("/Applications/OrbStack.app").exists()
         || Path::new("/Applications/Docker.app").exists();
     let path = docker_dir()?.join("config.json");
     let mut cfg = read_json(&path)?;
+    if !cfg.is_object() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{}: not a JSON object", path.display())));
+    }
     if other || cfg["currentContext"].as_str().is_some_and(|c| !c.is_empty() && c != "default") {
         return Ok(());
     }
     cfg["currentContext"] = CONTEXT.get().into();
     write_json(&path, &cfg)?;
-    println!("docker uses Kiri by default (no other Docker engine on this Mac)");
+    println!("docker uses Piri by default (no other Docker engine on this Mac)");
     Ok(())
 }
 
+const HOMEBREW_AGENT: &str = "homebrew.mxcl.kiri";
+
 fn agent_plist() -> io::Result<PathBuf> {
     Ok(home()?.join("Library/LaunchAgents").join(format!("{AGENT}.plist")))
+}
+
+fn homebrew_agent_plist_in(home: &Path) -> PathBuf {
+    home.join("Library/LaunchAgents").join(format!("{HOMEBREW_AGENT}.plist"))
+}
+
+fn homebrew_agent_plist() -> io::Result<PathBuf> {
+    Ok(homebrew_agent_plist_in(&home()?))
+}
+
+fn running_from_homebrew_formula() -> bool {
+    !dev() && resolved_exe().is_some_and(|e| crate::update::is_homebrew_formula_bundle(&e))
+}
+
+fn launchctl_job_loaded(job: &str) -> bool {
+    Command::new("/bin/launchctl")
+        .args(["print", job])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn homebrew_service_managed_in(home: &Path, is_job_loaded: impl FnOnce(&str) -> bool) -> bool {
+    if homebrew_agent_plist_in(home).is_file() {
+        return true;
+    }
+    is_job_loaded(&format!("gui/{}/{HOMEBREW_AGENT}", uid()))
+}
+
+/// Whether Piri runs from a Homebrew formula bundle and `brew services` manages
+/// `homebrew.mxcl.kiri` (via `~/Library/LaunchAgents/homebrew.mxcl.kiri.plist`
+/// or a loaded `gui/<uid>/homebrew.mxcl.kiri` job).
+pub(crate) fn is_homebrew_service_active() -> bool {
+    running_from_homebrew_formula()
+        && home().is_ok_and(|h| homebrew_service_managed_in(&h, launchctl_job_loaded))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AgentSelection {
+    Homebrew(PathBuf),
+    Piri(PathBuf),
+}
+
+/// Chooses which LaunchAgent owns `kiri daemon` for `exe`: `homebrew.mxcl.kiri`
+/// whenever `exe` comes from a Homebrew formula bundle and `brew services` has
+/// registered `homebrew.mxcl.kiri`, else Piri's own `dev.kiri.daemon.plist`.
+fn select_login_agent(home: &Path, exe: &Path, dev_mode: bool, brew_job_loaded: impl FnOnce(&str) -> bool) -> AgentSelection {
+    if !dev_mode
+        && crate::update::is_homebrew_formula_bundle(exe)
+        && homebrew_service_managed_in(home, brew_job_loaded)
+    {
+        AgentSelection::Homebrew(homebrew_agent_plist_in(home))
+    } else {
+        AgentSelection::Piri(home.join("Library/LaunchAgents").join(format!("{AGENT}.plist")))
+    }
 }
 
 fn uid() -> u32 {
@@ -1061,9 +1420,14 @@ pub(crate) fn set_plist_run_at_load(xml: &str, on: bool) -> Option<String> {
     Some(out)
 }
 
-/// Whether the LaunchAgent is set to start Kiri at sign-in (`RunAtLoad`).
+/// Whether the LaunchAgent is set to start Piri at sign-in (`RunAtLoad`).
 pub fn start_at_login() -> bool {
-    agent_plist()
+    let plist = if is_homebrew_service_active() {
+        homebrew_agent_plist()
+    } else {
+        agent_plist()
+    };
+    plist
         .ok()
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|xml| plist_run_at_load(&xml))
@@ -1086,11 +1450,18 @@ pub(crate) fn set_start_at_login_at(path: &Path, exe: &Path, log: &Path, on: boo
     std::fs::write(path, agent_plist_xml(exe, log, on))
 }
 
-/// Settings → Appearance → Start Kiri at sign-in: updates `RunAtLoad` in the
+/// Settings → Appearance → Start Piri at sign-in: updates `RunAtLoad` in the
 /// LaunchAgent plist while keeping the plist valid for on-demand launchd.
 pub fn set_start_at_login(on: bool) -> io::Result<()> {
+    if is_homebrew_service_active()
+        && let Ok(brew_plist) = homebrew_agent_plist()
+        && let Ok(xml) = std::fs::read_to_string(&brew_plist)
+        && let Some(updated) = set_plist_run_at_load(&xml, on)
+    {
+        return std::fs::write(&brew_plist, updated);
+    }
     let path = agent_plist()?;
-    let exe = std::env::current_exe()?.canonicalize()?;
+    let exe = persisted_exe()?;
     let log = home()?.join(crate::flavor::STATE.get()).join("daemon.log");
     set_start_at_login_at(&path, &exe, &log, on)
 }
@@ -1102,13 +1473,69 @@ pub fn bootout_agent() {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status();
+    if running_from_homebrew_formula() {
+        let _ = Command::new("/bin/launchctl")
+            .args(["bootout", &format!("gui/{}/{HOMEBREW_AGENT}", uid())])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
+fn kickstart_or_bootstrap(job: &str, plist_path: &Path) -> io::Result<bool> {
+    let kicked = Command::new("/bin/launchctl")
+        .args(["kickstart", job])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()?
+        .success();
+    if kicked {
+        return Ok(true);
+    }
+    if !plist_path.is_file() {
+        return Ok(false);
+    }
+    // Not loaded: bootstrap it, then kickstart it (when RunAtLoad is false,
+    // bootstrap loads the job without starting it).
+    let loaded = Command::new("/bin/launchctl")
+        .args(["bootstrap", &format!("gui/{}", uid())])
+        .arg(plist_path)
+        .stderr(std::process::Stdio::null())
+        .status()?
+        .success();
+    if !loaded {
+        crate::diag::info!("the LaunchAgent would not load; starting the engine directly");
+        return Ok(false);
+    }
+    let _ = Command::new("/bin/launchctl")
+        .args(["kickstart", job])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    Ok(true)
 }
 
 /// A LaunchAgent for `kiri daemon`: started at login, restarted if it
 /// crashes, never restarted after a clean exit.
 fn agent() -> io::Result<PathBuf> {
-    let exe = std::env::current_exe()?.canonicalize()?;
-    let log = home()?.join(crate::flavor::STATE.get()).join("daemon.log");
+    let h = home()?;
+    let exe = persisted_exe()?;
+    if let AgentSelection::Homebrew(brew_plist) = select_login_agent(&h, &exe, dev(), launchctl_job_loaded) {
+        // `brew services` manages `homebrew.mxcl.kiri`: do not write or load a
+        // duplicate `dev.kiri.daemon.plist`, and remove any stale duplicate.
+        let dup = agent_plist()?;
+        if dup.exists() {
+            let _ = Command::new("/bin/launchctl")
+                .args(["bootout", &format!("gui/{}/{AGENT}", uid())])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+            let _ = std::fs::remove_file(&dup);
+        }
+        let _ = kickstart_or_bootstrap(&format!("gui/{}/{HOMEBREW_AGENT}", uid()), &brew_plist);
+        return Ok(brew_plist);
+    }
+    let log = h.join(crate::flavor::STATE.get()).join("daemon.log");
     let plist = agent_plist_xml(&exe, &log, true);
     let path = agent_plist()?;
     if let Some(dir) = path.parent() {
@@ -1138,37 +1565,58 @@ fn agent() -> io::Result<PathBuf> {
 
 /// Starts the engine through the LaunchAgent, loading it first if launchd
 /// doesn't have it (Login Items turned off and on, or a plist written but
-/// never loaded). Ok(false) when there is no agent for this copy of Kiri,
+/// never loaded). Ok(false) when there is no agent for this copy of Piri,
 /// and the caller starts the engine itself.
 pub fn start_agent() -> io::Result<bool> {
+    if is_homebrew_service_active() {
+        let brew_plist = homebrew_agent_plist()?;
+        return kickstart_or_bootstrap(&format!("gui/{}/{HOMEBREW_AGENT}", uid()), &brew_plist);
+    }
     if !agent_plist()?.is_file() || !agent_runs_this()? {
         return Ok(false);
     }
-    let job = format!("gui/{}/{AGENT}", uid());
-    let kicked = Command::new("/bin/launchctl").args(["kickstart", &job]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status()?.success();
-    if kicked {
-        return Ok(true);
-    }
-    // Not loaded: bootstrap it, then kickstart it (when RunAtLoad is false,
-    // bootstrap loads the job without starting it).
-    let loaded = Command::new("/bin/launchctl").args(["bootstrap", &format!("gui/{}", uid())]).arg(agent_plist()?).stderr(std::process::Stdio::null()).status()?.success();
-    if !loaded {
-        crate::diag::info!("the LaunchAgent would not load; starting the engine directly");
-        return Ok(false);
-    }
-    let _ = Command::new("/bin/launchctl").args(["kickstart", &job]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
-    Ok(true)
+    kickstart_or_bootstrap(&format!("gui/{}/{AGENT}", uid()), &agent_plist()?)
 }
 
-/// Whether the LaunchAgent starts this copy of Kiri. One left by another
+fn plist_daemon_program(xml: &str) -> Option<PathBuf> {
+    let after = xml.split_once("<key>ProgramArguments</key>")?.1;
+    let arr = after.split_once("<array>")?.1.split_once("</array>")?.0;
+    let first = arr.split_once("<string>")?.1.split_once("</string>")?;
+    let second = first.1.split_once("<string>")?.1.split_once("</string>")?.0.trim();
+    if second != "daemon" {
+        return None;
+    }
+    let unescaped = first
+        .0
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&");
+    Some(PathBuf::from(unescaped))
+}
+
+fn plist_runs_exe(xml: &str, exe: &Path) -> bool {
+    let Some(prog) = plist_daemon_program(xml) else {
+        return false;
+    };
+    let norm_exe = crate::update::normalize_homebrew_cellar_path(exe);
+    if prog == exe || prog == norm_exe {
+        return true;
+    }
+    match (std::fs::canonicalize(&prog), std::fs::canonicalize(exe)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// Whether the LaunchAgent starts this copy of Piri. One left by another
 /// copy (an older download, a build elsewhere) is replaced when this one opens.
 fn agent_runs_this() -> io::Result<bool> {
-    let exe = std::env::current_exe()?.canonicalize()?;
-    let esc = exe.to_string_lossy().replace('&', "&amp;").replace('<', "&lt;");
-    Ok(std::fs::read_to_string(agent_plist()?)?.contains(&format!("<string>{esc}</string><string>daemon</string>")))
+    let exe = std::env::current_exe().map(|e| e.canonicalize().unwrap_or(e))?;
+    let xml = std::fs::read_to_string(agent_plist()?)?;
+    Ok(plist_runs_exe(&xml, &exe))
 }
 
-/// Adds the app's name to a LaunchAgent written by an older Kiri. launchd
+/// Adds the app's name to a LaunchAgent written by an older Piri. launchd
 /// reads it at the next login, so the running daemon is left alone.
 fn name_agent() -> io::Result<()> {
     let path = agent_plist()?;
@@ -1186,8 +1634,8 @@ pub fn docker_cli() -> Option<PathBuf> {
 }
 
 fn uninstall() -> io::Result<()> {
-    let _ = Command::new("/bin/launchctl").args(["bootout", &format!("gui/{}/{AGENT}", uid())]).stderr(std::process::Stdio::null()).status();
-    // Uninstalling stops everything this Kiri runs: the engine (the agent,
+    bootout_agent();
+    // Uninstalling stops everything this Piri runs: the engine (the agent,
     // just booted out, which stops the VM and its containers) and any window
     // or kiri command still open from this app (`kiri share`, a second
     // daemon). Not this process: it's the one uninstalling.
@@ -1197,32 +1645,38 @@ fn uninstall() -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    // Only a context that still points at Kiri's socket is ours to remove.
+    if running_from_homebrew_formula()
+        && let Ok(brew_plist) = homebrew_agent_plist()
+    {
+        match std::fs::remove_file(&brew_plist) {
+            Ok(()) => println!("removed {HOMEBREW_AGENT} LaunchAgent"),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    // Only a context that still points at Piri's socket is ours to remove.
     let dir = context_dir(CONTEXT.get())?;
     let meta = read_json(&dir.join("meta.json"))?;
     if meta["Endpoints"]["docker"]["Host"].as_str().is_some_and(|h| h.ends_with(&format!("{}/run/docker.sock", crate::flavor::STATE))) {
         std::fs::remove_dir_all(&dir)?;
         println!("removed docker context `{CONTEXT}`");
     }
-    let path = docker_dir()?.join("config.json");
-    let mut cfg = read_json(&path)?;
-    let mut changed = false;
-    if cfg["currentContext"].as_str() == Some(CONTEXT.get()) {
-        if let Some(o) = cfg.as_object_mut() {
+    let docker = docker_dir()?;
+    let path = docker.join("config.json");
+    if path.exists() {
+        let mut cfg = read_json(&path)?;
+        if let Some(o) = cfg.as_object_mut()
+            && o.get("currentContext").and_then(Value::as_str) == Some(CONTEXT.get())
+        {
             o.remove("currentContext");
+            write_json(&path, &cfg)?;
         }
-        changed = true;
     }
-    // `get_mut`: indexing would add the key to a config that lacks it.
-    if let Some(dirs) = cfg.get_mut("cliPluginsExtraDirs").and_then(Value::as_array_mut) {
-        let before = dirs.len();
-        dirs.retain(|d| !d.as_str().is_some_and(|s| s.contains("Kiri.app/Contents/Resources/bin")));
-        changed |= dirs.len() != before;
+    if !dev() {
+        let bundle_plugins = bundle_contents().map(|c| c.join("Resources/bin/cli-plugins"));
+        uninstall_cli_plugins_in(&docker, bundle_plugins.as_deref(), &extra_kiri_plugin_dirs())?;
     }
-    if changed {
-        write_json(&path, &cfg)?;
-    }
-    // Docker's builder back as it was, before Kiri's goes.
+    // Docker's builder back as it was, before Piri's goes.
     if let Err(e) = crate::buildwith::places().and_then(|p| p.uninstall()) {
         println!("could not give docker build back its own builder ({e})");
     }
@@ -1245,14 +1699,14 @@ fn uninstall() -> io::Result<()> {
             let _ = std::fs::remove_file(&forge_link);
         }
     }
-    // The cluster's kubectl context (`kiri k8s`); the cluster stays in Kiri's data.
+    // The cluster's kubectl context (`kiri k8s`); the cluster stays in Piri's data.
     crate::k8s::forget();
     // Every flavor has a helper of its own.
     if let Err(e) = crate::usb::helper::remove() {
         println!("could not remove the USB helper ({e})");
     }
     if dev() {
-        println!("{0}'s data stays in ~/Library/Application Support/{0}; delete it to remove images and volumes too", crate::flavor::APP);
+        println!("{}'s data stays in ~/Library/Application Support/{}; delete it to remove images and volumes too", crate::flavor::APP, crate::flavor::APP_DIR);
         return Ok(());
     }
     match home().and_then(|h| remove_shell_path(&h, &zdotdir(&h))) {
@@ -1265,7 +1719,7 @@ fn uninstall() -> io::Result<()> {
     if let Err(e) = remove_docker_socket() {
         println!("could not remove {DOCKER_SOCK} ({e})");
     }
-    println!("Kiri's data stays in ~/Library/Application Support/Kiri; delete it to remove images and volumes too");
+    println!("Piri's data stays in ~/Library/Application Support/Kiri; delete it to remove images and volumes too");
     Ok(())
 }
 
@@ -1285,17 +1739,38 @@ mod tests {
         d
     }
 
-    /// Settings → Storage moved the data folder: Kiri Lite's plugin folder
-    /// follows it, and other plugin folders stay.
+    /// Settings → Storage moved the data folder: Piri Lite's plugin links in
+    /// `~/.docker/cli-plugins` follow it, other engines' links stay, and any
+    /// legacy Piri `cliPluginsExtraDirs` entry is cleaned up.
     #[test]
     fn plugin_folders_follow_the_data_folder() {
         use std::path::Path;
-        let (old, new) = (Path::new("/Users/u/Library/Application Support/Kiri"), Path::new("/Volumes/External/kiri"));
-        let mut cfg = serde_json::json!({"cliPluginsExtraDirs": ["/opt/homebrew/lib/docker/cli-plugins", "/Users/u/Library/Application Support/Kiri/cli/cli-plugins"]});
-        assert!(super::repoint_plugin_dirs(&mut cfg, old, new));
-        assert_eq!(cfg["cliPluginsExtraDirs"], serde_json::json!(["/opt/homebrew/lib/docker/cli-plugins", "/Volumes/External/kiri/cli/cli-plugins"]));
-        assert!(!super::repoint_plugin_dirs(&mut cfg, old, new), "nothing left to move");
-        assert_eq!(super::moved(Path::new("/elsewhere/docker"), old, new), None);
+        let h = scratch("relink-plugins");
+        let docker_dir = h.join(".docker");
+        let cli_plugins = docker_dir.join("cli-plugins");
+        std::fs::create_dir_all(&cli_plugins).unwrap();
+        let old = h.join("Library/Application Support/Kiri");
+        let new = h.join("Volumes/External/kiri");
+        std::os::unix::fs::symlink(old.join("cli/cli-plugins/docker-compose"), cli_plugins.join("docker-compose")).unwrap();
+        let orb_buildx = std::path::PathBuf::from("/Applications/OrbStack.app/Contents/MacOS/xbin/docker-buildx");
+        std::os::unix::fs::symlink(&orb_buildx, cli_plugins.join("docker-buildx")).unwrap();
+
+        let cfg_path = docker_dir.join("config.json");
+        crate::dockerctx::write_json(
+            &cfg_path,
+            &serde_json::json!({"cliPluginsExtraDirs": ["/opt/homebrew/lib/docker/cli-plugins", old.join("cli/cli-plugins").to_string_lossy()]}),
+        )
+        .unwrap();
+
+        super::relink_cli_plugins_in(&docker_dir, &old, &new).unwrap();
+        assert_eq!(std::fs::read_link(cli_plugins.join("docker-compose")).unwrap(), new.join("cli/cli-plugins/docker-compose"));
+        assert_eq!(std::fs::read_link(cli_plugins.join("docker-buildx")).unwrap(), orb_buildx);
+        assert_eq!(
+            crate::dockerctx::read_json(&cfg_path).unwrap()["cliPluginsExtraDirs"],
+            serde_json::json!(["/opt/homebrew/lib/docker/cli-plugins"])
+        );
+        assert_eq!(super::moved(Path::new("/elsewhere/docker"), &old, &new), None);
+        let _ = std::fs::remove_dir_all(&h);
     }
 
     #[test]
@@ -1307,7 +1782,7 @@ mod tests {
         let at = |engines: &[std::path::PathBuf]| crate::dockerctx::sock_at(&link, &ours, engines);
         assert_eq!(at(&[]), Free);
         std::os::unix::fs::symlink(&ours, &link).unwrap();
-        assert_eq!(at(&[]), Kiri, "Kiri's link, even with the daemon stopped");
+        assert_eq!(at(&[]), Piri, "Piri's link, even with the daemon stopped");
         // OrbStack's link with OrbStack not running: still OrbStack's.
         std::fs::remove_file(&link).unwrap();
         let orb = d.join(".orbstack/run/docker.sock");
@@ -1365,9 +1840,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&h);
     }
 
-    // #250, as Nix home-manager sets a Mac up: a profile Kiri can read but
+    // #250, as Nix home-manager sets a Mac up: a profile Piri can read but
     // not write (a link into a read-only store) is passed over, whether or
-    // not Kiri's line is in it already, and the other profiles get the line.
+    // not Piri's line is in it already, and the other profiles get the line.
     #[test]
     fn a_read_only_profile_does_not_stop_setup() {
         use std::os::unix::fs::PermissionsExt;
@@ -1392,8 +1867,8 @@ mod tests {
         }
     }
 
-    // A profile Kiri can't read as text is left exactly as it was, never
-    // replaced by Kiri's lines alone.
+    // A profile Piri can't read as text is left exactly as it was, never
+    // replaced by Piri's lines alone.
     #[test]
     fn an_unreadable_profile_is_left_alone() {
         let h = scratch("unreadable");
@@ -1409,7 +1884,7 @@ mod tests {
     fn shell_profiles_put_kiri_on_path_once_and_take_it_back() {
         let h = scratch("profiles");
         std::fs::write(h.join(".zprofile"), "export A=1").unwrap();
-        // An install by Kiri 0.1.0: the old line, in .zprofile only.
+        // An install by Piri 0.1.0: the old line, in .zprofile only.
         std::fs::write(h.join(".profile"), format!("export B=2\n\n{}\n{}\n", super::PROFILE_MARK, super::OLD_SH_LINE)).unwrap();
         std::fs::write(h.join(".bashrc"), "").unwrap();
         super::shell_path(&h, &h).unwrap();
@@ -1433,7 +1908,7 @@ mod tests {
     }
 
     // #556: initial setup records `profiles-configured` in `~/.kiri` so
-    // subsequent app launches (`shell_path_once`) do not re-append Kiri's
+    // subsequent app launches (`shell_path_once`) do not re-append Piri's
     // block after the user or a dotfiles manager removes it, until
     // `kiri setup --uninstall` resets state.
     #[test]
@@ -1447,7 +1922,7 @@ mod tests {
         assert!(std::fs::read_to_string(h.join(".zprofile")).unwrap().contains(super::PROFILE_MARK));
         assert!(std::fs::read_to_string(h.join(".zshrc")).unwrap().contains(super::PROFILE_MARK));
 
-        // The user or a dotfiles manager restores the profiles without Kiri's block.
+        // The user or a dotfiles manager restores the profiles without Piri's block.
         std::fs::write(h.join(".zprofile"), "export A=1\n").unwrap();
         std::fs::write(h.join(".zshrc"), "export B=2\n").unwrap();
 
@@ -1473,7 +1948,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&h);
     }
 
-    // #556: a profile that already puts `~/.kiri/bin` on PATH without Kiri's
+    // #556: a profile that already puts `~/.kiri/bin` on PATH without Piri's
     // marker comment (such as a dotfiles-managed profile) is not given a
     // duplicate block even on the first setup, and uninstall leaves the user's
     // line alone.
@@ -1497,7 +1972,7 @@ mod tests {
         // Profiles without `.kiri/bin` still get the block on initial setup.
         assert!(std::fs::read_to_string(h.join(".zprofile")).unwrap().contains(super::PROFILE_MARK));
 
-        // Uninstall removes only Kiri's marked block and preserves the user's own `.kiri/bin` lines.
+        // Uninstall removes only Piri's marked block and preserves the user's own `.kiri/bin` lines.
         super::remove_shell_path(&h, &h).unwrap();
         assert_eq!(std::fs::read_to_string(h.join(".zshrc")).unwrap(), custom_zsh);
         assert_eq!(std::fs::read_to_string(h.join(".bashrc")).unwrap(), custom_bash);
@@ -1507,7 +1982,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&h);
     }
 
-    // #556: `kiri setup --no-profiles` removes any existing Kiri block, records
+    // #556: `kiri setup --no-profiles` removes any existing Piri block, records
     // `no-profiles` in `~/.kiri` so neither subsequent launches nor `kiri setup`
     // touch shell profiles, and `kiri setup --uninstall` clears the opt-out.
     #[test]
@@ -1516,12 +1991,12 @@ mod tests {
         std::fs::write(h.join(".zprofile"), "export A=1\n").unwrap();
         std::fs::write(h.join(".zshrc"), "export B=2\n").unwrap();
 
-        // Initial setup adds Kiri's lines.
+        // Initial setup adds Piri's lines.
         super::shell_path_once(&h, &h).unwrap();
         assert!(std::fs::read_to_string(h.join(".zprofile")).unwrap().contains(super::PROFILE_MARK));
         assert!(std::fs::read_to_string(h.join(".zshrc")).unwrap().contains(super::PROFILE_MARK));
 
-        // Opting out with `kiri setup --no-profiles` removes Kiri's lines and persists `no-profiles`.
+        // Opting out with `kiri setup --no-profiles` removes Piri's lines and persists `no-profiles`.
         super::opt_out_shell_path(&h, &h).unwrap();
         assert!(!super::shell_path_enabled_in(&h, &h));
         assert!(super::no_profiles_file(&h).is_file());
@@ -1605,7 +2080,7 @@ mod tests {
     // #733: when Homebrew's cask `binary` stanza links `$(brew --prefix)/bin/kiri`
     // directly to `Kiri.app/Contents/MacOS/kiri`, setup recognizes it, skips
     // shell profile edits, and preserves Homebrew's `/usr/local/bin/kiri` link,
-    // while Kiri's own `~/.kiri/bin/kiri` indirect link is not mistaken for Homebrew's.
+    // while Piri's own `~/.kiri/bin/kiri` indirect link is not mistaken for Homebrew's.
     #[test]
     fn homebrew_cask_binary_link_is_detected_and_preserved() {
         let d = scratch("homebrew-link");
@@ -1624,7 +2099,7 @@ mod tests {
         // No Homebrew link yet.
         assert!(!super::homebrew_links_app_in(&[opt_brew_kiri.clone(), usr_local_kiri.clone()], &app_kiri));
 
-        // Kiri's own `system_link` (`/usr/local/bin/kiri -> ~/.kiri/bin/kiri`) is NOT a Homebrew cask link.
+        // Piri's own `system_link` (`/usr/local/bin/kiri -> ~/.kiri/bin/kiri`) is NOT a Homebrew cask link.
         super::system_link_at(&usr_local_kiri, &our_bin_kiri, &app_kiri);
         assert_eq!(std::fs::read_link(&usr_local_kiri).unwrap(), our_bin_kiri);
         assert!(!super::homebrew_links_app_in(&[opt_brew_kiri.clone(), usr_local_kiri.clone()], &app_kiri));
@@ -1710,6 +2185,497 @@ mod tests {
         super::ensure_forge_cli_link(&ours, &app_kiri, Some(&state));
         assert_eq!(std::fs::read_link(&link).unwrap(), ext);
         assert_eq!(std::fs::read_link(&kfg_link).unwrap(), ext_kfg);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn make_fake_plugins(dir: &std::path::Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(dir).unwrap();
+        for name in ["docker-compose", "docker-buildx"] {
+            let p = dir.join(name);
+            std::fs::write(&p, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    // #1042: another engine's plugins already linked in ~/.docker/cli-plugins
+    // (or in a system plugin folder) are left untouched, config.json does not
+    // gain cliPluginsExtraDirs, and one plain line per kept plugin names it
+    // and where it comes from.
+    #[test]
+    fn issue_1042_preserves_other_engines_linked_plugins() {
+        let h = scratch("1042-other-engine");
+        let docker_dir = h.join(".docker");
+        let cli_plugins = docker_dir.join("cli-plugins");
+        let kiri_plugins = h.join("Applications/Kiri.app/Contents/Resources/bin/cli-plugins");
+        let orb_plugins = h.join("Applications/OrbStack.app/Contents/MacOS/xbin");
+        make_fake_plugins(&kiri_plugins);
+        make_fake_plugins(&orb_plugins);
+        std::fs::create_dir_all(&cli_plugins).unwrap();
+        std::os::unix::fs::symlink(orb_plugins.join("docker-compose"), cli_plugins.join("docker-compose")).unwrap();
+        std::os::unix::fs::symlink(orb_plugins.join("docker-buildx"), cli_plugins.join("docker-buildx")).unwrap();
+
+        let raw_cfg = "{\n  \"currentContext\": \"orbstack\",\n  \"auths\": {}\n}\n";
+        let cfg_path = docker_dir.join("config.json");
+        std::fs::write(&cfg_path, raw_cfg).unwrap();
+
+        let mut out = Vec::new();
+        super::setup_cli_plugins_in(&docker_dir, &kiri_plugins, &[], &[], &mut out).unwrap();
+
+        assert_eq!(std::fs::read(&cfg_path).unwrap(), raw_cfg.as_bytes(), "config.json must stay untouched");
+        assert_eq!(std::fs::read_link(cli_plugins.join("docker-compose")).unwrap(), orb_plugins.join("docker-compose"));
+        assert_eq!(std::fs::read_link(cli_plugins.join("docker-buildx")).unwrap(), orb_plugins.join("docker-buildx"));
+        let printed = String::from_utf8(out).unwrap();
+        let lines: Vec<&str> = printed.lines().collect();
+        assert_eq!(lines.len(), 2, "one line per kept plugin: {printed:?}");
+        assert!(lines[0].contains("docker-compose") && lines[0].contains(&orb_plugins.join("docker-compose").display().to_string()), "{lines:?}");
+        assert!(lines[1].contains("docker-buildx") && lines[1].contains(&orb_plugins.join("docker-buildx").display().to_string()), "{lines:?}");
+
+        // System plugin folder (e.g. /usr/local/lib/docker/cli-plugins): a plugin
+        // already found there is left alone (not shadowed in ~/.docker/cli-plugins),
+        // while a missing plugin is linked to Piri's.
+        let h2 = scratch("1042-system-dir");
+        let docker2 = h2.join(".docker");
+        let sys_dir = h2.join("usr/local/lib/docker/cli-plugins");
+        let desktop_compose = h2.join("Applications/Docker.app/Contents/Resources/cli-plugins/docker-compose");
+        std::fs::create_dir_all(desktop_compose.parent().unwrap()).unwrap();
+        std::fs::write(&desktop_compose, "#!/bin/sh\n").unwrap();
+        std::fs::create_dir_all(&sys_dir).unwrap();
+        std::os::unix::fs::symlink(&desktop_compose, sys_dir.join("docker-compose")).unwrap();
+
+        let mut out2 = Vec::new();
+        super::setup_cli_plugins_in(&docker2, &kiri_plugins, &[], &[sys_dir.as_path()], &mut out2).unwrap();
+        assert!(docker2.join("cli-plugins/docker-compose").symlink_metadata().is_err(), "must not shadow system docker-compose");
+        assert_eq!(std::fs::read_link(docker2.join("cli-plugins/docker-buildx")).unwrap(), kiri_plugins.join("docker-buildx"));
+        let printed2 = String::from_utf8(out2).unwrap();
+        let lines2: Vec<&str> = printed2.lines().collect();
+        assert_eq!(lines2.len(), 1, "{printed2:?}");
+        assert!(lines2[0].contains("docker-compose") && lines2[0].contains(&desktop_compose.display().to_string()), "{lines2:?}");
+
+        let _ = std::fs::remove_dir_all(&h);
+        let _ = std::fs::remove_dir_all(&h2);
+    }
+
+    // #1042: on a fresh machine with no ~/.docker and no system plugins, setup
+    // links Piri's plugins into ~/.docker/cli-plugins without creating config.json.
+    #[test]
+    fn fresh_machine_links_kiris_plugins_without_cli_plugins_extra_dirs() {
+        let h = scratch("1042-fresh");
+        let docker_dir = h.join(".docker");
+        let kiri_plugins = h.join("Applications/Kiri.app/Contents/Resources/bin/cli-plugins");
+        make_fake_plugins(&kiri_plugins);
+
+        let mut out = Vec::new();
+        super::setup_cli_plugins_in(&docker_dir, &kiri_plugins, &[], &[], &mut out).unwrap();
+
+        assert!(!docker_dir.join("config.json").exists(), "plugin setup must not create config.json");
+        assert_eq!(std::fs::read_link(docker_dir.join("cli-plugins/docker-compose")).unwrap(), kiri_plugins.join("docker-compose"));
+        assert_eq!(std::fs::read_link(docker_dir.join("cli-plugins/docker-buildx")).unwrap(), kiri_plugins.join("docker-buildx"));
+        assert!(out.is_empty(), "no kept-plugin lines on fresh machine: {}", String::from_utf8_lossy(&out));
+
+        // Second run is idempotent and prints nothing.
+        let mut out2 = Vec::new();
+        super::setup_cli_plugins_in(&docker_dir, &kiri_plugins, &[], &[], &mut out2).unwrap();
+        assert!(out2.is_empty(), "idempotent rerun prints nothing: {}", String::from_utf8_lossy(&out2));
+        assert!(!docker_dir.join("config.json").exists());
+
+        let _ = std::fs::remove_dir_all(&h);
+    }
+
+    // #1042: removes Piri's own cliPluginsExtraDirs entry left by an earlier
+    // setup, dropping the key when empty while keeping other entries and keys.
+    #[test]
+    fn removes_earlier_kiri_cli_plugins_extra_dirs_entry() {
+        let h = scratch("1042-earlier-entry");
+        let docker_dir = h.join(".docker");
+        let kiri_plugins = h.join("Applications/Kiri.app/Contents/Resources/bin/cli-plugins");
+        make_fake_plugins(&kiri_plugins);
+        std::fs::create_dir_all(&docker_dir).unwrap();
+        let cfg_path = docker_dir.join("config.json");
+
+        // Only Piri's entry -> key is dropped completely, other keys kept.
+        let before = serde_json::json!({
+            "auths": {"ghcr.io": {"auth": "dG9rZW4="}},
+            "cliPluginsExtraDirs": ["/Applications/Kiri.app/Contents/Resources/bin/cli-plugins"],
+            "experimental": "enabled",
+            "custom": {"nested": [1, 2]}
+        });
+        crate::dockerctx::write_json(&cfg_path, &before).unwrap();
+        let mut out = Vec::new();
+        super::setup_cli_plugins_in(&docker_dir, &kiri_plugins, &[], &[], &mut out).unwrap();
+
+        let after = crate::dockerctx::read_json(&cfg_path).unwrap();
+        assert!(after.get("cliPluginsExtraDirs").is_none(), "empty cliPluginsExtraDirs key must be dropped: {after}");
+        assert_eq!(after["auths"], before["auths"]);
+        assert_eq!(after["experimental"], before["experimental"]);
+        assert_eq!(after["custom"], before["custom"]);
+
+        // Piri's entry (both Kiri.app and Piri Lite) alongside Homebrew's -> only Piri's removed.
+        let brew_plugins = h.join("opt/homebrew/lib/docker/cli-plugins");
+        std::fs::create_dir_all(&brew_plugins).unwrap();
+        std::fs::write(brew_plugins.join("docker-compose"), "#!/bin/sh\n").unwrap();
+        let _ = std::fs::remove_dir_all(docker_dir.join("cli-plugins"));
+        let before2 = serde_json::json!({
+            "auths": {"docker.io": {}},
+            "cliPluginsExtraDirs": [
+                brew_plugins.to_string_lossy(),
+                "/Applications/Kiri.app/Contents/Resources/bin/cli-plugins",
+                "/Users/u/Library/Application Support/Kiri/cli/cli-plugins"
+            ]
+        });
+        crate::dockerctx::write_json(&cfg_path, &before2).unwrap();
+        let mut out2 = Vec::new();
+        super::setup_cli_plugins_in(&docker_dir, &kiri_plugins, &[], &[], &mut out2).unwrap();
+
+        let after2 = crate::dockerctx::read_json(&cfg_path).unwrap();
+        assert_eq!(after2["cliPluginsExtraDirs"], serde_json::json!([brew_plugins.to_string_lossy()]));
+        assert_eq!(after2["auths"], before2["auths"]);
+        assert!(docker_dir.join("cli-plugins/docker-compose").symlink_metadata().is_err(), "must not shadow remaining cliPluginsExtraDirs entry");
+        assert_eq!(std::fs::read_link(docker_dir.join("cli-plugins/docker-buildx")).unwrap(), kiri_plugins.join("docker-buildx"));
+        let printed2 = String::from_utf8(out2).unwrap();
+        assert!(printed2.contains("docker-compose") && printed2.contains(&brew_plugins.display().to_string()), "{printed2:?}");
+
+        let _ = std::fs::remove_dir_all(&h);
+    }
+
+    // #1042: a config.json with unknown keys and odd formatting is kept
+    // byte-for-byte when untouched (no Piri entry in cliPluginsExtraDirs).
+    #[test]
+    fn untouched_config_with_unknown_keys_and_odd_formatting_kept_byte_for_byte() {
+        let h = scratch("1042-byte-for-byte");
+        let docker_dir = h.join(".docker");
+        let kiri_plugins = h.join("Applications/Kiri.app/Contents/Resources/bin/cli-plugins");
+        make_fake_plugins(&kiri_plugins);
+        std::fs::create_dir_all(&docker_dir).unwrap();
+        let cfg_path = docker_dir.join("config.json");
+
+        for raw in [
+            "{\r\n\t\"z_unknown\" :  [ 1,  2 , 3 ] ,\r\n  \"auths\":{}\r\n}",
+            "{\"weird\":true,   \"cliPluginsExtraDirs\":[\"/opt/homebrew/lib/docker/cli-plugins\"],\"a\":1}",
+        ] {
+            std::fs::write(&cfg_path, raw).unwrap();
+            let mut out = Vec::new();
+            super::setup_cli_plugins_in(&docker_dir, &kiri_plugins, &[], &[], &mut out).unwrap();
+            assert_eq!(std::fs::read(&cfg_path).unwrap(), raw.as_bytes(), "untouched config.json must be byte-for-byte identical");
+        }
+
+        let _ = std::fs::remove_dir_all(&h);
+    }
+
+    // #1042: a broken config.json is left untouched with an error, and a
+    // missing config.json succeeds without creating one.
+    #[test]
+    fn broken_or_missing_config_json_is_handled_safely() {
+        let h = scratch("1042-broken-config");
+        let docker_dir = h.join(".docker");
+        let kiri_plugins = h.join("Applications/Kiri.app/Contents/Resources/bin/cli-plugins");
+        make_fake_plugins(&kiri_plugins);
+        std::fs::create_dir_all(&docker_dir).unwrap();
+        let cfg_path = docker_dir.join("config.json");
+
+        // Missing config.json -> succeeds and does not create it.
+        let mut out = Vec::new();
+        super::setup_cli_plugins_in(&docker_dir, &kiri_plugins, &[], &[], &mut out).unwrap();
+        assert!(!cfg_path.exists());
+
+        // Broken / non-object config.json -> Err(InvalidData), file kept byte-for-byte.
+        for bad in ["{not valid json\n", "[1, 2, 3]", "\"a string\"", "null"] {
+            std::fs::write(&cfg_path, bad).unwrap();
+            let mut out = Vec::new();
+            let err = super::setup_cli_plugins_in(&docker_dir, &kiri_plugins, &[], &[], &mut out).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidData, "{bad:?}: {err}");
+            assert_eq!(std::fs::read(&cfg_path).unwrap(), bad.as_bytes(), "broken config.json must stay untouched");
+        }
+
+        let _ = std::fs::remove_dir_all(&h);
+    }
+
+    // #1042: a dangling link pointing into a removed Piri install is replaced,
+    // while someone else's link (even dangling) or regular file is never replaced.
+    #[test]
+    fn replaces_dangling_kiri_link_but_never_someone_elses() {
+        let h = scratch("1042-dangling");
+        let docker_dir = h.join(".docker");
+        let cli_plugins = docker_dir.join("cli-plugins");
+        let kiri_plugins = h.join("Applications/Kiri.app/Contents/Resources/bin/cli-plugins");
+        make_fake_plugins(&kiri_plugins);
+        std::fs::create_dir_all(&cli_plugins).unwrap();
+
+        // Dangling Kiri.app and Piri Lite links -> both replaced with current Piri.
+        std::os::unix::fs::symlink("/Volumes/Gone/Kiri.app/Contents/Resources/bin/cli-plugins/docker-compose", cli_plugins.join("docker-compose")).unwrap();
+        std::os::unix::fs::symlink("/Users/u/Library/Application Support/Kiri/cli/cli-plugins/docker-buildx", cli_plugins.join("docker-buildx")).unwrap();
+        let mut out = Vec::new();
+        super::setup_cli_plugins_in(&docker_dir, &kiri_plugins, &[], &[], &mut out).unwrap();
+        assert_eq!(std::fs::read_link(cli_plugins.join("docker-compose")).unwrap(), kiri_plugins.join("docker-compose"));
+        assert_eq!(std::fs::read_link(cli_plugins.join("docker-buildx")).unwrap(), kiri_plugins.join("docker-buildx"));
+        assert!(out.is_empty(), "{:?}", String::from_utf8_lossy(&out));
+
+        // Someone else's dangling link + someone else's regular file -> never replaced.
+        std::fs::remove_file(cli_plugins.join("docker-compose")).unwrap();
+        std::fs::remove_file(cli_plugins.join("docker-buildx")).unwrap();
+        let foreign_dangling = std::path::PathBuf::from("/Applications/OrbStack.app/Contents/MacOS/xbin/docker-compose");
+        std::os::unix::fs::symlink(&foreign_dangling, cli_plugins.join("docker-compose")).unwrap();
+        std::fs::write(cli_plugins.join("docker-buildx"), b"custom-buildx").unwrap();
+
+        let mut out2 = Vec::new();
+        super::setup_cli_plugins_in(&docker_dir, &kiri_plugins, &[], &[], &mut out2).unwrap();
+        assert_eq!(std::fs::read_link(cli_plugins.join("docker-compose")).unwrap(), foreign_dangling);
+        assert_eq!(std::fs::read(cli_plugins.join("docker-buildx")).unwrap(), b"custom-buildx");
+        let printed2 = String::from_utf8(out2).unwrap();
+        assert_eq!(printed2.lines().count(), 2, "{printed2:?}");
+        assert!(printed2.contains("docker-compose") && printed2.contains("OrbStack.app"), "{printed2:?}");
+        assert!(printed2.contains("docker-buildx") && printed2.contains(&cli_plugins.join("docker-buildx").display().to_string()), "{printed2:?}");
+
+        let _ = std::fs::remove_dir_all(&h);
+    }
+
+    // #1042: uninstall removes Piri's plugin links and Piri's cliPluginsExtraDirs
+    // entry (dropping the key when empty), leaving other engines' links/files
+    // and entries untouched.
+    #[test]
+    fn uninstall_removes_only_kiri_plugin_links_and_extra_dirs() {
+        let h = scratch("1042-uninstall");
+        let docker_dir = h.join(".docker");
+        let cli_plugins = docker_dir.join("cli-plugins");
+        let kiri_plugins = h.join("Applications/Kiri.app/Contents/Resources/bin/cli-plugins");
+        let orb_plugins = h.join("Applications/OrbStack.app/Contents/MacOS/xbin");
+        make_fake_plugins(&kiri_plugins);
+        make_fake_plugins(&orb_plugins);
+        std::fs::create_dir_all(&cli_plugins).unwrap();
+
+        std::os::unix::fs::symlink(kiri_plugins.join("docker-compose"), cli_plugins.join("docker-compose")).unwrap();
+        std::os::unix::fs::symlink(orb_plugins.join("docker-buildx"), cli_plugins.join("docker-buildx")).unwrap();
+        std::fs::write(cli_plugins.join("docker-custom"), b"user-plugin").unwrap();
+
+        let cfg_path = docker_dir.join("config.json");
+        crate::dockerctx::write_json(
+            &cfg_path,
+            &serde_json::json!({
+                "auths": {"ghcr.io": {}},
+                "cliPluginsExtraDirs": ["/Applications/Kiri.app/Contents/Resources/bin/cli-plugins"]
+            }),
+        )
+        .unwrap();
+
+        super::uninstall_cli_plugins_in(&docker_dir, None, &[]).unwrap();
+
+        assert!(cli_plugins.join("docker-compose").symlink_metadata().is_err(), "Piri's link must be removed");
+        assert_eq!(std::fs::read_link(cli_plugins.join("docker-buildx")).unwrap(), orb_plugins.join("docker-buildx"), "OrbStack's link must stay");
+        assert_eq!(std::fs::read(cli_plugins.join("docker-custom")).unwrap(), b"user-plugin", "user file must stay");
+        let after = crate::dockerctx::read_json(&cfg_path).unwrap();
+        assert!(after.get("cliPluginsExtraDirs").is_none(), "empty cliPluginsExtraDirs key must be dropped: {after}");
+        assert_eq!(after["auths"], serde_json::json!({"ghcr.io": {}}));
+
+        let _ = std::fs::remove_dir_all(&h);
+    }
+
+    // #1042: uninstall removes links and cliPluginsExtraDirs entries created
+    // from a renamed or moved .app bundle (both via the current bundle's
+    // plugin folder and by Piri app bundle shape), while leaving other apps'
+    // plugins untouched.
+    #[test]
+    fn uninstall_removes_renamed_and_moved_kiri_bundle_plugins() {
+        let h = scratch("1042-uninstall-renamed");
+        let docker_dir = h.join(".docker");
+        let cli_plugins = docker_dir.join("cli-plugins");
+        let renamed_plugins = h.join("Applications/CustomName.app/Contents/Resources/bin/cli-plugins");
+        let moved_kiri_plugins = h.join("Downloads/Kiri 2.app/Contents/Resources/bin/cli-plugins");
+        let on_disk_renamed = h.join("Applications/MyContainer.app/Contents");
+        let on_disk_renamed_plugins = on_disk_renamed.join("Resources/bin/cli-plugins");
+        let other_app_plugins = h.join("Applications/OtherEngine.app/Contents/Resources/bin/cli-plugins");
+        make_fake_plugins(&renamed_plugins);
+        make_fake_plugins(&other_app_plugins);
+        std::fs::create_dir_all(on_disk_renamed.join("MacOS")).unwrap();
+        std::fs::write(on_disk_renamed.join("MacOS/kiri"), b"").unwrap();
+        std::fs::create_dir_all(&cli_plugins).unwrap();
+
+        // Links from: (1) current renamed bundle, (2) moved/dangling Piri 2.app,
+        // (3) on-disk renamed bundle with Contents/MacOS/kiri, (4) unrelated app.
+        std::os::unix::fs::symlink(renamed_plugins.join("docker-compose"), cli_plugins.join("docker-compose")).unwrap();
+        std::os::unix::fs::symlink(moved_kiri_plugins.join("docker-buildx"), cli_plugins.join("docker-buildx")).unwrap();
+        std::os::unix::fs::symlink(on_disk_renamed_plugins.join("docker-kiri-extra"), cli_plugins.join("docker-kiri-extra")).unwrap();
+        std::os::unix::fs::symlink(other_app_plugins.join("docker-other"), cli_plugins.join("docker-other")).unwrap();
+
+        let cfg_path = docker_dir.join("config.json");
+        crate::dockerctx::write_json(
+            &cfg_path,
+            &serde_json::json!({
+                "cliPluginsExtraDirs": [
+                    renamed_plugins.to_string_lossy(),
+                    moved_kiri_plugins.to_string_lossy(),
+                    on_disk_renamed_plugins.to_string_lossy(),
+                    other_app_plugins.to_string_lossy()
+                ]
+            }),
+        )
+        .unwrap();
+
+        super::uninstall_cli_plugins_in(&docker_dir, Some(&renamed_plugins), &[]).unwrap();
+
+        assert!(cli_plugins.join("docker-compose").symlink_metadata().is_err(), "current renamed bundle link must be removed");
+        assert!(cli_plugins.join("docker-buildx").symlink_metadata().is_err(), "moved Piri 2.app link must be removed by shape");
+        assert!(cli_plugins.join("docker-kiri-extra").symlink_metadata().is_err(), "renamed Piri bundle with MacOS/kiri must be removed by shape");
+        assert_eq!(std::fs::read_link(cli_plugins.join("docker-other")).unwrap(), other_app_plugins.join("docker-other"), "non-Kiri app link must stay");
+        let after = crate::dockerctx::read_json(&cfg_path).unwrap();
+        assert_eq!(after["cliPluginsExtraDirs"], serde_json::json!([other_app_plugins.to_string_lossy()]));
+
+        let _ = std::fs::remove_dir_all(&h);
+    }
+
+    // #1042: when a non-Kiri plugin later appears in remaining
+    // cliPluginsExtraDirs or a system folder, setup removes Piri's existing
+    // link in ~/.docker/cli-plugins so it no longer hides the new plugin, and
+    // prints the same kept-plugin line.
+    #[test]
+    fn removes_existing_kiri_link_when_plugin_appears_in_extra_or_system_dir() {
+        let h = scratch("1042-unshadow");
+        let docker_dir = h.join(".docker");
+        let cli_plugins = docker_dir.join("cli-plugins");
+        let kiri_plugins = h.join("Applications/Kiri.app/Contents/Resources/bin/cli-plugins");
+        let sys_dir = h.join("usr/local/lib/docker/cli-plugins");
+        let brew_dir = h.join("opt/homebrew/lib/docker/cli-plugins");
+        make_fake_plugins(&kiri_plugins);
+
+        // Fresh setup links both plugins to Piri.
+        let mut out = Vec::new();
+        super::setup_cli_plugins_in(&docker_dir, &kiri_plugins, &[], &[sys_dir.as_path()], &mut out).unwrap();
+        assert_eq!(std::fs::read_link(cli_plugins.join("docker-compose")).unwrap(), kiri_plugins.join("docker-compose"));
+        assert_eq!(std::fs::read_link(cli_plugins.join("docker-buildx")).unwrap(), kiri_plugins.join("docker-buildx"));
+        assert!(out.is_empty());
+
+        // Later, Docker Desktop installs docker-compose into a system folder.
+        let desktop_compose = h.join("Applications/Docker.app/Contents/Resources/cli-plugins/docker-compose");
+        std::fs::create_dir_all(desktop_compose.parent().unwrap()).unwrap();
+        std::fs::write(&desktop_compose, "#!/bin/sh\n").unwrap();
+        std::fs::create_dir_all(&sys_dir).unwrap();
+        std::os::unix::fs::symlink(&desktop_compose, sys_dir.join("docker-compose")).unwrap();
+
+        let mut out2 = Vec::new();
+        super::setup_cli_plugins_in(&docker_dir, &kiri_plugins, &[], &[sys_dir.as_path()], &mut out2).unwrap();
+        assert!(cli_plugins.join("docker-compose").symlink_metadata().is_err(), "Piri link must be removed so system docker-compose is not hidden");
+        assert_eq!(std::fs::read_link(cli_plugins.join("docker-buildx")).unwrap(), kiri_plugins.join("docker-buildx"), "unshadowed Piri link must stay");
+        let printed2 = String::from_utf8(out2).unwrap();
+        let lines2: Vec<&str> = printed2.lines().collect();
+        assert_eq!(lines2.len(), 1, "{printed2:?}");
+        assert!(lines2[0].contains("docker-compose") && lines2[0].contains(&desktop_compose.display().to_string()), "{lines2:?}");
+
+        // Later still, docker-buildx appears in a remaining cliPluginsExtraDirs entry.
+        std::fs::create_dir_all(&brew_dir).unwrap();
+        let brew_buildx = brew_dir.join("docker-buildx");
+        std::fs::write(&brew_buildx, "#!/bin/sh\n").unwrap();
+        crate::dockerctx::write_json(
+            &docker_dir.join("config.json"),
+            &serde_json::json!({"cliPluginsExtraDirs": [brew_dir.to_string_lossy()]}),
+        )
+        .unwrap();
+
+        let mut out3 = Vec::new();
+        super::setup_cli_plugins_in(&docker_dir, &kiri_plugins, &[], &[sys_dir.as_path()], &mut out3).unwrap();
+        assert!(cli_plugins.join("docker-buildx").symlink_metadata().is_err(), "Piri link must be removed when plugin appears in cliPluginsExtraDirs");
+        let printed3 = String::from_utf8(out3).unwrap();
+        let lines3: Vec<&str> = printed3.lines().collect();
+        assert_eq!(lines3.len(), 2, "{printed3:?}");
+        assert!(lines3[0].contains("docker-compose") && lines3[0].contains(&desktop_compose.display().to_string()), "{lines3:?}");
+        assert!(lines3[1].contains("docker-buildx") && lines3[1].contains(&brew_buildx.display().to_string()), "{lines3:?}");
+
+        let _ = std::fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn homebrew_formula_bundle_normalizes_to_opt_across_upgrades_and_coexists_with_brew_services() {
+        let d = scratch("brew-formula-upgrade").canonicalize().unwrap();
+        let home = d.join("home");
+        let brew = d.join("homebrew");
+        let v030 = brew.join("Cellar/kiri/0.3.0");
+        let v031 = brew.join("Cellar/kiri/0.3.1");
+
+        let make_formula_version = |cellar_ver: &std::path::Path| {
+            let contents = cellar_ver.join("libexec/Kiri.app/Contents");
+            std::fs::create_dir_all(contents.join("MacOS")).unwrap();
+            std::fs::create_dir_all(contents.join("Resources/bin")).unwrap();
+            make_fake_plugins(&contents.join("Resources/bin/cli-plugins"));
+            std::fs::write(contents.join("Info.plist"), "<plist><dict></dict></plist>\n").unwrap();
+            std::fs::write(contents.join("MacOS/kiri"), "#!/bin/sh\n").unwrap();
+            std::fs::write(contents.join("Resources/bin/docker"), "#!/bin/sh\n").unwrap();
+            std::fs::create_dir_all(cellar_ver.join("bin")).unwrap();
+            std::os::unix::fs::symlink(
+                "../libexec/Kiri.app/Contents/MacOS/kiri",
+                cellar_ver.join("bin/kiri"),
+            )
+            .unwrap();
+        };
+
+        make_formula_version(&v030);
+        std::fs::create_dir_all(brew.join("opt")).unwrap();
+        std::fs::create_dir_all(brew.join("bin")).unwrap();
+        std::os::unix::fs::symlink(&v030, brew.join("opt/kiri")).unwrap();
+        std::os::unix::fs::symlink("../Cellar/kiri/0.3.0/bin/kiri", brew.join("bin/kiri")).unwrap();
+
+        // 1. Invoking via `<prefix>/bin/kiri` resolves symlinks through Cellar, then
+        //    normalizes `bundle_contents_for` to `<prefix>/opt/kiri/libexec/Kiri.app/Contents`.
+        let bin_kiri = brew.join("bin/kiri");
+        let opt_contents = brew.join("opt/kiri/libexec/Kiri.app/Contents");
+        assert_eq!(super::bundle_contents_for(&bin_kiri).unwrap(), opt_contents);
+
+        // 2. CLI plugin symlinks written from normalized `bundle_contents` point at
+        //    `opt/kiri` (zero `Cellar/kiri/0.3.0` paths), and survive an upgrade to 0.3.1
+        //    when `Cellar/kiri/0.3.0` is deleted!
+        let docker_dir = home.join(".docker");
+        let mut out = Vec::new();
+        super::setup_cli_plugins_in(
+            &docker_dir,
+            &opt_contents.join("Resources/bin/cli-plugins"),
+            &[],
+            &[],
+            &mut out,
+        )
+        .unwrap();
+        let compose_link = std::fs::read_link(docker_dir.join("cli-plugins/docker-compose")).unwrap();
+        assert_eq!(compose_link, opt_contents.join("Resources/bin/cli-plugins/docker-compose"));
+        assert!(!compose_link.to_string_lossy().contains("Cellar"), "{compose_link:?}");
+
+        // Simulate `brew upgrade kiri` from 0.3.0 -> 0.3.1 and cleanup of 0.3.0.
+        make_formula_version(&v031);
+        std::fs::remove_file(brew.join("opt/kiri")).unwrap();
+        std::os::unix::fs::symlink(&v031, brew.join("opt/kiri")).unwrap();
+        std::fs::remove_file(&bin_kiri).unwrap();
+        std::os::unix::fs::symlink("../Cellar/kiri/0.3.1/bin/kiri", &bin_kiri).unwrap();
+        std::fs::remove_dir_all(&v030).unwrap();
+
+        // Existing `~/.docker/cli-plugins` and `dev.kiri.daemon.plist` keep resolving cleanly to 0.3.1!
+        assert!(docker_dir.join("cli-plugins/docker-compose").is_file(), "opt/kiri plugin symlink survives 0.3.0 removal");
+        let log = home.join(".kiri/daemon.log");
+        let xml = super::agent_plist_xml(&opt_contents.join("MacOS/kiri"), &log, true);
+        assert!(
+            super::plist_runs_exe(&xml, &v031.join("libexec/Kiri.app/Contents/MacOS/kiri")),
+            "opt/kiri LaunchAgent matches upgraded 0.3.1 Cellar binary",
+        );
+
+        // 3. LaunchAgent selection: without `homebrew.mxcl.kiri`, Piri uses `dev.kiri.daemon.plist`;
+        //    once `homebrew.mxcl.kiri.plist` exists (or launchd has `homebrew.mxcl.kiri`),
+        //    `select_login_agent` selects `homebrew.mxcl.kiri.plist` so no duplicate agent is created.
+        let exe_031 = v031.join("libexec/Kiri.app/Contents/MacOS/kiri");
+        assert_eq!(
+            super::select_login_agent(&home, &exe_031, false, |_| false),
+            super::AgentSelection::Piri(home.join("Library/LaunchAgents/dev.kiri.daemon.plist")),
+        );
+        assert_eq!(
+            super::select_login_agent(&home, &exe_031, false, |_| true),
+            super::AgentSelection::Homebrew(home.join("Library/LaunchAgents/homebrew.mxcl.kiri.plist")),
+        );
+        let brew_plist = home.join("Library/LaunchAgents/homebrew.mxcl.kiri.plist");
+        std::fs::create_dir_all(brew_plist.parent().unwrap()).unwrap();
+        std::fs::write(&brew_plist, "<plist><dict><key>RunAtLoad</key><true/></dict></plist>\n").unwrap();
+        assert_eq!(
+            super::select_login_agent(&home, &exe_031, false, |_| false),
+            super::AgentSelection::Homebrew(brew_plist),
+        );
+        // Non-formula `/Applications/Kiri.app` never hijacks `homebrew.mxcl.kiri.plist`.
+        assert_eq!(
+            super::select_login_agent(&home, std::path::Path::new("/Applications/Kiri.app/Contents/MacOS/kiri"), false, |_| true),
+            super::AgentSelection::Piri(home.join("Library/LaunchAgents/dev.kiri.daemon.plist")),
+        );
+
         let _ = std::fs::remove_dir_all(&d);
     }
 }

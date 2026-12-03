@@ -22,7 +22,7 @@ t("stars and sizes are numbers whatever came", () => {
   eq(size({ toString: () => EVIL }), "0 B", "size of an object");
 });
 ui.vm = "running";
-kiri.on({ type: "status", version: "0.1.4", dev: true, share: true, app: "Kiri", ours: "kiri", context: "kiri" });
+kiri.on({ type: "status", version: "0.1.4", dev: true, share: true, app: "Piri", ours: "kiri", context: "kiri" });
 const now = Math.floor(Date.now() / 1000);
 kiri.on({ type: "lists", containers: [
   { Id: "abc123" + EVIL, Names: ["/web"], Image: "nginx", State: "running", Status: "Up", Created: now - 60, Labels: {},

@@ -3,6 +3,7 @@ mod apparmor;
 mod cgroup;
 mod container;
 mod devices;
+mod devsync;
 mod disk;
 mod copy;
 mod dns;
@@ -170,6 +171,55 @@ fn serve(paths: &container::Paths, init_start_ns: u64) -> io::Result<()> {
     agent::serve(conn, paths)
 }
 
+/// Temporary ext4 repair and offline resize tools unpacked from `initramfs.cpio`
+/// at boot and unlinked right after `/var/lib/kiri` is mounted so steady-state
+/// guest tmpfs usage stays at zero extra bytes (#1118).
+const BOOT_FS_TOOLS: &[&str] = &[
+    "/sbin/e2fsck",
+    "/sbin/resize2fs",
+    "/lib/ld-musl-aarch64.so.1",
+    "/lib/ld-musl-x86_64.so.1",
+    "/usr/lib/libext2fs.so.2",
+    "/usr/lib/libe2p.so.2",
+    "/usr/lib/libcom_err.so.2",
+    "/usr/lib/libblkid.so.1",
+    "/usr/lib/libuuid.so.1",
+    "/usr/lib/libeconf.so.0",
+];
+
+fn stage_boot_fs_tools_into_root() {
+    for &src in BOOT_FS_TOOLS {
+        let p = std::path::Path::new(src);
+        if !p.is_file() {
+            continue;
+        }
+        let dst = PathBuf::from(format!("/root{src}"));
+        if let Some(parent) = dst.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if std::fs::copy(p, &dst).is_ok() {
+            let _ = std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o755));
+        }
+        let _ = std::fs::remove_file(p);
+    }
+    for dir in ["/sbin", "/usr/lib", "/usr", "/lib"] {
+        let _ = std::fs::remove_dir(dir);
+    }
+}
+
+fn cleanup_boot_fs_tools() {
+    if transport::is_host_process() {
+        return;
+    }
+    for &path in BOOT_FS_TOOLS {
+        let _ = std::fs::remove_file(path);
+    }
+    // Keep `/lib` and `/lib/modules` intact for containers such as kind.
+    for dir in ["/sbin", "/usr/lib", "/usr"] {
+        let _ = std::fs::remove_dir(dir);
+    }
+}
+
 /// Re-roots PID 1 onto a tmpfs. The kernel refuses pivot_root while the
 /// current root is the initramfs, and containers need pivot_root (chroot
 /// alone can be escaped). This is what switch_root does for normal systems.
@@ -181,6 +231,7 @@ fn leave_initramfs() -> io::Result<()> {
     for d in [c"/root/dev", c"/root/proc", c"/root/sys", c"/root/run", c"/root/tmp", c"/root/etc", c"/root/var", c"/root/lib", c"/root/lib/modules"] {
         sys::mkdir(d, 0o755);
     }
+    stage_boot_fs_tools_into_root();
     // Free the initramfs copy of this binary; the running image stays mapped.
     let _ = std::fs::remove_file("/init");
     // SAFETY: plain path syscalls with valid NUL-terminated strings.
@@ -259,6 +310,7 @@ fn host_dirs() -> io::Result<container::Paths> {
     };
     mkdir(&root, 0o710)?;
     mkdir(&root.join("volumes"), 0o700)?;
+    mkdir(&root.join(".trash"), 0o700)?;
     // What a dead agent left running can hold its lock (see `take_over`).
     if AGENT_LOCK.get().is_none() {
         take_over(&root, || sweep_recorded_cgroup(&root))?;
@@ -444,7 +496,7 @@ fn take_over(root: &std::path::Path, leftovers: impl Fn()) -> io::Result<()> {
         if waited > std::time::Duration::from_secs(8) {
             return Err(io::Error::new(
                 io::ErrorKind::AddrInUse,
-                format!("another Kiri engine is running on this machine (agent {old}, daemon {}): stop it first", daemon.unwrap_or(0)),
+                format!("another Piri engine is running on this machine (agent {old}, daemon {}): stop it first", daemon.unwrap_or(0)),
             ));
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -583,15 +635,15 @@ fn cgroup2_root() -> io::Result<PathBuf> {
 /// The cgroup containers go under on a Linux host, chosen as dockerd and
 /// containerd choose theirs on cgroup v2:
 ///
-/// - In a cgroup delegated to Kiri (a systemd service with `Delegate=yes`,
+/// - In a cgroup delegated to Piri (a systemd service with `Delegate=yes`,
 ///   or one made for it that holds only the daemon and this agent): those
 ///   processes, and no others, move to its `kiri-host` leaf, so it can hand
 ///   controllers down; containers go in its `kiri`.
-/// - At the root of a cgroup namespace that holds processes (Kiri inside a
+/// - At the root of a cgroup namespace that holds processes (Piri inside a
 ///   container): they move to a `kiri-host` leaf, as Docker-in-Docker's
 ///   entrypoint does; containers go in `kiri` beside it.
 /// - Anywhere else (a login session, WSL's `init.scope`: cgroups shared
-///   with processes that are not Kiri's): nothing moves, and containers go
+///   with processes that are not Piri's): nothing moves, and containers go
 ///   in `kiri` at the top of the hierarchy, as dockerd's cgroupfs driver
 ///   puts them in `docker`. Moving every process of a shared cgroup took
 ///   WSL's own along, one level deeper on every start.
@@ -687,7 +739,7 @@ fn mount_cgroup2(root: &std::path::Path) -> io::Result<PathBuf> {
         }
         Ok(false) => {}
         Err(e) => {
-            return Err(io::Error::new(e.kind(), format!("/sys/fs/cgroup: {e}; Kiri needs cgroup v2 mounted there")));
+            return Err(io::Error::new(e.kind(), format!("/sys/fs/cgroup: {e}; Piri needs cgroup v2 mounted there")));
         }
     }
     let mut last_err = None;
@@ -703,16 +755,16 @@ fn mount_cgroup2(root: &std::path::Path) -> io::Result<PathBuf> {
     match last_err {
         Some((p, e)) => Err(io::Error::new(
             e.kind(),
-            format!("Kiri needs cgroup v2; no cgroup2 mount was found and mounting cgroup2 at {} failed: {e}", p.display()),
+            format!("Piri needs cgroup v2; no cgroup2 mount was found and mounting cgroup2 at {} failed: {e}", p.display()),
         )),
         None => Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "Kiri needs cgroup v2; no cgroup2 mount was found and neither /sys/fs/cgroup/unified nor /run/kiri/cgroup was available",
+            "Piri needs cgroup v2; no cgroup2 mount was found and neither /sys/fs/cgroup/unified nor /run/kiri/cgroup was available",
         )),
     }
 }
 
-/// Whether the agent's cgroup is Kiri's own: a systemd service's (with
+/// Whether the agent's cgroup is Piri's own: a systemd service's (with
 /// `Delegate=yes`, the whole cgroup is the service's), or one holding no
 /// process but this agent and its parent, the daemon.
 fn delegated(own: &std::path::Path, pids: &[String]) -> bool {
@@ -728,15 +780,23 @@ fn delegated(own: &std::path::Path, pids: &[String]) -> bool {
 fn data_dirs() -> io::Result<container::Paths> {
     sys::mkdir(c"/var/lib", 0o755);
     sys::mkdir(c"/var/lib/kiri", 0o755);
+    if std::path::Path::new("/dev/vda").exists() {
+        match disk::prepare_before_mount(std::path::Path::new("/dev/vda")) {
+            Ok(Some(note)) => eprintln!("kiri-init: data disk: {note}"),
+            Ok(None) => {}
+            Err(e) => eprintln!("kiri-init: preparing data disk before mount: {e}"),
+        }
+    }
     // noinit_itable: the disk is made with lazy inode tables; zeroing them in
     // the background would only write gigabytes of zeros to the host.
     let disk = mount(c"/dev/vda", c"/var/lib/kiri", c"ext4", libc::MS_NOATIME, Some(c"noinit_itable"));
+    cleanup_boot_fs_tools();
     if let Err(ref e) = disk {
         eprintln!("kiri-init: no data disk ({e}); keeping images in memory");
         mount(c"kiri", c"/var/lib/kiri", c"tmpfs", libc::MS_NOATIME, Some(c"mode=0755"))?;
     } else {
         if let Err(e) = disk::grow() {
-            eprintln!("kiri-init: growing data disk: {e}");
+            eprintln!("kiri-init: ERROR growing data disk: {e}");
         }
         if let Some(kind) = sys::detect_readonly_fs(std::path::Path::new(DATA)) {
             return Err(sys::readonly_storage_error(kind));
@@ -755,6 +815,9 @@ fn data_dirs() -> io::Result<container::Paths> {
     rosetta();
     std::fs::create_dir_all(format!("{DATA}/volumes"))?;
     let root = PathBuf::from(DATA);
+    let trash = root.join(".trash");
+    std::fs::create_dir_all(&trash)?;
+    std::fs::set_permissions(&trash, std::fs::Permissions::from_mode(0o700))?;
     let paths = container::Paths {
         layers: root.join("layers"),
         containers: root.join("containers"),
@@ -881,6 +944,40 @@ fn meminfo() -> (u64, u64) {
 }
 
 fn power_off() -> ! {
+    if std::process::id() == 1 && !transport::is_host_process() {
+        rmtree::stop_trash_reaper();
+        // Reap any remaining children (`kiri-trim`, stopped container helpers),
+        // release PID 1's `/var/lib/kiri/layers` cwd, disable swap, and unmount
+        // `/var/lib/kiri` cleanly so ext4 records `EXT4_VALID_FS` (#1118).
+        // SAFETY: PID 1 `kill(-1, SIGKILL)` targets every other process in the
+        // VM; all path pointers below are valid NUL-terminated constants.
+        unsafe {
+            libc::kill(-1, libc::SIGKILL);
+            for _ in 0..500 {
+                let r = libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG);
+                if r > 0 {
+                    continue;
+                }
+                if r < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            libc::chdir(c"/".as_ptr());
+            swap::stop();
+            libc::sync();
+            if libc::umount2(c"/var/lib/kiri".as_ptr(), 0) != 0 {
+                libc::mount(
+                    std::ptr::null(),
+                    c"/var/lib/kiri".as_ptr(),
+                    std::ptr::null(),
+                    libc::MS_REMOUNT | libc::MS_RDONLY,
+                    std::ptr::null(),
+                );
+                libc::sync();
+            }
+        }
+    }
     // SAFETY: sync and reboot take no pointers.
     unsafe {
         libc::sync();

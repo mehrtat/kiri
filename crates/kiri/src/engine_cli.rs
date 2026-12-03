@@ -1,5 +1,5 @@
 //! `kiri engine start | stop | restart | status [--json]`: start, stop, restart
-//! and inspect Kiri's engine from the terminal (#983).
+//! and inspect Piri's engine from the terminal (#983).
 //!
 //! `status` uses background requests (`X-Kiri-Background: 1`, and on Windows
 //! checks `%LOCALAPPDATA%\Kiri\stopped` and `wsl --list --running --quiet`
@@ -15,9 +15,9 @@ use serde_json::Value;
 use crate::client;
 
 pub const USAGE: &str = "\
-usage: kiri engine start              start Kiri's engine (waking the VM and held containers)
-       kiri engine stop               stop containers and Kiri's engine until `kiri engine start`
-       kiri engine restart            restart Kiri's engine (applying updated VM settings)
+usage: piri engine start              start Piri's engine (waking the VM and held containers)
+       kiri engine stop               stop containers and Piri's engine until `kiri engine start`
+       kiri engine restart            restart Piri's engine (applying updated VM settings)
        kiri engine status [--json]    inspect engine state without waking a sleeping VM (exit 1 when stopped or not running)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,11 +153,11 @@ impl StatusReport {
     }
 
     pub(crate) fn format_human(&self) -> String {
-        let mut head = format!("Kiri engine: {}", self.state.label());
+        let mut head = format!("Piri engine: {}", self.state.label());
         match self.state {
             EngineState::Asleep => head.push_str(" (VM idle; wakes on next request)"),
             EngineState::Stopped => head.push_str(" (run `kiri engine start` to start)"),
-            EngineState::NotRunning => head.push_str(" (run `kiri engine start` or open Kiri)"),
+            EngineState::NotRunning => head.push_str(" (run `kiri engine start` or open Piri)"),
             EngineState::Running => {}
         }
         let mut lines = vec![head];
@@ -201,20 +201,20 @@ pub fn run(args: &[String]) -> io::Result<()> {
         }
         Action::Start => {
             start_silent()?;
-            println!("Kiri engine started");
+            println!("Piri engine started");
             Ok(())
         }
         Action::Stop => {
             if stop_silent()? {
-                println!("Kiri engine stopped");
+                println!("Piri engine stopped");
             } else {
-                println!("Kiri engine is already stopped");
+                println!("Piri engine is already stopped");
             }
             Ok(())
         }
         Action::Restart => {
             restart_silent()?;
-            println!("Kiri engine restarted");
+            println!("Piri engine restarted");
             Ok(())
         }
         Action::Status { json } => {
@@ -232,11 +232,11 @@ pub fn run(args: &[String]) -> io::Result<()> {
     }
 }
 
-/// `kiri start`: keeps the existing `"Kiri is started"` message for compatibility.
+/// `kiri start`: keeps the existing `"Piri is started"` message for compatibility.
 #[cfg(unix)]
 pub fn start_legacy() -> io::Result<()> {
     start_silent()?;
-    println!("Kiri is started");
+    println!("Piri is started");
     Ok(())
 }
 
@@ -246,7 +246,7 @@ pub fn start_legacy() -> io::Result<()> {
 fn start_not_running_message() -> &'static str {
     #[cfg(target_os = "macos")]
     {
-        "Kiri's engine isn't running. Open Kiri, or start it with `kiri daemon`"
+        "Piri's engine isn't running. Open Piri, or start it with `kiri daemon`"
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -271,7 +271,7 @@ fn start_silent() -> io::Result<()> {
     Ok(())
 }
 
-/// Stops containers and Kiri's engine. Returns `Ok(true)` when a running/active
+/// Stops containers and Piri's engine. Returns `Ok(true)` when a running/active
 /// engine was stopped, or `Ok(false)` when it was already stopped/not running.
 #[cfg(unix)]
 fn stop_silent() -> io::Result<bool> {
@@ -412,7 +412,7 @@ fn start_silent() -> io::Result<()> {
         }
     }
     crate::wsl::clear_stopped_marker();
-    let distro = crate::wsl::distro().ok_or_else(|| io::Error::other("Kiri isn't set up yet. Open Kiri from the Start menu first"))?;
+    let distro = crate::wsl::distro().ok_or_else(|| io::Error::other("Piri isn't set up yet. Open Piri from the Start menu first"))?;
     let args = vec!["engine".to_owned(), "start".to_owned()];
     let status = std::process::Command::new(wsl_exe())
         .args(crate::wsl::wsl_command_args(&distro, &args))
@@ -420,9 +420,24 @@ fn start_silent() -> io::Result<()> {
         .status()
         .map_err(|e| io::Error::other(format!("could not run wsl.exe ({e})")))?;
     if !status.success() {
-        return Err(io::Error::other("could not start Kiri's engine in WSL"));
+        return Err(io::Error::other("could not start Piri's engine in WSL"));
     }
     Ok(())
+}
+
+#[cfg(any(windows, test))]
+fn is_recoverable_stop_pipe_error(err: &io::Error) -> bool {
+    if matches!(err.kind(), io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe) {
+        return true;
+    }
+    let msg = err.to_string();
+    if msg.contains("moving its data") || msg.contains("setup isn't finished") {
+        return false;
+    }
+    msg.contains("WSL")
+        || msg.contains("bridge")
+        || msg.contains("did not start")
+        || msg.contains("closed the connection")
 }
 
 #[cfg(windows)]
@@ -437,7 +452,7 @@ fn stop_silent() -> io::Result<bool> {
                 crate::wsl::write_stopped_marker();
                 return Ok(!was_marked_stopped);
             }
-            Err(e) if !matches!(e.kind(), io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe) => {
+            Err(e) if !is_recoverable_stop_pipe_error(&e) => {
                 return Err(e);
             }
             Err(_) => {}
@@ -611,7 +626,7 @@ mod tests {
         assert_eq!(running.containers_running, Some(2));
         assert_eq!(running.containers_stopped, Some(1));
         let human = running.format_human();
-        assert!(human.contains("Kiri engine: running"), "{human}");
+        assert!(human.contains("Piri engine: running"), "{human}");
         assert!(human.contains("4 CPUs, 8 GiB"), "{human}");
         assert!(human.contains("2 running, 1 stopped"), "{human}");
 
@@ -729,5 +744,32 @@ mod tests {
         assert_eq!(got.api_version.as_deref(), Some("1.47"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recoverable_stop_pipe_errors_fall_through_while_moving_and_unsetup_abort() {
+        for recoverable in [
+            io::Error::new(io::ErrorKind::BrokenPipe, "pipe closed"),
+            io::Error::new(io::ErrorKind::UnexpectedEof, "eof"),
+            io::Error::other("Piri's WSL bridge failed: the bridge could not duplicate its socket (No file descriptors available (os error 24)). Run `kiri engine restart`, or restart Piri"),
+            io::Error::other("Piri's engine did not start: WSL is not answering. Run `kiri start`, or open Piri and press Start"),
+            io::Error::other("Piri's engine closed the connection without answering"),
+        ] {
+            assert!(
+                is_recoverable_stop_pipe_error(&recoverable),
+                "expected {recoverable:?} to fall through to WSL stop"
+            );
+        }
+
+        for fatal in [
+            io::Error::other("Piri is moving its data to another folder: try again when Settings -> Storage says it's done"),
+            io::Error::other("Piri's setup isn't finished: open Piri to finish it"),
+            io::Error::new(io::ErrorKind::PermissionDenied, "access denied"),
+        ] {
+            assert!(
+                !is_recoverable_stop_pipe_error(&fatal),
+                "expected {fatal:?} to abort stop_silent without terminating WSL"
+            );
+        }
     }
 }

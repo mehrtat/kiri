@@ -1,4 +1,4 @@
-//! Diagnostics: Kiri's own log, crash reports and `kiri diag`.
+//! Diagnostics: Piri's own log, crash reports and `kiri diag`.
 //!
 //! Each process, the window (`ui`), the engine (`daemon`) and the command
 //! line (`cli`), writes one JSON line per event to `~/.kiri/logs/<part>.log`:
@@ -23,7 +23,7 @@
 //!
 //! A panic in any process leaves `~/.kiri/crashes/<unix time>-<part>.txt`.
 //! `kiri diag report` gathers logs and crashes, redacted, into one file
-//! (see [`report`]); crash files go to Kiri Cloud by themselves only when
+//! (see [`report`]); crash files go to Piri Cloud by themselves only when
 //! the person turned that on (`"crashReports": true` in `ui.json`).
 
 use std::fmt::Write as _;
@@ -199,7 +199,7 @@ pub fn op_header() -> String {
     op().map(|o| format!("X-Kiri-Op: {o}\r\n")).unwrap_or_default()
 }
 
-/// `~/.kiri` (`~/.kiri-dev` for Kiri Dev).
+/// `~/.kiri` (`~/.kiri-dev` for Piri Dev).
 pub fn state_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join(crate::flavor::STATE.get()))
 }
@@ -416,6 +416,22 @@ fn fd_path(fd: i32) -> Option<PathBuf> {
     Some(PathBuf::from(format!("/proc/self/fd/{fd}")))
 }
 
+/// A fresh descriptor for the original stderr [`capture_stderr`] saved, so a
+/// re-spawned window process does not inherit this process's closing pipe.
+#[cfg_attr(not(all(target_os = "linux", feature = "window")), allow(dead_code))]
+pub fn dup_original_stderr() -> Option<File> {
+    let fd = ECHO.load(Ordering::Relaxed);
+    if fd < 0 {
+        return None;
+    }
+    // SAFETY: `fd` is the saved stderr descriptor owned for the life of the
+    // process; `F_DUPFD_CLOEXEC` creates an independent descriptor, and
+    // `Command::stderr(Stdio::from(file))` clears CLOEXEC in the child when
+    // duplicating it onto fd 2.
+    let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
+    (copy >= 0).then(|| unsafe { File::from_raw_fd(copy) })
+}
+
 /// Sends fd 2 through a pipe: every line written to stderr (an
 /// `eprintln!`, a library's complaint, a child's output) lands in this
 /// part's log with a timestamp, and goes on to the original stderr with one.
@@ -612,7 +628,7 @@ pub fn crash_text(t: SystemTime, thread: &str, at: &str, message: &str, backtrac
     // The subcommand only: arguments can carry values (`-e KEY=VALUE`).
     let command = std::env::args().nth(1).filter(|a| a.len() <= 20 && a.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
     let text = format!(
-        "Kiri crash report\n\
+        "Piri crash report\n\
          Version:  {app} {version}\n\
          Flavor:   {flavor}\n\
          Part:     {part}\n\
@@ -799,7 +815,7 @@ mod tests {
         assert_eq!(b.file_name().unwrap(), "1792800000-daemon-1.txt");
         let text = crash_text(t, "kiri-api", "src/x.rs:1:2", "boom", "0: main");
         assert!(text.contains("Message:  boom") && text.contains("Thread:   kiri-api") && text.contains("Backtrace:\n0: main"), "{text}");
-        assert!(text.contains(&format!("Version:  Kiri {}", env!("CARGO_PKG_VERSION"))));
+        assert!(text.contains(&format!("Version:  Piri {}", env!("CARGO_PKG_VERSION"))));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,6 +1,6 @@
 //! The Docker Engine API: the subset `docker run`, `ps`, `logs`, `stop`,
 //! `rm`, `images`, `pull`, `rmi`, `version` and `info` use. Anything else
-//! answers 404 with a message saying Kiri does not support it yet.
+//! answers 404 with a message saying Piri does not support it yet.
 
 use std::io::{self, BufReader};
 use std::os::fd::AsRawFd;
@@ -20,7 +20,7 @@ use super::http::{self, Request};
 use super::time;
 
 /// Serves one client connection until it closes. `caller`: where it
-/// arrived (caller.rs), which decides whether Kiri's settings are open to it.
+/// arrived (caller.rs), which decides whether Piri's settings are open to it.
 pub fn serve(stream: UnixStream, engine: Arc<Engine>, caller: Caller) -> io::Result<()> {
     let mut w = stream.try_clone()?;
     let mut r = BufReader::new(stream);
@@ -41,7 +41,7 @@ pub fn serve(stream: UnixStream, engine: Arc<Engine>, caller: Caller) -> io::Res
         // for it carry the same op.
         let _op = req.header("X-Kiri-Op").filter(|o| crate::diag::valid_op(o)).map(|o| crate::diag::enter_op(o.to_owned()));
         http::serving(&req);
-        // Kiri's own window checks in every few seconds; that isn't use, and
+        // Piri's own window checks in every few seconds; that isn't use, and
         // counting it would keep the VM from ever sleeping while it's open.
         if req.header("X-Kiri-Background").is_none() {
             engine.touch();
@@ -126,11 +126,11 @@ fn status_of(e: Error) -> (u16, String) {
         Error::BadRequest(m) => (400, m),
         Error::Unauthorized(m) => (401, m),
         Error::Forbidden(m) => (403, m),
-        Error::Io(e) => (500, e.to_string()),
+        Error::Io(e) => (500, kiri_proto::fmt_err_chain(&e)),
     }
 }
 
-/// Kiri's own endpoints (`/kiri/…`) that change something and that a
+/// Piri's own endpoints (`/kiri/…`) that change something and that a
 /// container given the engine's socket may still call: starting the VM it
 /// already runs in (`kiri start` in a container's shell). Every other one
 /// that is not a GET (the settings, Stop, Sleep, ports, USB, the builder's
@@ -172,16 +172,16 @@ fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixStrea
     }
     let p = req.path.as_str();
     let m = req.method.as_str();
-    // Kiri's own endpoints that change something are for this machine's
+    // Piri's own endpoints that change something are for this machine's
     // programs (caller.rs), not for a container given the socket.
     if *caller == Caller::Container && !container_may(m, p) {
         // Closed after the answer: a body the request carried is not left
         // on the connection to be read as the next request.
-        http::error(w, 403, "this is changed in Kiri's window or with the kiri command on this machine, not from a container")?;
+        http::error(w, 403, "this is changed in Piri's window or with the kiri command on this machine, not from a container")?;
         return Ok(Next::Close);
     }
     if caller.wsl_distro().is_some() && !wsl_may(m, p) {
-        http::error(w, 403, "this setting is changed in Kiri on the host, not from an integrated WSL distro")?;
+        http::error(w, 403, "this setting is changed in Piri on the host, not from an integrated WSL distro")?;
         return Ok(Next::Close);
     }
     // While Settings → Storage moves the data, nothing may change it.
@@ -213,7 +213,7 @@ fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixStrea
         }
         ("GET", "/version") => return reply(w, Ok(version()), 200),
         ("POST", "/auth") => return reply(w, auth(req), 200),
-        // Kiri's own: the window's Start and Stop.
+        // Piri's own: the window's Start and Stop.
         // Start: no longer stopped, and the VM up.
         ("POST", "/kiri/wake") => {
             engine.unstop();
@@ -223,7 +223,10 @@ fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixStrea
         // Test-only routes: built only with the `build-test-routes` feature,
         // never in a release.
         #[cfg(feature = "build-test-routes")]
-        ("POST", "/kiri/build/steps") => return reply(w, super::buildports::try_steps(&req.body, engine), 200),
+        ("POST", "/kiri/build/steps") => {
+            let _awake = engine.hold_awake();
+            return reply(w, super::buildports::try_steps(&req.body, engine), 200);
+        }
         #[cfg(feature = "build-test-routes")]
         ("POST", "/kiri/build/golden") => {
             let _awake = engine.hold_awake();
@@ -268,14 +271,14 @@ fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixStrea
             let id = p.strip_prefix("/kiri/containers/").and_then(|r| r.strip_suffix("/ports")).unwrap_or_default();
             return reply(w, set_ports(req, engine, id), 204);
         }
-        // Kiri's own: the TCP ports a container listens on, for publishing
+        // Piri's own: the TCP ports a container listens on, for publishing
         // ones its image never declared. `local` are the ones only it can
         // reach (bound to loopback).
         ("GET", p) if p.strip_prefix("/kiri/containers/").and_then(|r| r.strip_suffix("/listening")).is_some_and(|id| !id.is_empty()) => {
             let id = p.strip_prefix("/kiri/containers/").and_then(|r| r.strip_suffix("/listening")).unwrap_or_default();
             return reply(w, engine.listening(id).map(|(tcp, local)| json!({"tcp": tcp, "local": local})), 200);
         }
-        // Kiri's own: a loopback port reaching a Kubernetes service or pod,
+        // Piri's own: a loopback port reaching a Kubernetes service or pod,
         // for Share. `{"ip": "10.43.0.5", "port": 80}` → `{"port": 50123}`.
         ("POST", "/kiri/k8s/forward") => return reply(w, k8s_forward(req, engine), 200),
         ("DELETE", p) if p.strip_prefix("/kiri/k8s/forward/").is_some_and(|n| n.parse::<u16>().is_ok()) => {
@@ -393,7 +396,7 @@ fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixStrea
         match (m, action) {
             ("GET", "json") => return reply(w, container_inspect(engine, id), 200),
             ("POST", "start") => {
-                // An idle BuildKit container that Kiri paused itself counts
+                // An idle BuildKit container that Piri paused itself counts
                 // as running: the next build resumes it.
                 match engine.with(id, |c| (c.status == Status::Running, c.paused && !super::engine::is_builder(c))) {
                     Ok((_, true)) => return reply(w, Err(Error::Conflict("cannot start a paused container, try unpause instead".into())), 204),
@@ -471,7 +474,7 @@ fn route(req: &Request, engine: &Arc<Engine>, caller: &Caller, w: &mut UnixStrea
         }
     }
     crate::diag::warn!("unsupported request", method = m, path = p);
-    http::error(w, 404, &format!("Kiri does not support {m} {p} yet"))?;
+    http::error(w, 404, &format!("Piri does not support {m} {p} yet"))?;
     Ok(Next::KeepAlive)
 }
 
@@ -487,7 +490,7 @@ fn go_arch() -> &'static str {
 }
 
 /// On an Intel Mac the VM is x86-64 and there is no Rosetta for Linux:
-/// amd64 images run natively, and Kiri does not emulate Arm (no qemu), so
+/// amd64 images run natively, and Piri does not emulate Arm (no qemu), so
 /// an image with no amd64 build is refused with the reason rather than
 /// failing later with `exec format error`. `None` elsewhere, and when
 /// `platforms` has a linux/amd64 one.
@@ -502,15 +505,15 @@ fn amd64_only_refusal(image: &str, platforms: &[String]) -> Option<String> {
     if platforms.iter().any(|p| p == "linux/amd64" || p.starts_with("linux/amd64/")) {
         return None;
     }
-    let built = if platforms.is_empty() { "no platform Kiri can run".to_owned() } else { platforms.join(", ") };
+    let built = if platforms.is_empty() { "no platform Piri can run".to_owned() } else { platforms.join(", ") };
     Some(format!(
-        "{image} is built for {built}, and this Intel Mac runs linux/amd64 images (Kiri does not emulate Arm): use an image with a linux/amd64 build"
+        "{image} is built for {built}, and this Intel Mac runs linux/amd64 images (Piri does not emulate Arm): use an image with a linux/amd64 build"
     ))
 }
 
 /// The kernel containers run on, as `uname -r` prints it. On Linux (native
 /// and WSL 2) the engine runs straight on the host kernel, so that is read;
-/// on macOS it is Kiri's own guest kernel in the VM.
+/// on macOS it is Piri's own guest kernel in the VM.
 fn kernel_version() -> String {
     #[cfg(target_os = "linux")]
     if let Some(release) = linux_kernel_release() {
@@ -542,20 +545,20 @@ fn parse_release(raw: &str) -> Option<String> {
     (!release.is_empty()).then(|| release.to_owned())
 }
 
-/// The Docker Engine release whose API Kiri serves (`http::API_VERSION`,
+/// The Docker Engine release whose API Piri serves (`http::API_VERSION`,
 /// 1.47: Docker 27.3 to 27.5), reported as the engine's `Version`. Clients
 /// gate on it as a Docker version (Testcontainers wants at least 1.6.0), so
-/// Kiri's own version there read as an ancient engine. Kiri's own version is
-/// `KiriVersion`, and a component named "Kiri". Moves with `API_VERSION`.
+/// Piri's own version there read as an ancient engine. Piri's own version is
+/// `KiriVersion`, and a component named "Piri". Moves with `API_VERSION`.
 pub const ENGINE_VERSION: &str = "27.5.1";
 
 pub(super) fn version() -> Value {
     let kiri = env!("CARGO_PKG_VERSION");
     json!({
-        "Platform": {"Name": "Kiri"},
+        "Platform": {"Name": "Piri"},
         "Components": [
             {"Name": "Engine", "Version": ENGINE_VERSION, "Details": {"ApiVersion": http::API_VERSION, "MinAPIVersion": "1.24", "Arch": go_arch(), "Os": "linux", "KernelVersion": kernel_version(), "GoVersion": "n/a (Rust)", "GitCommit": ""}},
-            {"Name": "Kiri", "Version": kiri, "Details": {}},
+            {"Name": "Piri", "Version": kiri, "Details": {}},
         ],
         "Version": ENGINE_VERSION,
         "KiriVersion": kiri,
@@ -585,7 +588,7 @@ fn info(engine: &Engine) -> Value {
         "Driver": "overlayfs",
         "ServerVersion": ENGINE_VERSION,
         "KiriVersion": env!("CARGO_PKG_VERSION"),
-        "OperatingSystem": "Kiri",
+        "OperatingSystem": "Piri",
         "OSType": "linux",
         "Architecture": std::env::consts::ARCH,
         "KernelVersion": kernel_version(),
@@ -632,22 +635,134 @@ pub(super) fn filters(req: &Request, known: &[&str]) -> Result<Filters, Error> {
     Ok(f)
 }
 
-/// Docker's reference filter: `alpine`, `alpine:3`, `library/*`, `*:latest`.
-/// A colon followed by a `/` is a registry's port (`localhost:5000/app`),
-/// not a tag, in the pattern and in the name alike.
+/// Docker's reference filter (`reference.FamiliarMatch`, plus canonical Docker
+/// Hub prefixes as in moby `daemon/images/image_list.go`): the pattern is Go's
+/// `path.Match`, tried on the name and on its repository alone, so `alpine`,
+/// `alpine:3.?`, `busy*:*libc`, `*/*`, `ghcr.io/*/*` and
+/// `docker.io/library/alpine` match as in Docker. A colon followed by a `/` is
+/// a registry's port (`localhost:5000/app`), not a tag; a name without a tag
+/// or digest is its `:latest`.
 pub(super) fn reference_matches(pattern: &str, name: &str) -> bool {
-    fn tagged(s: &str) -> Option<(&str, &str)> {
-        s.rsplit_once(':').filter(|(_, t)| !t.contains('/'))
+    let without_digest = name.split_once('@').map_or(name, |(n, _)| n);
+    let repo = without_digest.rsplit_once(':').filter(|(_, t)| !t.contains('/')).map_or(without_digest, |(r, _)| r);
+    let full = if without_digest == name && repo == name { format!("{name}:latest") } else { name.to_owned() };
+    let has_tagged = without_digest != full && without_digest != repo;
+    let matches_basic = |p: &str| path_match(p, &full) || path_match(p, repo) || (has_tagged && path_match(p, without_digest));
+    if matches_basic(pattern) {
+        return true;
     }
-    let (repo, tag) = tagged(name).unwrap_or((name, "latest"));
-    let glob = |p: &str, s: &str| match p.split_once('*') {
-        Some((a, b)) => s.len() >= a.len() + b.len() && s.starts_with(a) && s.ends_with(b),
-        None => p == s,
+    let is_hub = match repo.split_once('/') {
+        Some((first, _)) => !(first.contains('.') || first.contains(':') || first == "localhost"),
+        None => true,
     };
-    match tagged(pattern) {
-        Some((p, t)) => glob(p, repo) && glob(t, tag),
-        None => glob(pattern, repo) || glob(pattern, name),
+    if !is_hub {
+        return false;
     }
+    let hub_repo = if repo.contains('/') { repo.to_owned() } else { format!("library/{repo}") };
+    let hub_full = if repo.contains('/') { full.clone() } else { format!("library/{full}") };
+    let matches_hub = |p: &str| {
+        path_match(p, &hub_full)
+            || path_match(p, &hub_repo)
+            || (has_tagged && path_match(p, &if repo.contains('/') { without_digest.to_owned() } else { format!("library/{without_digest}") }))
+            || (!repo.contains('/') && matches_basic(p))
+    };
+    match pattern.split_once('/') {
+        Some(("docker.io" | "index.docker.io", rest)) => matches_hub(rest),
+        Some(("library", _)) => path_match(pattern, &hub_full) || path_match(pattern, &hub_repo),
+        _ => false,
+    }
+}
+
+/// Go's `path.Match`: `*` is any run of characters but `/`, `?` any one but
+/// `/`, `[...]` one of a class (`[^...]` one not in it, `a-z` a range), and
+/// `\` takes the next character as it is. A malformed pattern matches
+/// nothing.
+fn path_match(pattern: &str, name: &str) -> bool {
+    let (pattern, name): (Vec<char>, Vec<char>) = (pattern.chars().collect(), name.chars().collect());
+    let (mut p, mut s) = (&pattern[..], &name[..]);
+    while !p.is_empty() {
+        let star = p[0] == '*';
+        while p.first() == Some(&'*') {
+            p = &p[1..];
+        }
+        // A chunk runs to the next `*` outside a class.
+        let (mut end, mut class) = (0, false);
+        while end < p.len() && (class || p[end] != '*') {
+            match p[end] {
+                '\\' => end += 1,
+                '[' => class = true,
+                ']' => class = false,
+                _ => {}
+            }
+            end += 1;
+        }
+        let (chunk, rest) = p.split_at(end.min(p.len()));
+        p = rest;
+        if star && chunk.is_empty() {
+            return !s.contains(&'/');
+        }
+        // As Go: the first place the chunk fits (the last chunk only at the
+        // end), a `*` before it skipping ahead but never past a `/`.
+        let reach = if star { s.iter().position(|&c| c == '/').unwrap_or(s.len()) } else { 0 };
+        match (0..=reach).find_map(|i| match_chunk(chunk, &s[i..]).filter(|left| left.is_empty() || !p.is_empty())) {
+            Some(left) => s = left,
+            None => return false,
+        }
+    }
+    s.is_empty()
+}
+
+/// What is left of `s` once `chunk` (no `*`) matches its start.
+fn match_chunk<'a>(mut chunk: &[char], mut s: &'a [char]) -> Option<&'a [char]> {
+    while let Some((&c, rest)) = chunk.split_first() {
+        let (&got, left) = s.split_first()?;
+        chunk = rest;
+        let ok = match c {
+            '?' => got != '/',
+            '\\' => {
+                let (&want, rest) = chunk.split_first()?;
+                chunk = rest;
+                got == want
+            }
+            '[' => {
+                let negated = chunk.first() == Some(&'^');
+                if negated {
+                    chunk = &chunk[1..];
+                }
+                let mut found = false;
+                loop {
+                    let lo = class_char(&mut chunk)?;
+                    let hi = if chunk.first() == Some(&'-') {
+                        chunk = &chunk[1..];
+                        class_char(&mut chunk)?
+                    } else {
+                        lo
+                    };
+                    found |= (lo..=hi).contains(&got);
+                    if chunk.first() == Some(&']') {
+                        chunk = &chunk[1..];
+                        break;
+                    }
+                }
+                found != negated
+            }
+            c => got == c,
+        };
+        if !ok {
+            return None;
+        }
+        s = left;
+    }
+    Some(s)
+}
+
+/// One character of a class, `\` taking the next as it is; the class must
+/// go on to its `]`.
+fn class_char(chunk: &mut &[char]) -> Option<char> {
+    let (&c, rest) = chunk.split_first().filter(|(c, _)| !matches!(c, '-' | ']'))?;
+    let (c, rest) = if c == '\\' { rest.split_first().map(|(&c, r)| (c, r))? } else { (c, rest) };
+    *chunk = rest;
+    (!rest.is_empty()).then_some(c)
 }
 
 pub(super) fn image_config_json(engine: &Engine, digest: &str) -> Value {
@@ -741,12 +856,14 @@ fn images(req: &Request, engine: &Engine) -> Result<Value, Error> {
         let t = time::docker_timestamp(v, now).ok_or_else(|| Error::BadRequest(format!("failed to parse value as time or duration: {v:?}")))?;
         before = Some(before.map_or(t, |b| b.min(t)));
     }
+    let legacy_filter = req.query("filter").filter(|s| !s.is_empty() && f.values("reference").is_none());
+    let has_ref_filter = f.values("reference").is_some() || legacy_filter.is_some();
     let labels = engine.image_labels(&list);
     Ok(Value::Array(
         list.iter()
             .zip(labels)
             .filter_map(|(i, labels)| {
-                // Kiri keeps an untagged image under its ID.
+                // Piri keeps an untagged image under its ID.
                 let untagged = i.name.starts_with("sha256:") && !list.iter().any(|o| o.config_digest == i.config_digest && !o.name.starts_with("sha256:"));
                 if i.name.starts_with("sha256:") && !untagged {
                     return None;
@@ -754,7 +871,11 @@ fn images(req: &Request, engine: &Engine) -> Result<Value, Error> {
                 if dangling.is_some_and(|d| d != untagged) {
                     return None;
                 }
-                if (untagged && f.values("reference").is_some()) || (!untagged && !f.any("reference", |p| reference_matches(p, &i.name))) {
+                let ref_ok = match legacy_filter {
+                    Some(p) => reference_matches(p, &i.name),
+                    None => f.any("reference", |p| reference_matches(p, &i.name)),
+                };
+                if (untagged && has_ref_filter) || (!untagged && !ref_ok) {
                     return None;
                 }
                 if !f.labels(&labels) {
@@ -806,7 +927,7 @@ fn image_inspect(engine: &Engine, name: &str) -> Result<Value, Error> {
     let cfg = image_config_json(engine, &i.config_digest);
     // The config as Docker shows it: every field the image's config has
     // (ports, volumes, stop signal, shell, onbuild, ...), not only the ones
-    // Kiri runs with.
+    // Piri runs with.
     let mut config = cfg["config"].as_object().cloned().unwrap_or_default();
     config.insert("Env".into(), json!(i.config.env));
     config.insert("Cmd".into(), json!(i.config.cmd));
@@ -818,7 +939,7 @@ fn image_inspect(engine: &Engine, name: &str) -> Result<Value, Error> {
     // Docker's RootFS.Layers are the image config's uncompressed diff_ids,
     // not the manifest's compressed blob digests (scanners like Trivy match
     // them against the tar layers from `docker save`).
-    let rootfs_layers: Vec<Value> = match cfg["rootfs"]["diff_ids"].as_array() {
+    let rootfs_layers: Vec<Value> = match kiri_image::diffid::config_diff_ids(&cfg) {
         Some(ids) => ids.clone(),
         None => i.layers.iter().map(|l| Value::String(l.digest.clone())).collect(),
     };
@@ -833,7 +954,7 @@ fn image_inspect(engine: &Engine, name: &str) -> Result<Value, Error> {
         "Architecture": i.platform.rsplit('/').next().unwrap_or(go_arch()),
         "Os": "linux",
         "Config": Value::Object(config),
-        "RootFS": {"Type": cfg["rootfs"]["type"].as_str().unwrap_or("layers"), "Layers": rootfs_layers},
+        "RootFS": {"Type": kiri_image::diffid::config_rootfs_type(&cfg).unwrap_or("layers"), "Layers": rootfs_layers},
     }))
 }
 
@@ -1213,7 +1334,7 @@ fn set_host_disk(req: &Request, caller: &Caller) -> Result<Value, Error> {
     // kiri-win's word on the Windows drive: never a container's or a WSL
     // distro's, which could otherwise stop new work.
     if *caller != Caller::Host {
-        return Err(Error::Forbidden("the host drive can only be set from Kiri on Windows".into()));
+        return Err(Error::Forbidden("the host drive can only be set from Piri on Windows".into()));
     }
     let body: Value = serde_json::from_slice(&req.body).map_err(|e| Error::BadRequest(format!("invalid JSON: {e}")))?;
     let drive = body["drive"].as_str().filter(|d| !d.is_empty() && d.len() <= 64).ok_or_else(|| Error::BadRequest("drive must be the drive's name".into()))?;
@@ -1230,7 +1351,7 @@ fn set_host_roots(req: &Request, caller: &Caller) -> Result<Value, Error> {
     // Only the Windows host (via kiri-win over the daemon's own socket) may
     // supply host roots: never a container or an integrated WSL distro (#303).
     if *caller != Caller::Host {
-        return Err(Error::Forbidden("the Windows roots can only be set from Kiri on Windows".into()));
+        return Err(Error::Forbidden("the Windows roots can only be set from Piri on Windows".into()));
     }
     // Only the engine in WSL takes them: a native Linux daemon has its own
     // certificate store.
@@ -1286,7 +1407,7 @@ fn set_domain_ports(req: &Request, engine: &Arc<Engine>) -> Result<Value, Error>
 
 fn set_wsl(req: &Request, caller: &Caller) -> Result<Value, Error> {
     if caller.wsl_distro().is_some() {
-        return Err(Error::Forbidden("WSL integration settings can only be changed from Kiri on Windows".into()));
+        return Err(Error::Forbidden("WSL integration settings can only be changed from Piri on Windows".into()));
     }
     let body: Value = serde_json::from_slice(&req.body).map_err(|e| Error::BadRequest(format!("invalid JSON: {e}")))?;
     let mut distros = Vec::new();
@@ -1385,7 +1506,7 @@ fn set_ports(req: &Request, engine: &Engine, id: &str) -> Result<Value, Error> {
     Ok(Value::Null)
 }
 
-/// Kiri's own: a container's whole environment, `NAME=value` each. A running
+/// Piri's own: a container's whole environment, `NAME=value` each. A running
 /// container restarts with it; its files are kept.
 fn k8s_forward(req: &Request, engine: &Engine) -> Result<Value, Error> {
     let body: Value = serde_json::from_slice(&req.body).map_err(|e| Error::BadRequest(format!("invalid JSON: {e}")))?;
@@ -1618,13 +1739,18 @@ fn run_pull(req: &Request, engine: &Engine, reference: &Reference, job: &super::
     // With the native builder in use, layers unpack in the guest as they
     // arrive, when the VM is up. On a Linux host the guest is a process of
     // this machine, cheap to start, so a pull starts it; a Mac's VM is not
-    // booted for a pull.
+    // booted for a pull. Loopback registries skip the tee: reading from this
+    // machine is already local, and streaming bytes out of a guest registry
+    // over vsock only to stream them straight back in wastes the link; they
+    // unpack at first use instead.
     // Only for the native builder: with it switched off a pull starts
     // nothing and unpacks nothing, as before the builder.
-    if cfg!(target_os = "linux") && engine.store.native_checks() {
+    let loopback = is_loopback_registry(&reference.registry);
+    let _pull_awake = (!loopback && cfg!(target_os = "linux") && engine.store.native_checks()).then(|| engine.hold_awake());
+    if _pull_awake.is_some() {
         let _ = engine.vm();
     }
-    let tee = engine.layer_tee();
+    let tee = (!loopback).then(|| engine.layer_tee()).flatten();
     let tee = tee.as_ref().map(|t| t as &dyn kiri_image::registry::LayerTee);
     let mut result = client.pull_tee(&engine.store, reference, &wanted, &on_progress, &job.cancel, tee);
     // An image built only for amd64 runs through Rosetta, as on Docker Desktop.
@@ -1681,6 +1807,37 @@ fn local_network_hint(e: &kiri_image::registry::Error, registry: &str, proxied: 
     registry_addrs(registry).iter().any(|a| private_addr(*a)).then(|| {
         format!("{registry} is on the local network: {app} not allowed under Local Network in Privacy & Security (System Settings) usually causes this")
     })
+}
+
+/// Whether `registry` addresses loopback (`localhost`, `*.localhost`,
+/// `127.0.0.0/8`, `::1` or `[::1]:port`), checked without a DNS lookup.
+fn is_loopback_registry(registry: &str) -> bool {
+    let loopback_ip = |ip: std::net::IpAddr| match ip {
+        std::net::IpAddr::V4(v4) => v4.is_loopback(),
+        std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()),
+    };
+    if let Ok(ip) = registry.parse::<std::net::IpAddr>() {
+        return loopback_ip(ip);
+    }
+    if let Some(rest) = registry.strip_prefix('[') {
+        return rest
+            .split_once(']')
+            .filter(|(_, tail)| tail.is_empty() || tail.strip_prefix(':').is_some_and(|p| p.parse::<u16>().is_ok()))
+            .and_then(|(h, _)| h.parse::<std::net::IpAddr>().ok())
+            .is_some_and(loopback_ip);
+    }
+    let host = match registry.split_once(':') {
+        Some((h, p)) if p.parse::<u16>().is_ok() => h,
+        Some(_) => return false,
+        None => registry,
+    };
+    let host = host.trim_end_matches('.');
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return loopback_ip(ip);
+    }
+    host.eq_ignore_ascii_case("localhost")
+        || (host.len() > ".localhost".len()
+            && host.as_bytes()[host.len() - ".localhost".len()..].eq_ignore_ascii_case(b".localhost"))
 }
 
 /// The registry host's addresses: `host`, `host:port`, an IP or `[v6]:port`.
@@ -1752,7 +1909,7 @@ fn port_bindings(body: &Value, exposed: &[String]) -> Result<Vec<super::ports::B
             .ok_or_else(|| Error::BadRequest(format!("invalid port {key}")))?;
         let proto = proto.to_ascii_lowercase();
         if proto != "tcp" && proto != "udp" {
-            return Err(Error::BadRequest(format!("Kiri forwards TCP and UDP ports, not {key}")));
+            return Err(Error::BadRequest(format!("Piri forwards TCP and UDP ports, not {key}")));
         }
         Ok((port, proto))
     };
@@ -1791,7 +1948,7 @@ const SSH_AGENT_SOCK: &str = "/run/host-services/ssh-auth.sock";
 const HOST_SSH_AGENT_SOCK: &str = "/run/kiri/host-services/ssh-auth.sock";
 
 /// What the guest is given for that bind: the VM's path, or on a Linux host
-/// where the agent listens, under Kiri's own /run/kiri. The host's
+/// where the agent listens, under Piri's own /run/kiri. The host's
 /// /run/host-services belongs to Docker Desktop for Linux, and the agent
 /// never creates it there (#420). Inspect still shows the path asked for.
 fn ssh_agent_source() -> &'static str {
@@ -1807,7 +1964,7 @@ fn is_ssh_agent_sock(src: &str) -> bool {
 }
 
 /// Classification of a container bind mount source that should be backed by
-/// Kiri's SSH agent relay socket instead of a plain filesystem bind.
+/// Piri's SSH agent relay socket instead of a plain filesystem bind.
 #[derive(Debug, PartialEq, Eq)]
 enum SshAgentBind {
     /// Docker Desktop / OrbStack's virtual `/run/host-services/ssh-auth.sock`.
@@ -1999,7 +2156,7 @@ fn resolve_mac_deepest(raw_src: &str, clean: &str) -> Result<String, Error> {
 /// /etc is the Mac's link to /private/etc, and Compose files written for a
 /// Linux host mount paths in it:
 /// - /etc/passwd, /etc/os-release and the others in `hostetc::FILES` are
-///   expected to be Linux's, so they are the ones Kiri keeps; and /etc
+///   expected to be Linux's, so they are the ones Piri keeps; and /etc
 ///   itself is the folder of them.
 /// - anything else the Mac has there (/etc/hosts, /etc/localtime) is the
 ///   Mac's.
@@ -2021,7 +2178,7 @@ fn mac_source(src: &str) -> Result<Option<String>, Error> {
         _ => None,
     };
     if let Some(kept) = kept {
-        // Kiri's data folder is in the person's home, which is shared. If
+        // Piri's data folder is in the person's home, which is shared. If
         // it cannot be written, the path is the VM's, as it was.
         return Ok(kept.ok().and_then(|p| p.into_os_string().into_string().ok()).filter(|p| mac_shared(p)));
     }
@@ -2108,6 +2265,9 @@ fn revalidate_mounts_for(
         wire_text("mount target", dst)?;
         let src = m["Source"].as_str().unwrap_or("");
         wire_text("mount source", src)?;
+        if let Some(sub) = m["Subpath"].as_str().filter(|s| !s.is_empty()) {
+            validate_volume_subpath(sub)?;
+        }
     }
 
     let paired = info.len() == guest.len();
@@ -2118,10 +2278,26 @@ fn revalidate_mounts_for(
             return Err(Error::BadRequest(format!("invalid mount line {line:?}: contains control character")));
         }
         let f: Vec<&str> = line.split('\t').collect();
-        if f.len() != 3 && f.len() != 7 {
+        if !matches!(f.len(), 3 | 4 | 7 | 8) {
             return Err(Error::BadRequest(format!("invalid mount line {line:?}: unexpected field count")));
         }
         let (old_src, dst, words) = (f[0], f[1], f[2]);
+        let has_driver_fields = matches!(f.len(), 7 | 8);
+        let line_subpath = match f.len() {
+            4 => Some(f[3]),
+            8 => Some(f[7]),
+            _ => None,
+        };
+        let line_subpath = match line_subpath {
+            Some(raw) => {
+                let Some(sub) = raw.strip_prefix("subpath=") else {
+                    return Err(Error::BadRequest(format!("invalid mount line {line:?}: bad subpath field")));
+                };
+                validate_volume_subpath(sub)?;
+                Some(sub)
+            }
+            None => None,
+        };
         if !dst.starts_with('/') || dst.split('/').any(|c| c == "..") {
             return Err(Error::BadRequest(format!("invalid mount target {dst:?}")));
         }
@@ -2196,6 +2372,12 @@ fn revalidate_mounts_for(
                     if !old_src.starts_with("/var/lib/kiri/volumes/") || old_src.split('/').any(|c| c == "..") {
                         return Err(Error::BadRequest(format!("invalid volume mount source {old_src:?}")));
                     }
+                    let info_subpath = m["Subpath"].as_str().filter(|s| !s.is_empty());
+                    if info_subpath != line_subpath {
+                        return Err(Error::BadRequest(format!(
+                            "volume subpath mismatch between mount_info ({info_subpath:?}) and guest mount ({line_subpath:?})"
+                        )));
+                    }
                     let vol_name = m["Name"].as_str().unwrap_or("");
                     let vol_record = (!vol_name.is_empty()).then(|| engine.volume_get(vol_name)).flatten();
                     if let Some(v) = &vol_record {
@@ -2211,13 +2393,13 @@ fn revalidate_mounts_for(
                                 mac_source(&trans)?;
                             }
                         }
-                        if v.options.is_empty() && f.len() != 3 {
+                        if v.options.is_empty() && has_driver_fields {
                             return Err(Error::BadRequest(format!(
                                 "plain volume {vol_name:?} cannot carry driver mount fields"
                             )));
                         }
                     }
-                    if f.len() == 7 {
+                    if has_driver_fields {
                         let (kind, dev, flags_hex, data) = (f[3], f[4], f[5], f[6]);
                         let flags = u64::from_str_radix(flags_hex, 16)
                             .map_err(|_| Error::BadRequest(format!("invalid volume mount flags {flags_hex:?}")))?;
@@ -2234,7 +2416,8 @@ fn revalidate_mounts_for(
                                 let raw_dev = v.options.get("device").map_or("", String::as_str);
                                 let trans = volume_bind_source(raw_dev, super::binds::wsl(), v.wsl_distro.as_deref())?;
                                 let fresh_dev = mac_source(&trans)?.map_or(trans, |r| format!("{mac_root}{r}"));
-                                out.push(format!("{old_src}\t{dst}\t{words}\t{kind}\t{fresh_dev}\t{flags_hex}\t{data}"));
+                                let sub_tail = line_subpath.map_or_else(String::new, |s| format!("\tsubpath={s}"));
+                                out.push(format!("{old_src}\t{dst}\t{words}\t{kind}\t{fresh_dev}\t{flags_hex}\t{data}{sub_tail}"));
                                 continue;
                             }
                         } else {
@@ -2257,7 +2440,7 @@ fn revalidate_mounts_for(
         }
 
         // Unpaired (`info.len() != guest.len()`).
-        if f.len() == 7 {
+        if has_driver_fields {
             if !old_src.starts_with("/var/lib/kiri/volumes/") || old_src.split('/').any(|c| c == "..") {
                 return Err(Error::BadRequest(format!("invalid volume mount source {old_src:?}")));
             }
@@ -2270,6 +2453,13 @@ fn revalidate_mounts_for(
                 ));
             }
             check_volume_fields(kind, dev, flags, data, false, mac_root)?;
+            out.push(line.clone());
+            continue;
+        }
+        if f.len() == 4 {
+            if is_tmpfs_line || !old_src.starts_with("/var/lib/kiri/volumes/") || old_src.split('/').any(|c| c == "..") {
+                return Err(Error::BadRequest(format!("invalid volume subpath mount source {old_src:?}")));
+            }
             out.push(line.clone());
             continue;
         }
@@ -2475,14 +2665,14 @@ fn check_volume_fields(
         }
         _ => {
             return Err(Error::BadRequest(format!(
-                "invalid volume option type={kind}: Kiri supports only bind, tmpfs, nfs/nfs4, and cifs/smb3 volumes"
+                "invalid volume option type={kind}: Piri supports only bind, tmpfs, nfs/nfs4, and cifs/smb3 volumes"
             )));
         }
     }
     Ok(())
 }
 
-/// Validates local volume driver options against Kiri's strict allowlist so
+/// Validates local volume driver options against Piri's strict allowlist so
 /// arbitrary block devices (`/dev/vda`), kernel filesystems (`virtiofs`,
 /// `ext4`, `proc`, `sysfs`, …), `remount`, and VM share escapes are refused.
 fn check_volume_device(options: &std::collections::BTreeMap<String, String>) -> Result<(), Error> {
@@ -2662,6 +2852,37 @@ fn prepare_bind_source_at(
     Ok(())
 }
 
+/// Validates `VolumeOptions.Subpath` against Go's `filepath.IsLocal` rules
+/// plus separator and wire control-character guards:
+/// - must be relative (no leading `/`)
+/// - no Windows backslashes or NUL/tab/CR/LF control characters
+/// - no `..` path traversal segment that escapes above the volume root
+fn validate_volume_subpath(subpath: &str) -> Result<(), Error> {
+    let bad = || {
+        Error::BadRequest(format!(
+            "invalid subpath {subpath:?}: subpath must be relative and within the volume"
+        ))
+    };
+    if subpath.is_empty()
+        || subpath.starts_with('/')
+        || subpath.bytes().any(|b| matches!(b, b'\\' | b'\0' | b'\t' | b'\n' | b'\r'))
+    {
+        return Err(bad());
+    }
+    let mut depth = 0usize;
+    for seg in subpath.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => match depth.checked_sub(1) {
+                Some(d) => depth = d,
+                None => return Err(bad()),
+            },
+            _ => depth += 1,
+        }
+    }
+    Ok(())
+}
+
 /// `-v`, `--mount`, `--tmpfs`, `--volumes-from`, `-v /path` and the image's
 /// VOLUME lines.
 #[cfg(test)]
@@ -2672,6 +2893,26 @@ fn mounts(body: &Value, engine: &Engine, image: &kiri_image::Image) -> Result<Mo
 fn mounts_for(body: &Value, engine: &Engine, image: &kiri_image::Image, caller: &super::caller::Caller) -> Result<Mounts, Error> {
     let wsl_distro = caller.wsl_distro();
     let host = &body["HostConfig"];
+    let mounts = host["Mounts"].as_array().into_iter().flatten();
+    // Validate `VolumeOptions.Subpath` across all mounts before creating or
+    // ensuring any volumes or bind directories.
+    for m in mounts.clone() {
+        let kind = m["Type"].as_str().unwrap_or("bind");
+        let subpath = m["VolumeOptions"]["Subpath"].as_str().unwrap_or_default();
+        if !subpath.is_empty() {
+            if kind != "volume" {
+                return Err(Error::BadRequest(
+                    "invalid mount config: VolumeOptions.Subpath is only valid for volume mounts".into(),
+                ));
+            }
+            if m["Source"].as_str().unwrap_or_default().is_empty() {
+                return Err(Error::BadRequest(
+                    "invalid mount config for type \"volume\": must not set Subpath when using anonymous volumes".into(),
+                ));
+            }
+            validate_volume_subpath(subpath)?;
+        }
+    }
     let mut out = Mounts { guest: Vec::new(), info: Vec::new(), volumes: Vec::new(), anon: Vec::new() };
     let check_target = |t: &str| -> Result<(), Error> {
         if !t.starts_with('/') {
@@ -2682,7 +2923,7 @@ fn mounts_for(body: &Value, engine: &Engine, image: &kiri_image::Image, caller: 
     };
     // One entry: kind is "bind" | "volume" | "tmpfs"; for binds `create_missing`
     // says whether a missing source directory is made (-v) or an error (--mount).
-    let add = |kind: &str, src: &str, dst: &str, ro: bool, extra: &str, create_missing: bool, out: &mut Mounts| -> Result<(), Error> {
+    let add = |kind: &str, src: &str, dst: &str, ro: bool, extra: &str, subpath: &str, create_missing: bool, out: &mut Mounts| -> Result<(), Error> {
         check_target(dst)?;
         // A source and a target are joined with tabs for the guest; so are
         // tmpfs options. Reject a separator or NUL inside any of them.
@@ -2703,7 +2944,7 @@ fn mounts_for(body: &Value, engine: &Engine, image: &kiri_image::Image, caller: 
             f.join(",")
         };
         // The engine's own socket (Testcontainers' Ryuk, CI runners): the VM's
-        // relay to this daemon on a Mac, or Kiri's socket on a Linux host.
+        // relay to this daemon on a Mac, or Piri's socket on a Linux host.
         let engine_sock = if kind == "bind" { super::binds::engine_socket_for_distro(src, wsl_distro) } else { None };
         let ssh_sock = if kind == "bind" && engine_sock.is_none() {
             ssh_agent_bind_for(src, cfg!(target_os = "macos"))
@@ -2729,7 +2970,7 @@ fn mounts_for(body: &Value, engine: &Engine, image: &kiri_image::Image, caller: 
                     return Err(Error::BadRequest(format!("invalid mount source {src}: must be an absolute path")));
                 }
                 // Where the source is on this machine: itself, or on a Mac
-                // the path it leads to (a file Kiri keeps for /etc/passwd).
+                // the path it leads to (a file Piri keeps for /etc/passwd).
                 let here = if cfg!(target_os = "macos") { mac_source(src)? } else { Some(src.to_owned()) };
                 let Some(here) = here else {
                     // The guest makes a missing source itself, as Docker does on Linux.
@@ -2744,6 +2985,14 @@ fn mounts_for(body: &Value, engine: &Engine, image: &kiri_image::Image, caller: 
             }
             "volume" => {
                 let (name, anonymous) = if src.is_empty() { (super::engine::random_hex(32), true) } else { (src.to_owned(), false) };
+                if !subpath.is_empty() {
+                    if anonymous {
+                        return Err(Error::BadRequest(
+                            "invalid mount config for type \"volume\": must not set Subpath when using anonymous volumes".into(),
+                        ));
+                    }
+                    validate_volume_subpath(subpath)?;
+                }
                 let v = engine.volume_ensure(&name, json!({}), anonymous)?;
                 // `type`, `device` and `o` reach the guest in the same
                 // tab-separated line, so neither may carry a separator.
@@ -2764,7 +3013,9 @@ fn mounts_for(body: &Value, engine: &Engine, image: &kiri_image::Image, caller: 
                     None
                 };
                 let path = super::volumes::guest_path(&name);
-                let copy = if extra.contains("nocopy") { "create" } else { "create,copyup" };
+                // When mounting a subpath, never auto-copy the container target's
+                // image contents into the volume root.
+                let copy = if extra.contains("nocopy") || !subpath.is_empty() { "create" } else { "create,copyup" };
                 // A volume with driver options (`type=nfs`, `o=bind` …) is
                 // mounted at its path by the guest at start, then bound in.
                 let vol = super::volumes::guest_mount_fields(
@@ -2772,11 +3023,16 @@ fn mounts_for(body: &Value, engine: &Engine, image: &kiri_image::Image, caller: 
                     |_| bind_guest_dev.clone().unwrap_or_default(),
                     resolve_server,
                 );
-                out.guest.push(format!("{path}\t{dst}\t{}{vol}", flag(copy)));
-                out.info.push(json!({"Type": "volume", "Name": name, "Source": path, "Destination": dst, "Driver": "local", "Mode": "z", "RW": !ro, "Propagation": ""}));
+                let sub_field = if subpath.is_empty() { String::new() } else { format!("\tsubpath={subpath}") };
+                out.guest.push(format!("{path}\t{dst}\t{}{vol}{sub_field}", flag(copy)));
+                let mut info = json!({"Type": "volume", "Name": name, "Source": path, "Destination": dst, "Driver": "local", "Mode": "z", "RW": !ro, "Propagation": ""});
+                if !subpath.is_empty() {
+                    info["Subpath"] = json!(subpath);
+                }
+                out.info.push(info);
                 if anonymous {
                     out.anon.push(name);
-                } else {
+                } else if !out.volumes.iter().any(|x| x == &name) {
                     out.volumes.push(name);
                 }
             }
@@ -2786,7 +3042,7 @@ fn mounts_for(body: &Value, engine: &Engine, image: &kiri_image::Image, caller: 
                 out.guest.push(format!("tmpfs\t{dst}\t{}", flag(&format!("tmpfs,noexec,nosuid,nodev,{extra}"))));
                 out.info.push(json!({"Type": "tmpfs", "Source": "", "Destination": dst, "Mode": "", "RW": !ro, "Propagation": ""}));
             }
-            other => return Err(Error::BadRequest(format!("Kiri does not support {other} mounts"))),
+            other => return Err(Error::BadRequest(format!("Piri does not support {other} mounts"))),
         }
         Ok(())
     };
@@ -2799,9 +3055,9 @@ fn mounts_for(body: &Value, engine: &Engine, image: &kiri_image::Image, caller: 
         let ro = opts.split(',').any(|o| o == "ro");
         let kind = if src.starts_with('/') { "bind" } else { "volume" };
         let extra = if opts.split(',').any(|o| o == "nocopy") { "nocopy" } else { "" };
-        add(kind, src, dst, ro, extra, true, &mut out)?;
+        add(kind, src, dst, ro, extra, "", true, &mut out)?;
     }
-    for m in host["Mounts"].as_array().into_iter().flatten() {
+    for m in mounts {
         let kind = m["Type"].as_str().unwrap_or("bind");
         let src = m["Source"].as_str().unwrap_or("");
         let src = match (wsl, wsl_distro) {
@@ -2812,6 +3068,11 @@ fn mounts_for(body: &Value, engine: &Engine, image: &kiri_image::Image, caller: 
         let src = src.as_str();
         let dst = m["Target"].as_str().unwrap_or("");
         let ro = m["ReadOnly"].as_bool().unwrap_or(false);
+        let subpath = if kind == "volume" {
+            m["VolumeOptions"]["Subpath"].as_str().unwrap_or("")
+        } else {
+            ""
+        };
         let extra = match kind {
             "volume" if m["VolumeOptions"]["NoCopy"].as_bool() == Some(true) => "nocopy".to_owned(),
             "tmpfs" => {
@@ -2839,19 +3100,19 @@ fn mounts_for(body: &Value, engine: &Engine, image: &kiri_image::Image, caller: 
         if kind == "volume" && !src.is_empty() && engine.volume_get(src).is_none() && !driver_opts.is_null() {
             match driver_opts["Name"].as_str().unwrap_or("") {
                 "" | "local" => {}
-                d => return Err(Error::BadRequest(format!("Kiri supports only local volumes, not {d}"))),
+                d => return Err(Error::BadRequest(format!("Piri supports only local volumes, not {d}"))),
             }
             let options = super::volumes::local_options(&driver_opts["Options"]).map_err(Error::BadRequest)?;
             validate_volume_options(&options, wsl, wsl_distro)?;
             engine.volume_ensure_with_distro(src, m["VolumeOptions"]["Labels"].clone(), options, wsl_distro.map(str::to_owned))?;
         }
-        add(kind, src, dst, ro, &extra, false, &mut out)?;
+        add(kind, src, dst, ro, &extra, subpath, false, &mut out)?;
     }
     if let Some(map) = host["Tmpfs"].as_object() {
         for (dst, opts) in map {
             // `--tmpfs /x:noexec,size=64m`: flags and options alike.
             let opts = opts.as_str().unwrap_or("").split(',').filter(|o| !o.is_empty() && *o != "tmpfs").collect::<Vec<_>>().join(",");
-            add("tmpfs", "", dst, false, &opts, false, &mut out)?;
+            add("tmpfs", "", dst, false, &opts, "", false, &mut out)?;
         }
     }
     // `--volumes-from other[:ro]`: every volume and bind of the other
@@ -2891,7 +3152,7 @@ fn mounts_for(body: &Value, engine: &Engine, image: &kiri_image::Image, caller: 
     for dst in anonymous {
         let taken = out.info.iter().any(|i| i["Destination"].as_str().map(|d| d.trim_end_matches('/')) == Some(dst.trim_end_matches('/')));
         if !taken {
-            add("volume", "", &dst, false, "", false, &mut out)?;
+            add("volume", "", &dst, false, "", "", false, &mut out)?;
         }
     }
     Ok(out)
@@ -2950,7 +3211,11 @@ fn inspect_mounts(spec: &Spec, is_anon_volume: impl Fn(&str) -> bool) -> Value {
                 }
             }
             (Some("volume"), Some(name)) if !name.is_empty() => {
-                binds.push(format!("{name}:{dst}{ro}"));
+                if let Some(subpath) = m["Subpath"].as_str().filter(|s| !s.is_empty()) {
+                    mounts.push(json!({"Type": "volume", "Source": name, "Target": dst, "ReadOnly": !rw, "VolumeOptions": {"Subpath": subpath}}));
+                } else {
+                    binds.push(format!("{name}:{dst}{ro}"));
+                }
             }
             (Some("tmpfs"), _) => {
                 if rw {
@@ -2987,7 +3252,7 @@ fn volume_create(req: &Request, engine: &Engine, caller: &super::caller::Caller)
     let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
     match body["Driver"].as_str().unwrap_or("local") {
         "" | "local" => {}
-        d => return Err(Error::BadRequest(format!("Kiri supports only local volumes, not {d}"))),
+        d => return Err(Error::BadRequest(format!("Piri supports only local volumes, not {d}"))),
     }
     let name = match body["Name"].as_str().unwrap_or("") {
         "" => super::engine::random_hex(32),
@@ -3151,19 +3416,27 @@ fn console_size(v: &Value) -> Option<(u16, u16)> {
 /// `--entrypoint ""` reach here as `[""]`: Docker counts that as given, so the
 /// image's Cmd is dropped, then clears it, so only the request's Cmd runs, and
 /// with none there is nothing to run. Kept as `[""]`, the empty name was looked
-/// up on PATH and came back as the first PATH directory.
+/// up on PATH and came back as the first PATH directory. An image built with
+/// `ENTRYPOINT [""]` holds `[""]` too: Docker clears it after taking the
+/// image's, so the Cmd runs alone.
 fn command(entry: Option<Vec<String>>, cmd: Option<Vec<String>>, image_entry: &[String], image_cmd: &[String]) -> Result<(Vec<String>, Vec<String>), Error> {
-    let cmd = cmd.unwrap_or_default();
-    Ok(match entry {
-        Some(e) if e.len() == 1 && e[0].is_empty() => {
+    let mut cmd = cmd.unwrap_or_default();
+    let entry = match entry {
+        Some(e) if !e.is_empty() => e,
+        e => {
             if cmd.is_empty() {
-                return Err(Error::BadRequest("no command specified".into()));
+                cmd = image_cmd.to_vec();
             }
-            (vec![], cmd)
+            e.unwrap_or_else(|| image_entry.to_vec())
         }
-        Some(e) if !e.is_empty() => (e, cmd),
-        e => (e.unwrap_or_else(|| image_entry.to_vec()), if cmd.is_empty() { image_cmd.to_vec() } else { cmd }),
-    })
+    };
+    if entry != [""] {
+        return Ok((entry, cmd));
+    }
+    if cmd.is_empty() {
+        return Err(Error::BadRequest("no command specified".into()));
+    }
+    Ok((vec![], cmd))
 }
 
 /// The primary network when NetworkMode is empty, `default` or `bridge`: the first
@@ -3312,14 +3585,18 @@ pub(super) fn limits_from(h: &Value, base: super::engine::Limits) -> Result<supe
     // Only a memory limit: as much swap again, which Docker writes down.
     l.memory_swap = l.memory_swap();
     if let Some(n) = h["NanoCpus"].as_u64().filter(|n| *n > 0) {
-        // --cpus 1.5 → 150 ms of CPU time every 100 ms.
+        // --cpus 1.5 -> 150 ms of CPU time every 100 ms.
         l.cpu_period = 100_000;
-        l.cpu_quota = n * 100_000 / 1_000_000_000;
+        l.cpu_quota = (n / 10_000) as i64;
     }
-    if let Some(q) = h["CpuQuota"].as_i64().filter(|q| *q > 0) {
-        l.cpu_quota = q as u64;
-        l.cpu_period = u32::try_from(h["CpuPeriod"].as_u64().filter(|p| *p > 0).unwrap_or(100_000))
-            .map_err(|_| Error::BadRequest("CpuPeriod is too large".into()))?;
+    if let Some(period) = h["CpuPeriod"].as_u64().filter(|p| *p > 0) {
+        l.cpu_period = u32::try_from(period).map_err(|_| Error::BadRequest("CpuPeriod is too large".into()))?;
+    }
+    if let Some(q) = h["CpuQuota"].as_i64().filter(|q| *q != 0) {
+        l.cpu_quota = q;
+        if q > 0 && l.cpu_period == 0 {
+            l.cpu_period = 100_000;
+        }
     }
     if let Some(shares) = h["CpuShares"].as_u64().filter(|s| *s > 0) {
         l.cpu_shares = shares;
@@ -3366,13 +3643,13 @@ pub(super) fn restart_policy(v: &Value, creating: bool) -> Result<RestartPolicy,
 }
 
 /// Returned in `POST /containers/create`'s `Warnings` when the caller asks for
-/// `--security-opt seccomp=unconfined` (or `seccomp:unconfined`). Kiri lifts
+/// `--security-opt seccomp=unconfined` (or `seccomp:unconfined`). Piri lifts
 /// the default syscall filter there, but `kiri-init` still installs the host
 /// boundary on both VM and Linux-host containers (no `io_uring`, no `AF_VSOCK`
 /// sockets), so workloads that ask for `seccomp=unconfined` to get `io_uring`
 /// are told up front instead of failing silently with `EPERM` (#516).
 const SECCOMP_UNCONFINED_WARNING: &str =
-    "seccomp=unconfined lifts the default syscall filter, but Kiri keeps its host boundary: io_uring and vsock sockets stay blocked";
+    "seccomp=unconfined lifts the default syscall filter, but Piri keeps its host boundary: io_uring and vsock sockets stay blocked";
 
 pub(super) fn create(req: &Request, engine: &Engine) -> Result<Value, Error> {
     create_by(req, engine, &super::caller::Caller::Host)
@@ -3464,7 +3741,7 @@ fn create_inner(req: &Request, engine: &Engine, caller: &Caller, record_wsl_dist
     }
     let host = &body["HostConfig"];
     let security_opt = strings(&host["SecurityOpt"]).unwrap_or_default();
-    // A seccomp profile Kiri cannot apply fails the create, before anything
+    // A seccomp profile Piri cannot apply fails the create, before anything
     // (volumes) is made for it.
     let seccomp_unconfined = match super::seccomp::choice(&security_opt).map_err(Error::BadRequest)? {
         super::seccomp::Choice::Profile(json) => {
@@ -3557,9 +3834,13 @@ fn create_inner(req: &Request, engine: &Engine, caller: &Caller, record_wsl_dist
     if seccomp_unconfined {
         warnings.push(SECCOMP_UNCONFINED_WARNING);
     }
-    // --ulimit, --sysctl, --device, --device-cgroup-rule, --group-add:
-    // refused now with Docker's error rather than at start.
-    let host_opts = super::hostopts::from_host(host);
+    // --ulimit, --sysctl, --device, --device-cgroup-rule, --group-add,
+    // --cgroupns, --ipc, --uts: refused now with Docker's error rather than at start.
+    let mut host_opts = super::hostopts::from_host(host);
+    if let Some(target) = host_opts["IpcMode"].as_str().and_then(|m| m.strip_prefix("container:")).filter(|t| !t.is_empty()) {
+        let id = engine.resolve(target).map_err(|e| missing_container(e, ""))?;
+        host_opts["IpcMode"] = json!(format!("container:{id}"));
+    }
     super::hostopts::guest_lines(&host_opts, network_mode == "host").map_err(Error::BadRequest)?;
     super::hostopts::check_device_requests(host).map_err(Error::BadRequest)?;
     let limits = super::engine::Limits { shm_size: host["ShmSize"].as_u64().unwrap_or(0), ..limits_from(host, super::engine::Limits::default())? };
@@ -3579,7 +3860,7 @@ fn create_inner(req: &Request, engine: &Engine, caller: &Caller, record_wsl_dist
             return Err(Error::NotFound(format!("No such image: {image_name} for {p}")));
         }
     }
-    // The image's own config, for what Kiri's image model does not keep.
+    // The image's own config, for what Piri's image model does not keep.
     let image_cfg = image_config_json(engine, &image.config_digest);
     // Checked before mounts, which may create volumes.
     let pick = |field: &str, fallback: &str| match body[field].as_str() {
@@ -3920,11 +4201,15 @@ fn ipam_config(want4: &str, want6: &str) -> Value {
 fn container_inspect(engine: &Engine, key: &str) -> Result<Value, Error> {
     let id = engine.resolve(key)?;
     let health = engine.health(&id);
+    let exec_ids = engine.exec_ids(&id);
     let anon_vols: Vec<String> = engine.volume_list().into_iter().filter(|v| v.anonymous).map(|v| v.name).collect();
     engine.with(&id, |c| {
         let net = engine.lock_net();
         let networks = net.all();
         let mut v = inspect(c, networks, &anon_vols);
+        if !exec_ids.is_empty() {
+            v["ExecIDs"] = json!(exec_ids);
+        }
         v["NetworkSettings"]["Networks"] = endpoints(c, networks);
         // The old top-level fields describe the default bridge only.
         if c.spec.network_mode == "bridge" {
@@ -4028,7 +4313,7 @@ fn list(req: &Request, engine: &Engine) -> Result<Value, Error> {
             "Created": time::unix(c.created),
             "State": state_word(c),
             "Status": ps_status(c, health.get(&c.id)),
-            // Kiri's own: the window counts "Up 3 s" from these every second.
+            // Piri's own: the window counts "Up 3 s" from these every second.
             // Docker clients ignore fields they don't know.
             "KiriStartedAt": c.started.map(time::unix),
             "KiriFinishedAt": c.finished.map(time::unix),
@@ -4110,7 +4395,7 @@ fn inspect(c: &Container, nets: &[super::network::Network], anon_vols: &[String]
             "ReadonlyRootfs": c.spec.readonly_rootfs,
             "ShmSize": if c.spec.limits.shm_size > 0 { c.spec.limits.shm_size } else { 64 << 20 },
             "Memory": c.spec.limits.memory_max,
-            "NanoCpus": if c.spec.limits.cpu_period > 0 { c.spec.limits.cpu_quota * 1_000_000_000 / u64::from(c.spec.limits.cpu_period) } else { 0 },
+            "NanoCpus": c.spec.limits.nano_cpus(),
             "CpuQuota": c.spec.limits.cpu_quota,
             "CpuPeriod": c.spec.limits.cpu_period,
             // Containers saved before the shares were kept have only the
@@ -4141,6 +4426,7 @@ fn inspect(c: &Container, nets: &[super::network::Network], anon_vols: &[String]
         "NetworkSettings": network_settings(c, nets),
         "Mounts": c.spec.mount_info,
     });
+    v["ExecIDs"] = Value::Null;
     v["AppArmorProfile"] = json!(super::apparmor::inspect_profile(
         &c.spec.security_opt,
         c.spec.privileged,
@@ -4151,6 +4437,8 @@ fn inspect(c: &Container, nets: &[super::network::Network], anon_vols: &[String]
         v["HostConfig"][key] = super::hostopts::system_paths(&c.spec.host_opts, key, c.spec.privileged);
     }
     v["HostConfig"]["CgroupnsMode"] = super::hostopts::inspect(&c.spec.host_opts, "CgroupnsMode");
+    v["HostConfig"]["IpcMode"] = super::hostopts::inspect(&c.spec.host_opts, "IpcMode");
+    v["HostConfig"]["UTSMode"] = super::hostopts::inspect(&c.spec.host_opts, "UTSMode");
     // Set apart: more keys in the macro above pass its recursion limit.
     v["HostConfig"]["MemorySwap"] = json!(c.spec.limits.memory_swap());
     let mounts = inspect_mounts(&c.spec, |name| anon_vols.iter().any(|a| a == name));
@@ -4167,7 +4455,7 @@ fn network_settings(c: &Container, nets: &[super::network::Network]) -> Value {
         return json!({"IPAddress": "", "IPPrefixLen": 0, "MacAddress": "", "Ports": {}, "Networks": {}});
     }
     let prefix_of = |name: &str, has_ip: bool| if has_ip { nets.iter().find(|n| n.name == name).map_or(16, |n| n.prefix) } else { 0 };
-    // An IPv6-only network's IPv4 addresses are Kiri's own, not shown.
+    // An IPv6-only network's IPv4 addresses are Piri's own, not shown.
     let v4_on = |name: &str| !nets.iter().any(|n| n.name == name && n.no_ipv4);
     let ip = c.ip.filter(|_| v4_on(&c.spec.network_mode)).map(super::network::ip_str).unwrap_or_default();
     let v6 = |name: &str, ip6: Option<[u8; 16]>| {
@@ -4233,7 +4521,7 @@ fn network_json(engine: &Engine, n: &super::network::Network, with_members: bool
         if !n.aux.is_empty() {
             c["AuxiliaryAddresses"] = n.aux.iter().map(|(k, ip)| (k.clone(), Value::from(super::network::ip_str(*ip)))).collect::<serde_json::Map<_, _>>().into();
         }
-        // An IPv6-only network's IPv4 subnet is Kiri's own, not shown.
+        // An IPv6-only network's IPv4 subnet is Piri's own, not shown.
         let mut configs = if n.no_ipv4 { Vec::new() } else { vec![c] };
         if let Some(v) = &n.v6 {
             let mut c = json!({"Subnet": v.subnet_str(), "Gateway": super::network::ip6_str(v.gateway)});
@@ -4295,7 +4583,7 @@ fn network_create(req: &Request, engine: &Engine) -> Result<Value, Error> {
     let name = body["Name"].as_str().unwrap_or_default();
     match body["Driver"].as_str().unwrap_or("bridge") {
         "" | "bridge" => {}
-        d => return Err(Error::BadRequest(format!("Kiri supports only bridge networks, not {d}"))),
+        d => return Err(Error::BadRequest(format!("Piri supports only bridge networks, not {d}"))),
     }
     let (ipam, ipam6) = super::network::parse_ipam_both(&body["IPAM"]).map_err(Error::BadRequest)?;
     let settings = super::network::Settings {
@@ -4724,7 +5012,7 @@ pub(super) fn stream_copy_out(f: &mut (impl io::Read + io::Write), w: &mut impl 
 }
 
 /// `docker cp` out of a container (GET), or the stat it starts with (HEAD).
-fn archive_get(req: &Request, engine: &Engine, id: &str, caller: &Caller, w: &mut UnixStream) -> io::Result<Next> {
+pub(super) fn archive_get(req: &Request, engine: &Engine, id: &str, caller: &Caller, w: &mut UnixStream) -> io::Result<Next> {
     let path = req.query("path").unwrap_or("/");
     let (op, paced, flags) = if req.method == "HEAD" {
         (kiri_proto::copy_op::STAT, false, 0)
@@ -4737,7 +5025,7 @@ fn archive_get(req: &Request, engine: &Engine, id: &str, caller: &Caller, w: &mu
         Ok(s) => s,
         Err(e) => return reply(w, Err(e), 200),
     };
-    let mut f = std::fs::File::from(stream.fd.try_clone()?);
+    let mut f = stream.try_clone_file()?;
     let frame = guest_frame(&mut f)?;
     let header = match kiri_proto::decode(&frame) {
         Ok(kiri_proto::Msg::CopyStat { entry, link }) => path_stat_header(&entry, link),
@@ -4867,7 +5155,7 @@ fn upload_reader<'a>(head: Vec<u8>, rest: impl io::Read + 'a) -> Result<Box<dyn 
     }
 }
 
-fn archive_put(req: &Request, engine: &Engine, id: &str, w: &mut UnixStream, r: &mut BufReader<UnixStream>) -> io::Result<Next> {
+pub(super) fn archive_put(req: &Request, engine: &Engine, id: &str, w: &mut UnixStream, r: &mut BufReader<UnixStream>) -> io::Result<Next> {
     use kiri_proto::copy_flags;
     let raw_path = req.query("path").unwrap_or("/");
     let mut flags = copy_flags::CHUNKED;
@@ -4903,14 +5191,14 @@ fn archive_put(req: &Request, engine: &Engine, id: &str, w: &mut UnixStream, r: 
             return Ok(Next::Close);
         }
     };
-    let mut to_guest = std::fs::File::from(stream.fd.try_clone()?);
+    let mut to_guest = stream.try_clone_file()?;
     if let Err(e) = send_chunks(&mut archive, &mut to_guest) {
         // The body broke off or isn't valid gzip: dropping the stream ends
         // the guest's copy.
         error_closing(w, upload_error(gzip, e))?;
         return Ok(Next::Close);
     }
-    let mut from_guest = std::fs::File::from(stream.fd.try_clone()?);
+    let mut from_guest = stream.try_clone_file()?;
     let result = match guest_frame(&mut from_guest) {
         Ok(frame) => match kiri_proto::decode(&frame) {
             Ok(kiri_proto::Msg::CopyDone) => Ok(()),
@@ -4946,7 +5234,7 @@ fn archive_put(req: &Request, engine: &Engine, id: &str, w: &mut UnixStream, r: 
 /// container's own writable layer (copy.rs, `copy_op::UPPER`). Only for a
 /// container that is not running and has no writable layer yet. A
 /// container's connection never gets here (`container_may`).
-fn upper_put(req: &Request, engine: &Engine, id: &str, w: &mut UnixStream, r: &mut BufReader<UnixStream>) -> io::Result<Next> {
+pub(super) fn upper_put(req: &Request, engine: &Engine, id: &str, w: &mut UnixStream, r: &mut BufReader<UnixStream>) -> io::Result<Next> {
     let refused = match engine.with(id, |c| c.status == Status::Running || c.paused) {
         Ok(true) => Some(Error::Conflict(format!("container {id} is running: its writable layer can only be brought in before it runs"))),
         Ok(false) => None,
@@ -4964,14 +5252,14 @@ fn upper_put(req: &Request, engine: &Engine, id: &str, w: &mut UnixStream, r: &m
             return Ok(Next::Close);
         }
     };
-    let mut to_guest = std::fs::File::from(stream.fd.try_clone()?);
+    let mut to_guest = stream.try_clone_file()?;
     if let Err(e) = send_chunks(&mut body, &mut to_guest) {
         // Cut short: dropping the stream ends the guest's copy, which then
         // leaves the container as it was.
         error_closing(w, Error::BadRequest(format!("the layer could not be read: {e}")))?;
         return Ok(Next::Close);
     }
-    let mut from_guest = std::fs::File::from(stream.fd.try_clone()?);
+    let mut from_guest = stream.try_clone_file()?;
     let result = match guest_frame(&mut from_guest) {
         Ok(frame) => match kiri_proto::decode(&frame) {
             Ok(kiri_proto::Msg::CopyDone) => Ok(()),
@@ -5743,6 +6031,116 @@ mod tests {
         assert!(ro.iter().all(|(_, i)| i["RW"] == false));
     }
 
+    #[test]
+    fn volume_subpath_validates_encodes_and_prevents_orphan_volumes() {
+        let (root, engine) = engine_in("volume-subpath", false);
+        let image = test_image("volume-subpath:1");
+
+        // Reject invalid subpaths before creating or ensuring any volumes.
+        for bad in [
+            "/abs",
+            "../escape",
+            "a/../../escape",
+            "..",
+            "sub\\escape",
+            "sub\0x",
+            "sub\tx",
+            "sub\nx",
+            "sub\rx",
+        ] {
+            let body = json!({"HostConfig": {"Mounts": [
+                {"Type": "volume", "Source": "ordinary", "Target": "/ordinary"},
+                {"Type": "volume", "Source": "selected", "Target": "/data", "VolumeOptions": {"Subpath": bad}},
+            ]}});
+            assert!(
+                matches!(mounts(&body, &engine, &image), Err(Error::BadRequest(m)) if m.contains("invalid subpath")),
+                "{bad:?}"
+            );
+            assert!(engine.volume_get("ordinary").is_none(), "{bad:?}");
+            assert!(engine.volume_get("selected").is_none(), "{bad:?}");
+        }
+
+        // Anonymous volume with Subpath and non-volume mount with Subpath are rejected upfront.
+        let anon_bad = json!({"HostConfig": {"Mounts": [
+            {"Type": "volume", "Source": "ordinary", "Target": "/ordinary"},
+            {"Type": "volume", "Source": "", "Target": "/anon", "VolumeOptions": {"Subpath": "sub"}},
+        ]}});
+        assert!(matches!(mounts(&anon_bad, &engine, &image), Err(Error::BadRequest(m)) if m.contains("anonymous")));
+        assert!(engine.volume_get("ordinary").is_none());
+
+        let bind_bad = json!({"HostConfig": {"Mounts": [
+            {"Type": "volume", "Source": "ordinary", "Target": "/ordinary"},
+            {"Type": "bind", "Source": "/tmp", "Target": "/mnt", "VolumeOptions": {"Subpath": "sub"}},
+        ]}});
+        assert!(matches!(mounts(&bind_bad, &engine, &image), Err(Error::BadRequest(m)) if m.contains("VolumeOptions.Subpath")));
+        assert!(engine.volume_get("ordinary").is_none());
+
+        // Valid subpaths (including nested, commas/equals, leading dots in filenames, and non-escaping `a/../b`).
+        let ok_body = json!({"HostConfig": {"Mounts": [
+            {"Type": "volume", "Source": "spt", "Target": "/d"},
+            {"Type": "volume", "Source": "spt", "Target": "/d/mounted_sub", "VolumeOptions": {"Subpath": "sub"}},
+            {"Type": "volume", "Source": "cfgvol", "Target": "/etc/sub.conf", "ReadOnly": true, "VolumeOptions": {"Subpath": "dir,a=b/..sub.conf"}},
+        ]}});
+        let m = mounts(&ok_body, &engine, &image).unwrap();
+        assert_eq!(m.volumes, ["spt", "cfgvol"]);
+        assert_eq!(
+            m.guest,
+            [
+                "/var/lib/kiri/volumes/spt/_data\t/d\tcreate,copyup",
+                "/var/lib/kiri/volumes/spt/_data\t/d/mounted_sub\tcreate\tsubpath=sub",
+                "/var/lib/kiri/volumes/cfgvol/_data\t/etc/sub.conf\tcreate,ro\tsubpath=dir,a=b/..sub.conf",
+            ]
+        );
+        assert!(m.info[0].get("Subpath").is_none());
+        assert_eq!(m.info[1]["Subpath"], "sub");
+        assert_eq!(m.info[2]["Subpath"], "dir,a=b/..sub.conf");
+        assert_eq!(m.info[2]["RW"], false);
+
+        // Revalidation accepts paired and unpaired volume subpath lines and rejects mismatches or forged bind lines.
+        let reval = revalidate_mounts_for(&engine, &m.guest, &m.info, |_| None, true).unwrap();
+        assert_eq!(reval, m.guest);
+        assert_eq!(revalidate_mounts_for(&engine, &m.guest, &[], |_| None, true).unwrap(), m.guest);
+
+        let mut bad_info = m.info.clone();
+        bad_info[1]["Subpath"] = json!("other");
+        assert!(revalidate_mounts_for(&engine, &m.guest, &bad_info, |_| None, true).is_err());
+        assert!(revalidate_mounts_for(
+            &engine,
+            &["/Users/alice/app\t/app\tro\tsubpath=sub".to_owned()],
+            &[json!({"Type": "bind", "Source": "/Users/alice/app", "Destination": "/app", "RW": false})],
+            |_| None,
+            false,
+        ).is_err());
+
+        // `--volumes-from` preserves `\tsubpath=…` across rw and `:ro` inheritance.
+        let vf_ro = volumes_from_mounts(&m.guest, &m.info, true);
+        assert_eq!(vf_ro[1].0, "/var/lib/kiri/volumes/spt/_data\t/d/mounted_sub\tcreate,ro\tsubpath=sub");
+        assert_eq!(vf_ro[1].1["Subpath"], "sub");
+        assert_eq!(vf_ro[1].1["RW"], false);
+
+        // Legacy `inspect_mounts` fallback reconstructs `VolumeOptions.Subpath` instead of dropping it into `Binds`.
+        let legacy_spec: super::super::engine::Spec = serde_json::from_value(json!({
+            "image": "volume-subpath:1", "image_id": &image.config_digest, "entrypoint": [], "cmd": ["true"], "env": [], "cwd": "/", "user": "",
+            "hostname": "vs", "tty": false, "open_stdin": false, "privileged": false, "auto_remove": false,
+            "labels": null, "mounts": m.guest, "mount_info": m.info, "volumes": m.volumes, "ports": [],
+            "network_mode": "bridge", "aliases": [], "extra_hosts": [], "links": [],
+            "restart": {"name": "no", "max_retries": 0},
+        }))
+        .unwrap();
+        let reconstructed = inspect_mounts(&legacy_spec, |_| false);
+        assert_eq!(reconstructed["Binds"], json!(["spt:/d"]));
+        assert_eq!(
+            reconstructed["Mounts"],
+            json!([
+                {"Type": "volume", "Source": "spt", "Target": "/d/mounted_sub", "ReadOnly": false, "VolumeOptions": {"Subpath": "sub"}},
+                {"Type": "volume", "Source": "cfgvol", "Target": "/etc/sub.conf", "ReadOnly": true, "VolumeOptions": {"Subpath": "dir,a=b/..sub.conf"}},
+            ])
+        );
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// Through `mounts`: an unknown container is Docker's error; a known one
     /// (never started) lends its volumes, and a mount given at the same path
     /// wins. Its anonymous volume outlives it while the new one uses it.
@@ -5864,7 +6262,7 @@ mod tests {
     /// On macOS, direct bind mounts of host SSH agent sockets (GnuPG's
     /// `S.gpg-agent.ssh`, 1Password's `agent.sock`, launchd's `Listeners`) map
     /// the guest source to `/run/host-services/ssh-auth.sock` while keeping
-    /// inspect's `Source` intact — and never treat Kiri's `docker.sock` or
+    /// inspect's `Source` intact — and never treat Piri's `docker.sock` or
     /// symlinks to it as an SSH agent socket (#763).
     #[test]
     fn mac_host_ssh_agent_bind_mounts_translate_and_never_match_kiri_socket() {
@@ -5882,7 +6280,7 @@ mod tests {
             assert!(super::ssh_agent_bind_for(path, false).is_none(), "linux must leave {path} alone");
         }
 
-        // Security: Kiri's socket (synthetic or real) is never recognized as an SSH agent socket.
+        // Security: Piri's socket (synthetic or real) is never recognized as an SSH agent socket.
         assert!(super::ssh_agent_bind_for("/Users/alice/.kiri/run/docker.sock", true).is_none());
         assert!(super::ssh_agent_bind_for("/var/run/docker.sock", true).is_none());
         if let Ok(own) = super::super::socket_path() {
@@ -6045,13 +6443,13 @@ mod tests {
         assert_eq!(v["Components"][0]["Name"], "Engine");
         assert_eq!(v["Components"][0]["Version"], ENGINE_VERSION);
         assert_eq!(v["KiriVersion"], env!("CARGO_PKG_VERSION"));
-        assert!(v["Components"].as_array().unwrap().iter().any(|c| c["Name"] == "Kiri" && c["Version"] == env!("CARGO_PKG_VERSION")));
+        assert!(v["Components"].as_array().unwrap().iter().any(|c| c["Name"] == "Piri" && c["Version"] == env!("CARGO_PKG_VERSION")));
         // The docker CLI reads every component's Details as strings.
         for c in v["Components"].as_array().unwrap() {
             assert!(c["Details"].as_object().unwrap().values().all(Value::is_string), "{c}");
         }
         assert_eq!(crate::client::kiri_version(&v), Some(env!("CARGO_PKG_VERSION")));
-        // An engine from before KiriVersion: its Version was Kiri's.
+        // An engine from before KiriVersion: its Version was Piri's.
         assert_eq!(crate::client::kiri_version(&json!({"Version": "0.2.0"})), Some("0.2.0"));
     }
 
@@ -6074,6 +6472,17 @@ mod tests {
         assert_eq!(command(Some(s(&[""])), Some(s(&["/bin/sh", "-c", "echo ok"])), &ie, &ic).ok(), Some((vec![], s(&["/bin/sh", "-c", "echo ok"]))));
         assert!(matches!(command(Some(s(&[""])), None, &ie, &ic), Err(Error::BadRequest(m)) if m == "no command specified"));
         assert!(matches!(command(Some(s(&[""])), Some(vec![]), &ie, &ic), Err(Error::BadRequest(_))));
+        // An image built or committed with ENTRYPOINT [""] has no entrypoint either (#1091):
+        // its Cmd, or the request's, runs alone, and --entrypoint overrides it cleanly.
+        let empty = s(&[""]);
+        assert_eq!(command(None, None, &empty, &ic).ok(), Some((vec![], ic.clone())));
+        assert_eq!(command(None, Some(vec![]), &empty, &ic).ok(), Some((vec![], ic.clone())));
+        assert_eq!(command(None, Some(s(&["x", "y"])), &empty, &ic).ok(), Some((vec![], s(&["x", "y"]))));
+        assert_eq!(command(Some(vec![]), None, &empty, &ic).ok(), Some((vec![], ic.clone())));
+        assert_eq!(command(Some(s(&["/bin/echo"])), None, &empty, &ic).ok(), Some((s(&["/bin/echo"]), vec![])));
+        assert_eq!(command(Some(s(&["/bin/echo"])), Some(s(&["hi"])), &empty, &ic).ok(), Some((s(&["/bin/echo"]), s(&["hi"]))));
+        assert!(matches!(command(None, None, &empty, &[]), Err(Error::BadRequest(m)) if m == "no command specified"));
+        assert!(matches!(command(None, Some(vec![]), &empty, &[]), Err(Error::BadRequest(m)) if m == "no command specified"));
     }
 
     // #461: the CLI sends `docker import - my/rootfs:1` as `repo=my/rootfs:1`.
@@ -6438,7 +6847,7 @@ mod tests {
         routes
     }
 
-    /// Every one of Kiri's own endpoints that changes something is refused
+    /// Every one of Piri's own endpoints that changes something is refused
     /// on a container's connection, unless listed in `CONTAINER_MAY`; GETs
     /// and HEADs stay open. The routes are read from `route` itself and
     /// from `ops::route` (which it asks first), so one added later is
@@ -6625,7 +7034,7 @@ mod tests {
     /// A pull sent with a body, as docker-modem (so Testcontainers for Node)
     /// sends its options as JSON, doesn't leave that body to be read as the
     /// start of the next request on the connection: it used to answer
-    /// `Kiri does not support {"fromImage":...}GET /containers/json yet`.
+    /// `Piri does not support {"fromImage":...}GET /containers/json yet`.
     /// A body too large to read out closes the connection after the answer.
     #[test]
     fn a_body_the_handler_leaves_unread_is_not_the_next_request() {
@@ -6995,7 +7404,7 @@ mod tests {
             assert!(answer.contains("Loaded image: demo:gz"), "{name}: {answer}");
             assert_eq!(found.as_deref(), Some(cfg.as_str()), "{name}");
         }
-        // Formats Docker takes that Kiri doesn't yet say so, not "cksum",
+        // Formats Docker takes that Piri doesn't yet say so, not "cksum",
         // and the client gets that answer after sending all of a big body.
         let mut bzip2 = b"BZh91AY&SY".to_vec();
         bzip2.resize(4 << 20, 0x5a);
@@ -7251,7 +7660,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// On a Linux host a bind of the engine's socket made before Kiri gave
+    /// On a Linux host a bind of the engine's socket made before Piri gave
     /// containers a socket of their own gets it at the next start; other
     /// binds are mounted as they were made.
     #[test]
@@ -7365,6 +7774,14 @@ mod tests {
         assert!(matches!(list(r#"{"dangling":["yes"]}"#, None), Err(Error::BadRequest(m)) if m == "invalid filter 'dangling=[yes]'"));
         assert!(matches!(list(r#"{"dangling":["true","false"]}"#, None), Err(Error::BadRequest(_))));
         assert_eq!(rows(r#"{"reference":["demo*"]}"#), ["demo:new", "demo:old"]);
+        let legacy_rows: Vec<String> = super::images(&Request::internal("GET", "/images/json", &[("filter", "demo:n?w")], Vec::new()), &engine)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["RepoTags"][0].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(legacy_rows, ["demo:new"]);
         assert_eq!(rows(r#"{"label":["keep=1"]}"#), ["demo:new", u]);
         assert_eq!(rows(r#"{"before":["demo:new"]}"#), [u, "demo:old"]);
         assert_eq!(rows(r#"{"since":["demo:old"]}"#), ["demo:new", u]);
@@ -7403,6 +7820,86 @@ mod tests {
         assert!(reference_matches("localhost:5000/app:latest", "localhost:5000/app"));
         assert!(reference_matches("localhost:5000/app", "localhost:5000/app"));
         assert!(!reference_matches("localhost:5000/app:2", "localhost:5000/app"));
+    }
+
+    /// Docker matches a `reference` value with Go's `path.Match`, against the
+    /// name and against its repository: any number of `*` and `?`, neither
+    /// going past a `/`, and classes (`docker images --filter reference='*/*'`).
+    #[test]
+    fn reference_filter_is_a_path_pattern_like_docker() {
+        let names = ["alpine:3.20", "alpine:latest", "bitnami/redis:7", "bitnami/redis:latest", "ghcr.io/o/app:v1", "localhost:5000/team/app:1"];
+        let listed = |pattern: &str| -> Vec<&str> { names.iter().copied().filter(|n| reference_matches(pattern, n)).collect() };
+        assert_eq!(listed("*/*"), ["bitnami/redis:7", "bitnami/redis:latest"]);
+        assert_eq!(listed("*/r*"), ["bitnami/redis:7", "bitnami/redis:latest"]);
+        assert_eq!(listed("*/*:7"), ["bitnami/redis:7"]);
+        assert_eq!(listed("*/*/*"), ["ghcr.io/o/app:v1", "localhost:5000/team/app:1"]);
+        assert_eq!(listed("ghcr.io/*/*"), ["ghcr.io/o/app:v1"]);
+        assert_eq!(listed("localhost:5000/*/app"), ["localhost:5000/team/app:1"]);
+        assert_eq!(listed("*:latest"), ["alpine:latest"]);
+        assert_eq!(listed("alpine:3.2?"), ["alpine:3.20"]);
+        assert_eq!(listed("[ab]*"), ["alpine:3.20", "alpine:latest"]);
+        // Canonical Docker Hub and official library prefixes match familiar names
+        // without bleeding into non-Hub registries.
+        assert_eq!(listed("docker.io/library/alpine"), ["alpine:3.20", "alpine:latest"]);
+        assert_eq!(listed("docker.io/library/alpine:3.20"), ["alpine:3.20"]);
+        assert_eq!(listed("index.docker.io/library/alpine:latest"), ["alpine:latest"]);
+        assert_eq!(listed("docker.io/alpine:3.20"), ["alpine:3.20"]);
+        assert_eq!(listed("index.docker.io/alpine"), ["alpine:3.20", "alpine:latest"]);
+        assert_eq!(listed("library/alpine"), ["alpine:3.20", "alpine:latest"]);
+        assert_eq!(listed("library/*"), ["alpine:3.20", "alpine:latest"]);
+        assert_eq!(listed("docker.io/bitnami/redis:7"), ["bitnami/redis:7"]);
+        assert_eq!(listed("docker.io/*/*"), ["alpine:3.20", "alpine:latest", "bitnami/redis:7", "bitnami/redis:latest"]);
+        assert!(listed("docker.io/team/*").is_empty());
+        // Images with digest or both tag and digest are matched by repository and tag.
+        let d = format!("sha256:{}", "a".repeat(64));
+        assert!(reference_matches("alpine", &format!("alpine@{d}")));
+        assert!(!reference_matches("alpine:latest", &format!("alpine@{d}")));
+        assert!(reference_matches("alpine", &format!("alpine:3.20@{d}")));
+        assert!(reference_matches("alpine:3.20", &format!("alpine:3.20@{d}")));
+        assert!(reference_matches("docker.io/library/alpine:3.20", &format!("alpine:3.20@{d}")));
+        assert!(!reference_matches("alpine:3.21", &format!("alpine:3.20@{d}")));
+        assert!(reference_matches("localhost:5000/app", &format!("localhost:5000/app:1@{d}")));
+        assert!(reference_matches("localhost:5000/app:1", &format!("localhost:5000/app:1@{d}")));
+    }
+
+    /// Go's own cases (path/match_test.go), plus multi-`*` non-backtracking bounds;
+    /// a malformed pattern matches nothing.
+    #[test]
+    fn path_match_is_gos() {
+        for (pattern, name, want) in [
+            ("a*/b", "abc/b", true),
+            ("a*/b", "a/c/b", false),
+            ("a*b*c*d*e*/f", "axbxcxdxexxx/f", true),
+            ("a*b*c*d*e*/f", "axbxcxdxe/xxx/f", false),
+            ("a*b?c*x", "abxbbxdbxebxczzx", true),
+            ("a*b?c*x", "abxbbxdbxebxczzy", false),
+            ("a*a*a*b", "aaaaaab", true),
+            ("*a*b*c*", "xaxbxcx", true),
+            ("a*b/c*d", "axxb/cyyd", true),
+            ("*ab", "xaxab", true),
+            ("*a*bc", "xayazbc", true),
+            ("ab[b-d]", "abc", true),
+            ("ab[^b-d]", "abc", false),
+            ("[!a]", "!", true),
+            ("[!a]", "b", false),
+            ("a\\*b", "a*b", true),
+            ("a\\*b", "ab", false),
+            ("a?b", "a/b", false),
+            ("[\\]a]", "]", true),
+            ("[x\\-]", "-", true),
+            ("*x", "xxx", true),
+            ("[]a]", "]", false),
+            ("[x-]", "x", false),
+            ("[a-b-c]", "a", false),
+            ("a[", "a", false),
+            ("\\", "a", false),
+        ] {
+            assert_eq!(super::path_match(pattern, name), want, "{pattern:?} {name:?}");
+        }
+        // Pathological repeated wildcards remain linear/quadratic without backtracking blowup.
+        let many_a = "a".repeat(1000);
+        assert!(!super::path_match("*a*a*a*a*a*a*a*a*a*a*b", &many_a));
+        assert!(super::path_match("*a*a*a*a*a*a*a*a*a*a*", &many_a));
     }
 
     /// Reads a socket as `forward_stdin` does, reporting each read's length.
@@ -7523,6 +8020,30 @@ mod tests {
         );
         assert_eq!(inspected["Config"]["Healthcheck"]["Test"], json!(["CMD-SHELL", "true"]));
 
+        // Legacy uppercase RootFS without type (#1064) also inspects as Type="layers" with its diff_ids.
+        let legacy_cfg = json!({
+            "architecture": "amd64",
+            "os": "linux",
+            "config": {},
+            "RootFS": {
+                "diff_ids": [
+                    "sha256:9bd858237f92a7b58be7f21bc17a45578f2ba486be6968fe4bd975a312142db1"
+                ]
+            }
+        });
+        let mut w_leg = engine.store.ingest().unwrap();
+        w_leg.write_all(&serde_json::to_vec(&legacy_cfg).unwrap()).unwrap();
+        let (leg_digest, _) = w_leg.finish().unwrap();
+        let leg_img = kiri_image::archive::from_config("demo:legacy-rootfs".into(), &leg_digest, &legacy_cfg, vec![layers[0].clone()]);
+        engine.store.put_image(leg_img).unwrap();
+        assert_eq!(
+            image_inspect(&engine, "demo:legacy-rootfs").unwrap()["RootFS"],
+            json!({
+                "Type": "layers",
+                "Layers": ["sha256:9bd858237f92a7b58be7f21bc17a45578f2ba486be6968fe4bd975a312142db1"]
+            })
+        );
+
         // When the config blob is absent, fall back to the manifest's layer digests.
         let mut fallback = test_image("demo:no-cfg");
         fallback.layers = layers;
@@ -7632,6 +8153,40 @@ mod tests {
         drop(engine);
         let _ = std::fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn loopback_registry_detection() {
+        for loopback in [
+            "localhost",
+            "localhost:5000",
+            "LOCALHOST:5000",
+            "localhost.:5000",
+            "reg.localhost",
+            "reg.kiri.localhost:5000",
+            "127.0.0.1",
+            "127.0.0.1:15078",
+            "127.255.255.254:5000",
+            "::1",
+            "[::1]",
+            "[::1]:5000",
+            "[::ffff:127.0.0.1]:5000",
+        ] {
+            assert!(super::is_loopback_registry(loopback), "{loopback} should be loopback");
+        }
+        for remote in [
+            "ghcr.io",
+            "mirror.gcr.io",
+            "docker.io",
+            "192.168.1.50:5000",
+            "10.0.0.5:5000",
+            "[2001:db8::1]:5000",
+            ".localhost",
+            "notlocalhost.com:5000",
+            "[::1]:notaport",
+        ] {
+            assert!(!super::is_loopback_registry(remote), "{remote} should not be loopback");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -7654,6 +8209,88 @@ mod network_option_tests {
         assert!(!super::binfmt_runs_amd64(&qemu.replace("02003e00", "0200b700")));
         assert!(!super::binfmt_runs_amd64("enabled\nmagic 7f454c4601010100000000000000000002000300\n"));
         assert!(!super::binfmt_runs_amd64("enabled\nextension .exe\n"));
+    }
+
+    #[test]
+    fn a_cpu_quota_can_be_removed_and_set_again() {
+        let set = limits_from(&json!({"CpuPeriod": 60_000, "CpuQuota": 30_000}), Default::default()).unwrap();
+        assert_eq!(set.nano_cpus(), 500_000_000);
+        for update in [json!({}), json!({"CpuQuota": 0})] {
+            assert_eq!(limits_from(&update, set).unwrap(), set);
+        }
+        let unlimited = limits_from(&json!({"CpuQuota": -1}), set).unwrap();
+        assert_eq!((unlimited.cpu_quota, unlimited.cpu_period, unlimited.nano_cpus()), (-1, 60_000, 0));
+        assert_eq!(unlimited.wire().cpu_quota, 0);
+        assert_eq!(unlimited.wire().cpu_period, 60_000);
+
+        let restored = limits_from(&json!({"CpuQuota": 15_000}), unlimited).unwrap();
+        assert_eq!((restored.wire().cpu_quota, restored.cpu_period, restored.nano_cpus()), (15_000, 60_000, 250_000_000));
+
+        // `--cpus 1.5` after `--cpu-quota=-1` resets period to 100_000 and quota to 150_000.
+        let by_cpus = limits_from(&json!({"NanoCpus": 1_500_000_000u64}), unlimited).unwrap();
+        assert_eq!((by_cpus.cpu_quota, by_cpus.cpu_period, by_cpus.nano_cpus()), (150_000, 100_000, 1_500_000_000));
+        assert_eq!((by_cpus.wire().cpu_quota, by_cpus.wire().cpu_period), (150_000, 100_000));
+
+        // Period-only update preserves the active quota.
+        let new_period = limits_from(&json!({"CpuPeriod": 50_000}), by_cpus).unwrap();
+        assert_eq!((new_period.cpu_quota, new_period.cpu_period, new_period.nano_cpus()), (150_000, 50_000, 3_000_000_000));
+
+        // Initial container creation (`api::create`) with `--cpu-quota=-1` and inspect round-trip.
+        let initial_unlimited = limits_from(&json!({"CpuQuota": -1}), Default::default()).unwrap();
+        assert_eq!((initial_unlimited.cpu_quota, initial_unlimited.cpu_period, initial_unlimited.nano_cpus()), (-1, 0, 0));
+        assert_eq!((initial_unlimited.wire().cpu_quota, initial_unlimited.wire().cpu_period), (0, 0));
+
+        let root = std::env::temp_dir().join(format!(
+            "kiri-cpu-quota-create-{}-{}",
+            std::process::id(),
+            super::super::engine::random_hex(6)
+        ));
+        let engine = super::super::engine::boot_without_vm(&root);
+        let cfg = json!({
+            "architecture": "arm64",
+            "os": "linux",
+            "config": {"Cmd": ["sleep", "10"]},
+            "rootfs": {"type": "layers", "diff_ids": []}
+        });
+        let mut w = engine.store.ingest().unwrap();
+        std::io::Write::write_all(&mut w, &serde_json::to_vec(&cfg).unwrap()).unwrap();
+        let (cfg_digest, _) = w.finish().unwrap();
+        engine
+            .store
+            .put_image(kiri_image::archive::from_config("empty:local".into(), &cfg_digest, &cfg, Vec::new()))
+            .unwrap();
+        let create_body = json!({
+            "Image": "empty:local",
+            "HostConfig": {"NetworkMode": "none", "CpuQuota": -1}
+        });
+        let create_req = super::super::http::Request::internal(
+            "POST",
+            "/containers/create",
+            &[],
+            serde_json::to_vec(&create_body).unwrap(),
+        );
+        let cid = super::create(&create_req, &engine).unwrap()["Id"].as_str().unwrap().to_owned();
+        let inspected = engine
+            .with(&cid, |c| super::inspect(c, &[], &[]))
+            .unwrap();
+        assert_eq!(inspected["HostConfig"]["CpuQuota"], -1);
+        assert_eq!(inspected["HostConfig"]["CpuPeriod"], 0);
+        assert_eq!(inspected["HostConfig"]["NanoCpus"], 0);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&root);
+
+        // Backwards-compatible serde deserialization of persisted 0.3.0 unsigned `cpu_quota` JSON
+        // and round-trip of negative `cpu_quota`.
+        let saved_v030: super::super::engine::Limits = serde_json::from_str(
+            r#"{"memory_max":0,"cpu_quota":50000,"cpu_period":100000,"cpu_weight":0,"pids_max":0}"#,
+        )
+        .unwrap();
+        assert_eq!((saved_v030.cpu_quota, saved_v030.cpu_period, saved_v030.nano_cpus()), (50_000, 100_000, 500_000_000));
+        assert_eq!(saved_v030.wire().cpu_quota, 50_000);
+
+        let persisted = serde_json::to_string(&unlimited).unwrap();
+        let reloaded: super::super::engine::Limits = serde_json::from_str(&persisted).unwrap();
+        assert_eq!(reloaded, unlimited);
     }
 
     #[test]
@@ -7896,8 +8533,8 @@ mod network_option_tests {
     fn no_route_to_a_registry_on_the_local_network_points_at_local_network() {
         use kiri_image::registry::Error;
         let e65 = Error::Http("io: No route to host (os error 65)".into());
-        let hint = |e: &Error, reg: &str, proxied: bool| super::local_network_hint(e, reg, proxied, "Kiri Repro");
-        let want = |reg: &str| format!("{reg} is on the local network: Kiri Repro not allowed under Local Network in Privacy & Security (System Settings) usually causes this");
+        let hint = |e: &Error, reg: &str, proxied: bool| super::local_network_hint(e, reg, proxied, "Piri Repro");
+        let want = |reg: &str| format!("{reg} is on the local network: Piri Repro not allowed under Local Network in Privacy & Security (System Settings) usually causes this");
         for reg in ["192.168.1.20", "10.1.2.3:5000", "172.20.0.9", "169.254.10.1", "fd12::1", "[fe80::1]:5000"] {
             assert_eq!(hint(&e65, reg, false), cfg!(target_os = "macos").then(|| want(reg)), "{reg}");
         }
@@ -7934,6 +8571,7 @@ mod network_option_tests {
         };
         assert_eq!(create(json!({"VolumesFrom": ["nope"]}), "demo:local"), (400, "No such container: nope".to_owned()));
         assert_eq!(create(json!({"PidMode": "container:nope"}), "demo:local"), (400, "No such container: nope".to_owned()));
+        assert_eq!(create(json!({"IpcMode": "container:nope"}), "demo:local"), (400, "No such container: nope".to_owned()));
         assert_eq!(create(json!({"Links": ["nope:db"]}), "demo:local"), (400, "could not get container for nope: No such container: nope".to_owned()));
         assert_eq!(
             create(json!({"NetworkMode": "container:nope"}), "demo:local"),
@@ -7992,8 +8630,77 @@ mod network_option_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn ipc_and_uts_modes_default_persist_and_reject_invalid_values() {
+        let dir = std::env::temp_dir().join(format!("kiri-ipc-uts-api-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let make_in = |engine: &Engine, name: Option<&str>, host: Value| {
+            let body = json!({"Image": "demo:local", "HostConfig": host});
+            let q: Vec<(&str, &str)> = name.into_iter().map(|n| ("name", n)).collect();
+            super::create(&Request::internal("POST", "/containers/create", &q, serde_json::to_vec(&body).unwrap()), engine)
+        };
+        let (default_id, share_id, host_id, none_id, join_id, uts_id) = {
+            let engine = super::super::engine::boot_without_vm(&dir);
+            let cfg = json!({"created": "2026-11-29T00:00:00Z", "architecture": "arm64", "os": "linux", "config": {"Cmd": ["true"]}});
+            let mut w = engine.store.ingest().unwrap();
+            io::Write::write_all(&mut w, &serde_json::to_vec(&cfg).unwrap()).unwrap();
+            let (digest, _) = w.finish().unwrap();
+            engine.store.put_image(kiri_image::archive::from_config("demo:local".into(), &digest, &cfg, Vec::new())).unwrap();
+
+            let default_id = make_in(&engine, None, json!({})).unwrap()["Id"].as_str().unwrap().to_owned();
+            let null_id = make_in(&engine, None, json!({"IpcMode": Value::Null, "UTSMode": Value::Null})).unwrap()["Id"].as_str().unwrap().to_owned();
+            let empty_id = make_in(&engine, None, json!({"IpcMode": "", "UTSMode": ""})).unwrap()["Id"].as_str().unwrap().to_owned();
+            let priv_id = make_in(&engine, None, json!({"IpcMode": "private"})).unwrap()["Id"].as_str().unwrap().to_owned();
+            for id in [&default_id, &null_id, &empty_id, &priv_id] {
+                let hc = &super::container_inspect(&engine, id).unwrap()["HostConfig"];
+                assert_eq!((hc["IpcMode"].as_str(), hc["UTSMode"].as_str()), (Some("private"), Some("")), "{id}");
+            }
+
+            let share_id = make_in(&engine, Some("ipc-donor"), json!({"IpcMode": "shareable"})).unwrap()["Id"].as_str().unwrap().to_owned();
+            assert_eq!(super::container_inspect(&engine, &share_id).unwrap()["HostConfig"]["IpcMode"], "shareable");
+            let host_id = make_in(&engine, None, json!({"IpcMode": "host"})).unwrap()["Id"].as_str().unwrap().to_owned();
+            assert_eq!(super::container_inspect(&engine, &host_id).unwrap()["HostConfig"]["IpcMode"], "host");
+            let none_id = make_in(&engine, None, json!({"IpcMode": "none"})).unwrap()["Id"].as_str().unwrap().to_owned();
+            assert_eq!(super::container_inspect(&engine, &none_id).unwrap()["HostConfig"]["IpcMode"], "none");
+            // `container:<name>` resolves to `container:<full id>` at create, matching Docker.
+            let join_id = make_in(&engine, None, json!({"IpcMode": "container:ipc-donor"})).unwrap()["Id"].as_str().unwrap().to_owned();
+            assert_eq!(super::container_inspect(&engine, &join_id).unwrap()["HostConfig"]["IpcMode"], format!("container:{share_id}"));
+            let uts_id = make_in(&engine, None, json!({"UTSMode": "host"})).unwrap()["Id"].as_str().unwrap().to_owned();
+            assert_eq!(super::container_inspect(&engine, &uts_id).unwrap()["HostConfig"]["UTSMode"], "host");
+
+            for bad in [json!("bogus"), json!("container:"), json!(123)] {
+                let want = match &bad {
+                    Value::String(s) => format!("invalid IPC mode: {s}"),
+                    other => format!("invalid IPC mode: {other}"),
+                };
+                assert_eq!(super::status_of(make_in(&engine, None, json!({"IpcMode": bad})).unwrap_err()), (400, want));
+            }
+            for bad in [json!("private"), json!("bogus"), json!(true)] {
+                let want = match &bad {
+                    Value::String(s) => format!("invalid UTS mode: {s}"),
+                    other => format!("invalid UTS mode: {other}"),
+                };
+                assert_eq!(super::status_of(make_in(&engine, None, json!({"UTSMode": bad})).unwrap_err()), (400, want));
+            }
+            (default_id, share_id, host_id, none_id, join_id, uts_id)
+        };
+
+        // Reload from disk (`containers.json`) to verify persistence across daemon restart.
+        let reloaded = super::super::engine::boot_without_vm(&dir);
+        assert_eq!(super::container_inspect(&reloaded, &default_id).unwrap()["HostConfig"]["IpcMode"], "private");
+        assert_eq!(super::container_inspect(&reloaded, &default_id).unwrap()["HostConfig"]["UTSMode"], "");
+        assert_eq!(super::container_inspect(&reloaded, &share_id).unwrap()["HostConfig"]["IpcMode"], "shareable");
+        assert_eq!(super::container_inspect(&reloaded, &host_id).unwrap()["HostConfig"]["IpcMode"], "host");
+        assert_eq!(super::container_inspect(&reloaded, &none_id).unwrap()["HostConfig"]["IpcMode"], "none");
+        assert_eq!(super::container_inspect(&reloaded, &join_id).unwrap()["HostConfig"]["IpcMode"], format!("container:{share_id}"));
+        assert_eq!(super::container_inspect(&reloaded, &uts_id).unwrap()["HostConfig"]["UTSMode"], "host");
+        drop(reloaded);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// `--security-opt seccomp=unconfined` (and `seccomp:unconfined`) warns in
-    /// `POST /containers/create`'s `Warnings` that Kiri's host boundary stays
+    /// `POST /containers/create`'s `Warnings` that Piri's host boundary stays
     /// in place; default containers, `--privileged` alone, and options where a
     /// later `seccomp=` entry overrides `unconfined` produce no warning (#516).
     #[test]
@@ -8372,6 +9079,45 @@ mod network_option_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn index_docker_io_resolves_stored_docker_hub_images() {
+        let dir = std::env::temp_dir().join(format!("kiri-index-docker-io-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = kiri_image::Store::open(&dir).unwrap();
+        let cfg = json!({"created": "2026-11-29T00:00:00Z", "architecture": "arm64", "os": "linux", "config": {"Cmd": ["sh"]}});
+        let bytes = serde_json::to_vec(&cfg).unwrap();
+        let mut w = store.ingest().unwrap();
+        io::Write::write_all(&mut w, &bytes).unwrap();
+        let (digest, _) = w.finish().unwrap();
+        store.put_image(kiri_image::archive::from_config("alpine:latest".into(), &digest, &cfg, Vec::new())).unwrap();
+
+        let engine = Engine::boot(store).unwrap();
+        for name in ["index.docker.io/library/alpine", "index.docker.io/library/alpine:latest", "index.docker.io/alpine", "index.docker.io/alpine:latest"] {
+            assert_eq!(super::image_inspect(&engine, name).unwrap()["Id"], digest, "{name}");
+        }
+        for other in ["registry.hub.docker.com/library/alpine", "index.docker.io.evil.com/library/alpine", "localhost:5000/library/alpine"] {
+            assert!(matches!(super::image_inspect(&engine, other), Err(Error::NotFound(_))), "{other}");
+        }
+
+        let tag_req = Request::internal("POST", "/images/index.docker.io/library/alpine/tag", &[("repo", "index.docker.io/kiri-test/app"), ("tag", "1")], Vec::new());
+        super::image_tag(&tag_req, &engine, "index.docker.io/library/alpine").unwrap();
+        assert_eq!(super::image_inspect(&engine, "kiri-test/app:1").unwrap()["RepoTags"], json!(["kiri-test/app:1"]));
+        assert_eq!(super::image_inspect(&engine, "index.docker.io/kiri-test/app:1").unwrap()["Id"], digest);
+
+        let body = json!({"Image": "index.docker.io/library/alpine", "Cmd": ["true"], "HostConfig": {"NetworkMode": "none"}});
+        let created = super::create(&Request::internal("POST", "/containers/create", &[("name", "idx-c")], serde_json::to_vec(&body).unwrap()), &engine).unwrap();
+        let cid = created["Id"].as_str().unwrap();
+        assert_eq!(super::container_inspect(&engine, cid).unwrap()["Image"], digest);
+        engine.remove(cid, true, false).unwrap();
+
+        let removed = super::image_remove(&engine, "index.docker.io/kiri-test/app:1", false).unwrap();
+        assert_eq!(removed, json!([{"Untagged": "kiri-test/app:1"}]));
+        assert!(super::image_inspect(&engine, "alpine:latest").is_ok());
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// `docker images` with 200 labelled images, 50 times: prints the median.
     /// A measure, not a check (cargo test -p kiri images_listing_speed --
     /// --ignored --nocapture).
@@ -8511,7 +9257,7 @@ mod network_option_tests {
     #[test]
     fn ssh_agent_bind_uses_the_agent_host_path_on_linux() {
         // The guest is told where the agent listens: the VM's path, or
-        // Kiri's own /run/kiri on a Linux host (#420).
+        // Piri's own /run/kiri on a Linux host (#420).
         assert_eq!(super::ssh_agent_source_for(false), "/run/host-services/ssh-auth.sock");
         assert_eq!(super::ssh_agent_source_for(true), "/run/kiri/host-services/ssh-auth.sock");
         assert_eq!(
@@ -8546,7 +9292,7 @@ mod network_option_tests {
     fn host_names_are_checked_before_they_are_written() {
         assert!(super::valid_hostname("db"));
         assert!(super::valid_hostname("host.docker.internal"));
-        // What Docker takes, Kiri takes: Compose files name hosts like these.
+        // What Docker takes, Piri takes: Compose files name hosts like these.
         for ok in ["my_app", "My.Host_1", "-db", "db-", "a..b", "db."] {
             assert!(super::valid_hostname(ok), "{ok}");
         }
@@ -8655,6 +9401,118 @@ mod network_option_tests {
             other => panic!("{other:?}"),
         }
     }
+
+    #[test]
+    fn api_inspect_reports_exec_ids_drops_execs_on_stop_and_cleans_k8s_anon_volumes() {
+        use std::io::{Read, Write};
+        let root = std::env::temp_dir().join(format!("kiri-exec-k8s-api-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let engine = super::super::engine::boot_without_vm(&root);
+        let cfg = json!({
+            "created": "2026-11-20T00:00:00Z",
+            "architecture": "arm64",
+            "os": "linux",
+            "config": {
+                "Cmd": ["server"],
+                "Volumes": {
+                    "/var/lib/cni": {},
+                    "/var/lib/kubelet": {},
+                    "/var/lib/rancher/k3s": {},
+                    "/var/log": {}
+                }
+            }
+        });
+        let mut w = engine.store.ingest().unwrap();
+        w.write_all(&serde_json::to_vec(&cfg).unwrap()).unwrap();
+        let (digest, _) = w.finish().unwrap();
+        engine.store.put_image(kiri_image::archive::from_config("rancher/k3s:v1.37.1-k3s1".into(), &digest, &cfg, Vec::new())).unwrap();
+
+        let call = |method: &str, path: &str, body: Option<Value>| -> (u16, Value) {
+            let (mut client, server) = UnixStream::pair().unwrap();
+            let served = std::thread::spawn({
+                let engine = engine.clone();
+                move || serve(server, engine, Caller::Host)
+            });
+            let payload = body.map(|b| b.to_string()).unwrap_or_default();
+            client
+                .write_all(
+                    format!(
+                        "{method} {path} HTTP/1.1\r\nHost: d\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{payload}",
+                        payload.len()
+                    )
+                    .as_bytes(),
+                )
+                .unwrap();
+            let mut raw = String::new();
+            client.read_to_string(&mut raw).unwrap();
+            served.join().unwrap().unwrap();
+            let (head, rest) = raw.split_once("\r\n\r\n").unwrap();
+            let status: u16 = head.lines().next().unwrap().split_whitespace().nth(1).unwrap().parse().unwrap();
+            let val = serde_json::from_str(rest).unwrap_or(Value::Null);
+            (status, val)
+        };
+
+        // 1) #1103: creating `kiri-k8s` with `kiri-k8s:/var/lib/rancher/k3s` creates 3 anonymous volumes;
+        //    `DELETE_NODE_PATH` (`?force=1&v=1`) deletes the 3 anonymous volumes while keeping `kiri-k8s`.
+        engine.volume_ensure("kiri-k8s", json!({"dev.kiri.k8s": "1"}), false).unwrap();
+        let (st, created) = call(
+            "POST",
+            "/v1.47/containers/create?name=kiri-k8s",
+            Some(json!({
+                "Image": "rancher/k3s:v1.37.1-k3s1",
+                "Cmd": ["server"],
+                "HostConfig": {"Binds": ["kiri-k8s:/var/lib/rancher/k3s"]},
+            })),
+        );
+        assert_eq!(st, 201, "{created}");
+        assert_eq!(engine.volume_list().len(), 4, "1 named + 3 anonymous volumes");
+        assert_eq!(engine.volume_list().iter().filter(|v| v.anonymous).count(), 3);
+
+        // 2) #1104: `ExecIDs` is null with no execs, lists created exec while running, and returns 404 after stop + restart.
+        let cid = created["Id"].as_str().unwrap().to_owned();
+        engine.set_status(&cid, Status::Running);
+        let (st, info0) = call("GET", "/v1.47/containers/kiri-k8s/json", None);
+        assert_eq!(st, 200);
+        assert!(info0.get("ExecIDs").is_some() && info0["ExecIDs"].is_null(), "{info0}");
+
+        let (st, ex) = call(
+            "POST",
+            "/v1.47/containers/kiri-k8s/exec",
+            Some(json!({"Cmd": ["true"], "AttachStdout": true})),
+        );
+        assert_eq!(st, 201, "{ex}");
+        let exec_id = ex["Id"].as_str().unwrap().to_owned();
+        let (_, info1) = call("GET", "/v1.47/containers/kiri-k8s/json", None);
+        assert_eq!(info1["ExecIDs"], json!([exec_id]));
+
+        engine.exit_for_test(&cid, 0);
+        let (_, info2) = call("GET", "/v1.47/containers/kiri-k8s/json", None);
+        assert!(info2["ExecIDs"].is_null(), "{info2}");
+        let (st_start_stopped, body_stopped) = call("POST", &format!("/v1.47/exec/{exec_id}/start"), Some(json!({"Detach": false})));
+        assert_eq!(st_start_stopped, 404, "{body_stopped}");
+        assert_eq!(body_stopped["message"], format!("No such exec instance: {exec_id}"));
+
+        engine.set_status(&cid, Status::Running);
+        let (st_start_restarted, body_restarted) = call("POST", &format!("/v1.47/exec/{exec_id}/start"), Some(json!({"Detach": false})));
+        assert_eq!(st_start_restarted, 404, "{body_restarted}");
+        let (st_inspect, body_inspect) = call("GET", &format!("/v1.47/exec/{exec_id}/json"), None);
+        assert_eq!(st_inspect, 404, "{body_inspect}");
+        assert_eq!(body_inspect["message"], format!("No such exec instance: {exec_id}"));
+        engine.exit_for_test(&cid, 0);
+
+        // Remove `kiri-k8s` using `k8s::DELETE_NODE_PATH`: 3 anonymous volumes go, named `kiri-k8s` stays.
+        let (st_del, _) = call("DELETE", &format!("/v1.47{}", crate::k8s::DELETE_NODE_PATH), None);
+        assert_eq!(st_del, 204);
+        let remaining: Vec<String> = engine.volume_list().into_iter().map(|v| v.name).collect();
+        assert_eq!(remaining, vec!["kiri-k8s".to_owned()]);
+        let (st_vol, _) = call("DELETE", "/v1.47/volumes/kiri-k8s?force=1", None);
+        assert_eq!(st_vol, 204);
+        assert!(engine.volume_list().is_empty());
+
+        drop(engine);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }
 
 #[cfg(test)]
@@ -8664,7 +9522,7 @@ mod leave_first_network_tests {
     /// After the .NET Aspire sequence (created on bridge, connected to a
     /// session network, disconnected from bridge) inspect and the list show
     /// only the session network; after leaving that too, no network at all,
-    /// as Docker shows it, not the `none` Kiri keeps it on.
+    /// as Docker shows it, not the `none` Piri keeps it on.
     #[test]
     fn inspect_shows_only_the_networks_it_still_has() {
         let root = std::env::temp_dir().join(format!("kiri-leave-first-api-{}", std::process::id()));
@@ -8701,6 +9559,30 @@ mod leave_first_network_tests {
         assert!(!filter_has("probe-net"));
         assert!(!filter_has("none"));
         assert!(engine.network_members("none").is_empty());
+
+        // `#1084`: a container created with `--network none` shows `none` until
+        // disconnected from `none`, and can then join `probe-net` or `bridge`.
+        let none_spec: super::super::engine::Spec = serde_json::from_value(json!({
+            "image": "test:1", "image_id": "sha256:0123", "entrypoint": [], "cmd": ["true"],
+            "env": [], "cwd": "/", "user": "", "auto_remove": false, "network_mode": "none", "labels": {},
+            "restart": {"name": "no", "max_retries": 0}
+        })).unwrap();
+        let nid = engine.create(Some("from-none".into()), none_spec, &image).unwrap();
+        assert_eq!(names(&container_inspect(&engine, &nid).unwrap()["NetworkSettings"]["Networks"]), ["none"]);
+        assert_eq!(engine.network_members("none").len(), 1);
+        assert!(matches!(engine.connect("probe-net", &nid, Vec::new(), String::new(), String::new(), String::new()), Err(Error::BadRequest(_))));
+
+        engine.disconnect("none", &nid).unwrap();
+        assert!(names(&container_inspect(&engine, &nid).unwrap()["NetworkSettings"]["Networks"]).is_empty());
+        assert!(engine.network_members("none").is_empty());
+        assert!(matches!(engine.disconnect("none", &nid), Err(Error::NotFound(_))));
+
+        engine.connect("probe-net", &nid, vec!["joined".into()], String::new(), String::new(), String::new()).unwrap();
+        let inspected = container_inspect(&engine, &nid).unwrap();
+        assert_eq!(inspected["HostConfig"]["NetworkMode"], "probe-net");
+        assert_eq!(names(&inspected["NetworkSettings"]["Networks"]), ["probe-net"]);
+        assert_eq!(inspected["NetworkSettings"]["Networks"]["probe-net"]["Aliases"], json!(["joined"]));
+
         drop(engine);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -9197,16 +10079,20 @@ mod resources_disk_tests {
         }
 
         // GET /kiri/proxy from Caller::Wsl and Caller::Container redacts credentials.
-        super::super::proxy::set_host(super::super::proxy::Effective {
-            http: Some("http://user:topsecret@127.0.0.1:8080".into()),
-            https: Some("http://user:topsecret@127.0.0.1:8443".into()),
-            no_proxy: vec![],
-            pac: false,
-        });
-        let wsl_rep = super::super::proxy::report_for(&Caller::Wsl("Ubuntu".into())).to_string();
-        let ctr_rep = super::super::proxy::report_for(&Caller::Container).to_string();
-        assert!(!wsl_rep.contains("topsecret"), "{wsl_rep}");
-        assert!(!ctr_rep.contains("topsecret"), "{ctr_rep}");
+        {
+            let _proxy_guard = crate::forge_mgr::TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            super::super::proxy::set_host(super::super::proxy::Effective {
+                http: Some("http://user:topsecret@127.0.0.1:8080".into()),
+                https: Some("http://user:topsecret@127.0.0.1:8443".into()),
+                no_proxy: vec![],
+                pac: false,
+            });
+            let wsl_rep = super::super::proxy::report_for(&Caller::Wsl("Ubuntu".into())).to_string();
+            let ctr_rep = super::super::proxy::report_for(&Caller::Container).to_string();
+            super::super::proxy::reset_for_test();
+            assert!(!wsl_rep.contains("topsecret"), "{wsl_rep}");
+            assert!(!ctr_rep.contains("topsecret"), "{ctr_rep}");
+        }
 
         drop(engine);
         let _ = std::fs::remove_dir_all(root);

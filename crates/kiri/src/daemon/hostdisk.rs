@@ -68,7 +68,7 @@ pub fn refusal(method: &str, path: &str) -> Option<String> {
 fn refusal_of(r: &Report, now: Instant) -> Option<String> {
     (now.saturating_duration_since(r.at) < FRESH && r.free < FLOOR).then(|| {
         format!(
-            "host drive {d} is full: {} MB free, below Kiri's floor of {} MB. Kiri's Linux disk lives on {d}; free space there before starting more work",
+            "host drive {d} is full: {} MB free, below Piri's floor of {} MB. Piri's Linux disk lives on {d}; free space there before starting more work",
             r.free / 1_000_000,
             FLOOR / 1_000_000,
             d = r.drive

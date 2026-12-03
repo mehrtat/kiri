@@ -15,7 +15,7 @@ fn invalid(msg: impl Into<String>) -> io::Error {
 }
 
 pub fn pull(args: &[String]) -> io::Result<()> {
-    const USAGE: &str = "usage: kiri raw pull <image>";
+    const USAGE: &str = "usage: piri raw pull <image>";
     if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
         println!("{USAGE}");
         return Ok(());
@@ -63,7 +63,7 @@ pub fn pull(args: &[String]) -> io::Result<()> {
 }
 
 pub fn list(args: &[String]) -> io::Result<()> {
-    const USAGE: &str = "usage: kiri raw images";
+    const USAGE: &str = "usage: piri raw images";
     if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
         println!("{USAGE}");
         return Ok(());
@@ -90,7 +90,7 @@ pub fn list(args: &[String]) -> io::Result<()> {
 }
 
 pub fn remove(args: &[String]) -> io::Result<()> {
-    const USAGE: &str = "usage: kiri raw rmi <image>...";
+    const USAGE: &str = "usage: piri raw rmi <image>...";
     if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
         println!("{USAGE}");
         return Ok(());

@@ -24,7 +24,7 @@
 //! named above, to give the same bytes, so it is a changed version of that
 //! code and not the original. The Go standard library is Copyright 2009 The
 //! Go Authors, licensed under a BSD 3-clause licence. Licence texts and
-//! upstream notices are in NOTICE, section "Code ported into Kiri".
+//! upstream notices are in NOTICE, section "Code ported into Piri".
 
 use alloc::string::String;
 use alloc::vec::Vec;

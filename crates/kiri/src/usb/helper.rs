@@ -12,7 +12,7 @@
 //! captures it and serves it over that connection until either side lets
 //! go, then gives it back to macOS.
 //!
-//! The helper is replaced when it differs from the Kiri asking (an update):
+//! The helper is replaced when it differs from the Piri asking (an update):
 //! that is one more prompt.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -43,7 +43,7 @@ fn socket() -> PathBuf {
     PathBuf::from(format!("/var/run/{LABEL}.sock"))
 }
 
-/// The Kiri build the installed helper was copied from, written beside it.
+/// The Piri build the installed helper was copied from, written beside it.
 fn source() -> PathBuf {
     PathBuf::from(format!("/Library/PrivilegedHelperTools/{LABEL}.source"))
 }
@@ -55,7 +55,7 @@ fn digest(path: &Path) -> io::Result<String> {
     Ok(Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Whether the installed helper was copied from this Kiri. (Not compared
+/// Whether the installed helper was copied from this Piri. (Not compared
 /// byte for byte: the copy is signed again on its own, see `install`.)
 fn current() -> bool {
     if !binary().exists() || !plist().exists() {
@@ -73,7 +73,7 @@ fn install() -> io::Result<()> {
     let uid = unsafe { libc::getuid() };
     let sum = digest(&me)?;
     let command = install_script(&me, &bin, &source(), &plist, label, uid, &sum)?;
-    crate::setup::as_admin(&command, "Kiri wants to install its USB helper, so it can connect USB devices to its Linux VM. It asks once.")
+    crate::setup::as_admin(&command, "Piri wants to install its USB helper, so it can connect USB devices to its Linux VM. It asks once.")
 }
 
 fn install_script(me: &Path, bin: &Path, src: &Path, plist: &Path, label: &str, uid: libc::uid_t, sum: &str) -> io::Result<String> {
@@ -135,7 +135,7 @@ fn install_script(me: &Path, bin: &Path, src: &Path, plist: &Path, label: &str, 
     ))
 }
 
-/// Removes the helper (`kiri usb helper remove`, and uninstalling Kiri).
+/// Removes the helper (`kiri usb helper remove`, and uninstalling Piri).
 pub fn remove() -> io::Result<()> {
     if !plist().exists() && !binary().exists() {
         return Ok(());
@@ -149,13 +149,13 @@ pub fn remove() -> io::Result<()> {
         sh_quote(&source().to_string_lossy()),
         sh_quote(&socket().to_string_lossy())
     );
-    crate::setup::as_admin(&command, "Kiri wants to remove its USB helper.")?;
+    crate::setup::as_admin(&command, "Piri wants to remove its USB helper.")?;
     println!("removed the USB helper");
     Ok(())
 }
 
 /// A connection to the helper, installing or replacing it first if it
-/// isn't this Kiri.
+/// isn't this Piri.
 fn connect() -> io::Result<UnixStream> {
     if !current() {
         install()?;
@@ -181,10 +181,10 @@ pub fn attach(location: &str, name: &str, speed: u32, devid: u32) -> io::Result<
 
 /// The same, for the daemon attaching a device again when it comes back:
 /// never the administrator prompt, so only through a helper that is
-/// already this Kiri's.
+/// already this Piri's.
 pub fn reattach(location: &str, name: &str, speed: u32, devid: u32) -> io::Result<()> {
     if !current() {
-        return Err(io::Error::other("the USB helper is not this Kiri's (attach it once from the window to update it)"));
+        return Err(io::Error::other("the USB helper is not this Piri's (attach it once from the window to update it)"));
     }
     attach_through(UnixStream::connect(socket())?, location, name, speed, devid)
 }
@@ -362,6 +362,7 @@ fn recv_fd(sock: &UnixStream) -> io::Result<(Vec<u8>, Option<OwnedFd>)> {
                 let count = ((*c).cmsg_len as usize - libc::CMSG_LEN(0) as usize) / std::mem::size_of::<RawFd>();
                 for i in 0..count {
                     let raw = std::ptr::read_unaligned(libc::CMSG_DATA(c).cast::<RawFd>().add(i));
+                    libc::fcntl(raw, libc::F_SETFD, libc::FD_CLOEXEC);
                     let owned = OwnedFd::from_raw_fd(raw);
                     // One is expected; any more are closed.
                     if fd.is_none() {

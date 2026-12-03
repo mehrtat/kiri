@@ -100,6 +100,7 @@ fn leave(procs: &mut HashMap<libc::pid_t, Proc>, host_process: bool) {
             p.run.wait_root();
         }
     }
+    super::rmtree::stop_trash_reaper();
 }
 
 fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Proc>) -> io::Result<()> {
@@ -148,12 +149,16 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
     let mut dns = super::dns::Dns::default();
     dns.relay = !host_process;
     let forward = super::relay::listen()?;
-    // host.docker.internal's relay to the Mac (VM only). A Linux host maps
-    // that name to the bridge gateway and redirects nothing here, so the
-    // listener would only be a port open to the LAN and a clash with any
-    // host service on it.
-    let host_bound = if host_process { None } else { Some(super::relay::listen_host_bound(net::HOST_RELAY_PORT)?) };
-    let mut egress = if host_process { None } else { Some(super::relay::listen_host_bound(net::EGRESS_RELAY_PORT)?) };
+    // host.docker.internal (`:1026`) and host egress (`:1038`) relays to the
+    // Mac (VM only), served in a forked worker process (#1085) so kernel
+    // sockets (such as `mount(2)` for an NFS or CIFS volume) never deadlock
+    // against this single-threaded event loop. A Linux host maps
+    // host.docker.internal to the bridge gateway and redirects nothing here.
+    let mut vm_relays = if host_process {
+        None
+    } else {
+        Some(super::relay::start_vm_relays(net::HOST_ADDR, net::HOST_RELAY_PORT, net::EGRESS_RELAY_PORT)?)
+    };
     let framed = super::relay::listen_framed()?;
     let ssh_agent = super::relay::listen_ssh_agent()?;
     // The engine's API for containers that mount the docker socket (VM only).
@@ -183,6 +188,8 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
     let mut fs_buf = Vec::new();
     let mut fs_events = fsnotify::Pending::default();
     let mut uplink_tried = std::time::Instant::now();
+    let mut devsync = super::devsync::DevSync::default();
+    super::rmtree::init_trash(&paths.containers.parent().unwrap_or(&paths.containers).join(".trash"));
 
     loop {
         if host_process && !net::host_uplink_found() && uplink_tried.elapsed() >= UPLINK_RETRY {
@@ -195,6 +202,7 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
         // settled here, so its output is read from then on, or its failed
         // start torn down.
         settle_roots(procs, &mut dns, &mut failed_starts);
+        reconcile_devsync(&mut devsync, procs);
         fds.clear();
         fds.push(libc::pollfd { fd: conn.as_raw_fd(), events: libc::POLLIN, revents: 0 });
         fds.push(libc::pollfd { fd: sigfd.as_raw_fd(), events: libc::POLLIN, revents: 0 });
@@ -203,8 +211,6 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
         dns.interest(&mut fds);
         fds.push(libc::pollfd { fd: forward.as_raw_fd(), events: libc::POLLIN, revents: 0 });
         fds.push(libc::pollfd { fd: framed.as_raw_fd(), events: libc::POLLIN, revents: 0 });
-        fds.push(libc::pollfd { fd: host_bound.as_ref().map_or(-1, |l| l.as_raw_fd()), events: libc::POLLIN, revents: 0 });
-        fds.push(libc::pollfd { fd: egress.as_ref().map_or(-1, |l| l.as_raw_fd()), events: libc::POLLIN, revents: 0 });
         fds.push(libc::pollfd { fd: ssh_agent.as_raw_fd(), events: libc::POLLIN, revents: 0 });
         fds.push(libc::pollfd { fd: engine_api.as_ref().map_or(-1, |l| l.as_raw_fd()), events: libc::POLLIN, revents: 0 });
         fds.push(libc::pollfd { fd: copies.as_raw_fd(), events: libc::POLLIN, revents: 0 });
@@ -214,6 +220,7 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
         fds.push(libc::pollfd { fd: term.as_ref().map_or(-1, |f| f.as_raw_fd()), events: libc::POLLIN, revents: 0 });
         fds.push(libc::pollfd { fd: firewall.as_ref().map_or(-1, |f| f.as_raw_fd()), events: libc::POLLIN, revents: 0 });
         fds.push(libc::pollfd { fd: link_events.as_ref().map_or(-1, |f| f.as_raw_fd()), events: libc::POLLIN, revents: 0 });
+        fds.push(libc::pollfd { fd: devsync.fd(), events: libc::POLLIN, revents: 0 });
         fds.push(libc::pollfd { fd: netns_lock.unwrap_or(-1), events: libc::POLLIN, revents: 0 });
         fds.push(libc::pollfd { fd: measuring.as_ref().map_or(-1, super::usage::Job::fd), events: libc::POLLIN, revents: 0 });
         super::copy::interest(&mut fds);
@@ -307,6 +314,10 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
                 net::link_route_changed(l);
                 continue;
             }
+            if pfd.fd == devsync.fd() {
+                devsync.on_readable();
+                continue;
+            }
             if netns_lock == Some(pfd.fd) {
                 net::drain_netns_lock(pfd.fd);
                 continue;
@@ -376,18 +387,6 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
             }
             if let Some(l) = engine_api.as_ref().filter(|l| l.as_raw_fd() == pfd.fd) {
                 while let Some(r) = super::relay::accept_engine(l) {
-                    relays.push(r);
-                }
-                continue;
-            }
-            if let Some(l) = host_bound.as_ref().filter(|l| l.as_raw_fd() == pfd.fd) {
-                while let Some(r) = super::relay::accept_host_bound(l, super::net::HOST_ADDR, super::net::HOST_RELAY_PORT) {
-                    relays.push(r);
-                }
-                continue;
-            }
-            if let Some(l) = egress.as_ref().filter(|l| l.as_raw_fd() == pfd.fd) {
-                while let Some(r) = super::relay::accept_egress(l, super::net::HOST_ADDR) {
                     relays.push(r);
                 }
                 continue;
@@ -462,6 +461,11 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
         if fds[1].revents != 0 {
             drain_signals(&sigfd);
             reap(procs);
+        }
+        if !host_process && super::relay::take_vm_relays_crash() {
+            vm_relays = super::relay::start_vm_relays(net::HOST_ADDR, net::HOST_RELAY_PORT, net::EGRESS_RELAY_PORT)
+                .inspect_err(|e| eprintln!("kiri-init: restarting VM host relays: {e}"))
+                .ok();
         }
 
         // Report processes that have exited and whose output is fully read,
@@ -538,7 +542,7 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
                         diff_id: &stored.diff_id,
                     })
                     .encode(&mut out),
-                    Err(e) => Msg::Error(&format!("unpack {}: {e}", begin.digest)).encode(&mut out),
+                    Err(e) => Msg::Error(&format!("unpack {}: {}", begin.digest, kiri_proto::fmt_err_chain(&e))).encode(&mut out),
                 },
                 Ok(Msg::Run(spec)) => match {
                     // A container that wants the network must not start before the
@@ -552,8 +556,9 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
                     // Only its network namespace is joined, which exists from
                     // clone: a container still filling a volume will do.
                     let join_pid = kiri_proto::net_opts::values(spec.net.opts, kiri_proto::net_opts::NETNS).next().and_then(|t| netns_pid(procs, t));
-                    // A PID namespace exists from clone too.
+                    // A PID or IPC namespace exists from clone too.
                     let pid_join_pid = kiri_proto::net_opts::values(spec.net.opts, kiri_proto::net_opts::PIDNS).next().and_then(|t| live_pid(procs, t));
+                    let ipc_join_pid = spec.opts.iter().find_map(|l| l.strip_prefix("ipc\tcontainer\t")).and_then(|t| live_pid(procs, t));
                     if host_process {
                         host_dns.get();
                     }
@@ -561,18 +566,24 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
                     container::spawn(
                     &spec,
                     paths,
-                    NetCtx { bridges: &mut bridges, dns: &mut dns, upstream_dns: dhcp.as_ref().and_then(|d| d.lease.as_ref()).map_or(&host_dns.servers[..], |l| &l.dns), join_pid, pid_join_pid },
+                    NetCtx { bridges: &mut bridges, dns: &mut dns, upstream_dns: dhcp.as_ref().and_then(|d| d.lease.as_ref()).map_or(&host_dns.servers[..], |l| &l.dns), join_pid, pid_join_pid, ipc_join_pid },
                 )
                 } {
                     Ok(run) => {
                         let cloned_ns = sys::boottime_ns();
                         Msg::Started { id: &run.id, pid: run.pid as u32, starting: !run.entered() }.encode(&mut out);
                         admit(&mut conn, &mut dns, procs, new_proc(run, received_ns, cloned_ns))?;
+                        reconcile_devsync(&mut devsync, procs);
                     }
-                    Err(e) => Msg::Error(&format!("run {}: {e}", spec.id)).encode(&mut out),
+                    Err(e) => Msg::Error(&container::start_error(&format!("run {}", spec.id), &e)).encode(&mut out),
                 },
                 Ok(Msg::AwaitStart { id }) => match await_start(procs, &mut failed_starts, id) {
-                    Ok((pid, starting)) => Msg::Started { id, pid, starting }.encode(&mut out),
+                    Ok((pid, starting)) => {
+                        if !starting {
+                            reconcile_devsync(&mut devsync, procs);
+                        }
+                        Msg::Started { id, pid, starting }.encode(&mut out);
+                    }
                     Err(e) => Msg::Error(&e).encode(&mut out),
                 },
                 Ok(Msg::Exec(spec)) => {
@@ -587,7 +598,7 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
                                 Msg::Started { id: &run.id, pid: run.pid as u32, starting: false }.encode(&mut out);
                                 admit(&mut conn, &mut dns, procs, new_proc(run, received_ns, cloned_ns))?;
                             }
-                            Err(e) => Msg::Error(&format!("exec in {}: {e}", spec.container_id)).encode(&mut out),
+                            Err(e) => Msg::Error(&container::start_error(&format!("exec in {}", spec.container_id), &e)).encode(&mut out),
                         },
                     }
                 }
@@ -712,7 +723,7 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
                     continue;
                 }
                 Ok(Msg::RemoveBridge { bridge }) => {
-                    // Only Kiri's own bridges, never another interface.
+                    // Only Piri's own bridges, never another interface.
                     if bridge.starts_with("kiri") && bridge != "kiri0" {
                         dns.forget_bridge(bridge);
                         bridges.remove(bridge);
@@ -725,9 +736,9 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
                 }
                 Ok(Msg::SetEgressRoutes(routes)) => {
                     let parsed = net::parse_egress_routes(routes);
-                    if !host_process && !parsed.is_empty() && egress.is_none() {
-                        egress = super::relay::listen_host_bound(net::EGRESS_RELAY_PORT)
-                            .inspect_err(|e| eprintln!("kiri-init: no egress relay listener: {e}"))
+                    if !host_process && net::has_active_egress(&parsed) && vm_relays.is_none() {
+                        vm_relays = super::relay::start_vm_relays(net::HOST_ADDR, net::HOST_RELAY_PORT, net::EGRESS_RELAY_PORT)
+                            .inspect_err(|e| eprintln!("kiri-init: no VM host relays: {e}"))
                             .ok();
                     }
                     dns.prefer_relay = !host_process && net::egress_prefers_dns_relay(&parsed);
@@ -906,7 +917,7 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
                     // The names registered at start are keyed by address, so
                     // they are replaced as a set; its `--dns` servers stay. A
                     // stopped container sends no such frame. No reply.
-                    // Only a live container's own address on one of Kiri's
+                    // Only a live container's own address on one of Piri's
                     // bridges: a frame that raced the container's exit or its
                     // leaving the network, or that names another's address,
                     // changes nothing.
@@ -924,13 +935,16 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
                     Ok((in_use, capacity)) => Msg::DiskUsage { in_use, capacity }.encode(&mut out),
                     Err(e) => Msg::Error(&format!("disk usage: {e}")).encode(&mut out),
                 },
-                Ok(Msg::TrimDisk) => match super::trim::trim(super::DATA) {
-                    Ok(trimmed) => {
-                        let (in_use, capacity) = super::trim::stat(super::DATA).unwrap_or((0, 0));
-                        Msg::DiskTrimmed { trimmed, in_use, capacity }.encode(&mut out);
+                Ok(Msg::TrimDisk) => {
+                    super::rmtree::drain_trash(Path::new(super::rmtree::DATA_TRASH));
+                    match super::trim::trim(super::DATA) {
+                        Ok(trimmed) => {
+                            let (in_use, capacity) = super::trim::stat(super::DATA).unwrap_or((0, 0));
+                            Msg::DiskTrimmed { trimmed, in_use, capacity }.encode(&mut out);
+                        }
+                        Err(e) => Msg::Error(&format!("trim: {e}")).encode(&mut out),
                     }
-                    Err(e) => Msg::Error(&format!("trim: {e}")).encode(&mut out),
-                },
+                }
                 Ok(Msg::SetUplink { ip, prefix, gateway, dns: dns_ip }) => match dhcp.as_mut() {
                     _ if host_process => Msg::Error("set uplink is only for the VM").encode(&mut out),
                     Some(d) => match d.apply_static(ip, prefix, gateway, dns_ip) {
@@ -1013,15 +1027,24 @@ fn serve_loop(mut conn: File, paths: &Paths, procs: &mut HashMap<libc::pid_t, Pr
                 Ok(other) => Msg::Error(&format!("unexpected {other:?}")).encode(&mut out),
                 // A frame the host expects no reply to gets none, decoded
                 // or not: an answer would be read as the next one's reply.
-                Err(e) if kiri_proto::takes_no_reply(&frame) => {
-                    eprintln!("kiri-init: dropped a bad no-reply frame: {e:?}");
-                    continue;
+                Err(e) => {
+                    if !reply_to_bad_frame(&frame, e, &mut out) {
+                        continue;
+                    }
                 }
-                Err(e) => Msg::Error(&format!("bad frame: {e:?}")).encode(&mut out),
             }
             conn.write_all(&out)?;
         }
     }
+}
+
+fn reply_to_bad_frame(frame: &[u8], e: kiri_proto::DecodeError, out: &mut Vec<u8>) -> bool {
+    if kiri_proto::takes_no_reply(frame) {
+        eprintln!("kiri-init: dropped a bad no-reply frame: {e:?}");
+        return false;
+    }
+    Msg::Error(&format!("bad frame: {e:?}")).encode(out);
+    true
 }
 
 /// A PSI trigger: readable (POLLPRI) when tasks stall on memory for 50 ms
@@ -1102,7 +1125,7 @@ fn attach_kiri0_upstream(dns: &mut super::dns::Dns, procs: &mut HashMap<libc::pi
 }
 
 /// Whether a `DnsRename` may change names: `ip` on `bridge` is a live
-/// container's own entry, and the bridge is one of Kiri's user networks.
+/// container's own entry, and the bridge is one of Piri's user networks.
 fn rename_allowed(procs: &HashMap<libc::pid_t, Proc>, id: &str, bridge: &str, ip: [u8; 4]) -> bool {
     bridge.starts_with("kiri")
         && bridge != "kiri0"
@@ -1147,8 +1170,7 @@ fn settle_roots(procs: &mut HashMap<libc::pid_t, Proc>, dns: &mut super::dns::Dn
     }
     for pid in ended {
         let p = procs.remove(&pid).expect("listed above");
-        let why = format!("run {}: {}", p.run.id, p.run.start_failure().unwrap_or_default());
-        failed.insert(p.run.id.clone(), why);
+        failed.insert(p.run.id.clone(), p.run.start_error());
         drop_failed_start(dns, procs, p);
     }
 }
@@ -1217,6 +1239,15 @@ fn new_proc(run: Process, received_ns: u64, cloned_ns: u64) -> Proc {
     Proc { run, received_ns, cloned_ns, exited: None, input: VecDeque::new(), close_stdin_when_drained: false, tty_hup: None }
 }
 
+fn reconcile_devsync(devsync: &mut super::devsync::DevSync, procs: &HashMap<libc::pid_t, Proc>) {
+    devsync.reconcile(
+        procs
+            .iter()
+            .filter(|(_, p)| p.exited.is_none() && p.run.container.is_none() && p.run.devsync_loop)
+            .map(|(&pid, p)| (pid, p.run.id.as_str(), p.run.entered())),
+    );
+}
+
 /// Writes as much pending input as the process will take without blocking,
 /// and tells the host how much, so it can send that much more.
 fn flush_input(procs: &mut HashMap<libc::pid_t, Proc>, fd: RawFd, conn: &mut File, out: &mut Vec<u8>) -> io::Result<()> {
@@ -1250,7 +1281,7 @@ fn flush_input(procs: &mut HashMap<libc::pid_t, Proc>, fd: RawFd, conn: &mut Fil
 }
 
 /// This process's resident memory, from /proc/self/statm (in pages).
-/// What Kiri's Linux holds, in KiB. In the VM, where this process is init,
+/// What Piri's Linux holds, in KiB. In the VM, where this process is init,
 /// it is the root cgroup: the whole guest. On a Linux host it is the
 /// containers' cgroup and this process; the daemon adds itself.
 fn held_kib(paths: &Paths, agent_rss_kib: u64) -> u64 {
@@ -1496,6 +1527,8 @@ fn reap(procs: &mut HashMap<libc::pid_t, Proc>) {
             continue;
         };
         super::copy::exited(pid);
+        super::relay::exited(pid);
+        super::rmtree::exited(pid);
         if let Some(p) = procs.get_mut(&pid) {
             // A build step's ssh agent relays last as long as its process.
             super::stepssh::forget(&p.run.id);
@@ -1537,7 +1570,7 @@ mod running_tests {
         assert!(!rename_allowed(&procs, "c1", "kiri1", [10, 5, 0, 3]), "another address");
         assert!(!rename_allowed(&procs, "c1", "kiri2", ip), "a network it is not on");
         assert!(!rename_allowed(&procs, "c1", "kiri0", ip), "the default bridge");
-        assert!(!rename_allowed(&procs, "c1", "eth0", ip), "not one of Kiri's bridges");
+        assert!(!rename_allowed(&procs, "c1", "eth0", ip), "not one of Piri's bridges");
         let mut run = Process::for_test("c3", 300);
         run.dns_entries.push(("kiri1".to_owned(), [0; 4]));
         procs.insert(300, new_proc(run, 0, 0));
@@ -1909,6 +1942,68 @@ mod running_tests {
         let t = std::time::Instant::now();
         super::wait_for_lease(&mut none, std::time::Duration::from_secs(3));
         assert!(t.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    #[test]
+    fn undecodable_fire_and_forget_frames_are_dropped_while_ping_stays_in_lockstep() {
+        use kiri_proto::{HEADER, Msg, kind};
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
+
+        let (s_host, s_conn) = UnixStream::pair().unwrap();
+        let mut host: std::fs::File = std::os::fd::OwnedFd::from(s_host).into();
+        let mut conn: std::fs::File = std::os::fd::OwnedFd::from(s_conn).into();
+        let guest = std::thread::spawn(move || {
+            let mut frame = Vec::new();
+            let mut out = Vec::new();
+            while super::read_frame(&mut conn, &mut frame).unwrap() {
+                out.clear();
+                match kiri_proto::decode(&frame) {
+                    Ok(Msg::Ping(v)) => Msg::Pong(v).encode(&mut out),
+                    Ok(other) => panic!("unexpected decoded message: {other:?}"),
+                    Err(e) => {
+                        if !super::reply_to_bad_frame(&frame, e, &mut out) {
+                            continue;
+                        }
+                    }
+                }
+                conn.write_all(&out).unwrap();
+            }
+        });
+
+        let truncated = |k: u16| -> [u8; HEADER] {
+            let mut f = [0u8; HEADER];
+            f[0..4].copy_from_slice(&((HEADER - 4) as u32).to_le_bytes());
+            f[4..6].copy_from_slice(&k.to_le_bytes());
+            f
+        };
+
+        for k in [kind::REMOVE, kind::INPUT, kind::REMOVE_VOLUME, kind::UNPUBLISH] {
+            host.write_all(&truncated(k)).unwrap();
+        }
+        let mut ping = Vec::new();
+        Msg::Ping(41).encode(&mut ping);
+        host.write_all(&ping).unwrap();
+
+        // A corrupt request-reply frame still yields Msg::Error so its caller does not hang.
+        host.write_all(&truncated(kind::RUN)).unwrap();
+
+        let mut ping2 = Vec::new();
+        Msg::Ping(42).encode(&mut ping2);
+        host.write_all(&ping2).unwrap();
+
+        let mut reply = Vec::new();
+        assert!(super::read_frame(&mut host, &mut reply).unwrap());
+        assert_eq!(kiri_proto::decode(&reply), Ok(Msg::Pong(41)));
+
+        assert!(super::read_frame(&mut host, &mut reply).unwrap());
+        assert!(matches!(kiri_proto::decode(&reply), Ok(Msg::Error(m)) if m.starts_with("bad frame:")));
+
+        assert!(super::read_frame(&mut host, &mut reply).unwrap());
+        assert_eq!(kiri_proto::decode(&reply), Ok(Msg::Pong(42)));
+
+        drop(host);
+        guest.join().unwrap();
     }
 }
 

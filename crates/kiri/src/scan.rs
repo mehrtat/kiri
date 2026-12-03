@@ -3,7 +3,7 @@
 //!
 //! Grype is downloaded on the first scan, at the pinned version and
 //! checksum (cli_pins.rs), with its vulnerability database (about 200 MB
-//! to download, 3 GB unpacked). It reads the image from Kiri's own store,
+//! to download, 3 GB unpacked). It reads the image from Piri's own store,
 //! through an OCI layout of hard links, so the VM isn't woken. Every scan
 //! is kept, under `scans/<image ID>/<unix time>` with a summary for the
 //! history list; the newest `KEEP` per image.
@@ -94,14 +94,20 @@ fn scan_times(dir: &Path) -> Vec<u64> {
     at
 }
 
-/// Grype's environment: its own database folder, no update nag, Kiri's proxy.
+/// Grype's environment: its own database folder, no update nag, Piri's proxy.
 fn command_in(root: &Path, args: &[&str]) -> Command {
     let mut c = Command::new(grype_in(root));
     c.args(args)
         .env("GRYPE_DB_CACHE_DIR", root.join("scanner/db"))
         .env("GRYPE_CHECK_FOR_APP_UPDATE", "false");
-    let p = crate::daemon::proxy::effective();
-    if let Some(u) = &p.https {
+    if crate::daemon::proxy::is_disabled() {
+        for k in ["ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy"] {
+            c.env_remove(k);
+        }
+        return c;
+    }
+    let p = crate::daemon::proxy::effective_dialled();
+    if let Some(u) = p.https.as_deref().or(p.http.as_deref()) {
         c.env("HTTPS_PROXY", u);
     }
     if let Some(u) = &p.http {
@@ -145,8 +151,17 @@ fn ensure_grype_in(root: &Path, progress: &mut dyn FnMut(u8)) -> io::Result<()> 
         let part = tmp.join("grype.tar.gz");
         crate::tools::download(&crate::tools::agent(), &grype_url(v), &part, progress)?;
         crate::tools::verify(&part, sum)?;
-        // busybox's tar in Kiri Linux; /bin is /usr/bin on Ubuntu.
-        let st = Command::new(if cfg!(target_os = "macos") { "/usr/bin/tar" } else { "/bin/tar" }).arg("-xzf").arg(&part).arg("-C").arg(&tmp).arg("grype").status()?;
+        // busybox's tar in Piri Linux; /bin/tar on Ubuntu, PATH / NixOS system profile on NixOS.
+        let tar = if cfg!(target_os = "macos") {
+            PathBuf::from("/usr/bin/tar")
+        } else {
+            ["/bin/tar", "/usr/bin/tar", "/run/current-system/sw/bin/tar"]
+                .into_iter()
+                .map(PathBuf::from)
+                .find(|p| p.is_file())
+                .unwrap_or_else(|| PathBuf::from("tar"))
+        };
+        let st = Command::new(tar).arg("-xzf").arg(&part).arg("-C").arg(&tmp).arg("grype").status()?;
         if !st.success() {
             return Err(io::Error::other("could not unpack Grype"));
         }
@@ -321,7 +336,7 @@ fn image_lines(manifest: &Value, config: &Value, platform: &str) -> Vec<Value> {
 /// One row per vulnerability and package, worst first, each with the layer
 /// it's in: Grype names the layer by its diff ID, the config's rootfs order.
 fn summarize(report: &Value, lines: &[Value], config: &Value) -> Value {
-    let diff_ids: Vec<&str> = config["rootfs"]["diff_ids"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let diff_ids: Vec<&str> = kiri_image::diffid::config_diff_ids(config).into_iter().flatten().filter_map(Value::as_str).collect();
     let rank = |s: &str| ["Critical", "High", "Medium", "Low", "Negligible", "Unknown"].iter().position(|x| *x == s).unwrap_or(9);
     let mut seen = HashSet::new();
     let mut vulns: Vec<Value> = Vec::new();
@@ -378,16 +393,105 @@ pub fn save_sbom(name: &str, at: u64, file: &str) -> io::Result<PathBuf> {
     Ok(to)
 }
 
+/// The system's URL opener: the Mac's `open`, `xdg-open` elsewhere
+/// (the same choice `ui::open` makes).
+fn opener() -> &'static str {
+    if cfg!(target_os = "macos") { "/usr/bin/open" } else { "xdg-open" }
+}
+
+fn advisory_command_with(
+    links: Option<&HashSet<String>>,
+    url: &str,
+    restore_env: impl FnOnce(&mut Command),
+) -> Option<Command> {
+    if !links.is_some_and(|l| l.contains(url)) {
+        return None;
+    }
+    let mut cmd = Command::new(opener());
+    cmd.arg(url);
+    restore_env(&mut cmd);
+    Some(cmd)
+}
+
+fn advisory_command(url: &str) -> Option<Command> {
+    let guard = LINKS.lock().unwrap_or_else(|e| e.into_inner());
+    advisory_command_with(guard.as_ref(), url, |cmd| {
+        #[cfg(target_os = "linux")]
+        crate::fontconfig::restore_user_env(cmd);
+        #[cfg(not(target_os = "linux"))]
+        let _ = cmd;
+    })
+}
+
 /// Opens an advisory page, only if a scan listed it.
 pub fn open_advisory(url: &str) {
-    if LINKS.lock().unwrap().as_ref().is_some_and(|l| l.contains(url)) {
-        let _ = Command::new("/usr/bin/open").arg(url).spawn();
+    if let Some(mut cmd) = advisory_command(url) {
+        let _ = cmd.spawn();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_advisory_opens_with_the_platforms_opener() {
+        use std::ffi::OsStr;
+
+        const LISTED: &str = "https://nvd.nist.gov/vuln/detail/CVE-2026-42424";
+        const UNLISTED: &str = "https://evil.example/CVE-2026-99999";
+
+        // On Linux, re-enter once under an isolated fontconfig environment so
+        // `advisory_command` exercises `fontconfig::restore_user_env` directly.
+        #[cfg(target_os = "linux")]
+        if std::env::var_os(crate::fontconfig::ISOLATED_ENV).is_some() {
+            LINKS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashSet::new).insert(LISTED.to_owned());
+            let cmd = advisory_command(LISTED).expect("listed advisory command");
+            assert_eq!(cmd.get_program(), OsStr::new("xdg-open"));
+            let envs: std::collections::HashMap<_, _> = cmd.get_envs().collect();
+            assert_eq!(envs.get(OsStr::new(crate::fontconfig::ISOLATED_ENV)).copied(), Some(None));
+            assert_eq!(envs.get(OsStr::new("XDG_CACHE_HOME")).copied(), Some(Some(OsStr::new("/home/u/.cache"))));
+            return;
+        }
+
+        // 1. Unlisted URLs are refused, both when no scan has run and when a scan listed other URLs.
+        assert!(advisory_command_with(None, UNLISTED, |_| {}).is_none());
+        let allowed = HashSet::from([LISTED.to_owned()]);
+        assert!(advisory_command_with(Some(&allowed), UNLISTED, |_| {}).is_none());
+
+        // 2. Listed URLs build a Command with `/usr/bin/open` on macOS and `xdg-open` elsewhere.
+        LINKS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashSet::new).insert(LISTED.to_owned());
+        assert!(advisory_command(UNLISTED).is_none());
+        let cmd = advisory_command(LISTED).expect("listed advisory must return a Command");
+        #[cfg(target_os = "macos")]
+        assert_eq!(cmd.get_program(), OsStr::new("/usr/bin/open"));
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(cmd.get_program(), OsStr::new("xdg-open"));
+        let args: Vec<&OsStr> = cmd.get_args().collect();
+        assert_eq!(args, vec![OsStr::new(LISTED)]);
+
+        // 3. Isolated Linux fontconfig env (#1078) restores the user's XDG_CACHE_HOME on the browser command.
+        let restored = advisory_command_with(Some(&allowed), LISTED, |c| {
+            crate::fontconfig::restore_user_env_with(c, true, true, Some(OsStr::new("/home/u/.cache")));
+        })
+        .unwrap();
+        let envs: std::collections::HashMap<_, _> = restored.get_envs().collect();
+        assert_eq!(envs.get(OsStr::new(crate::fontconfig::ISOLATED_ENV)).copied(), Some(None));
+        assert_eq!(envs.get(OsStr::new("XDG_CACHE_HOME")).copied(), Some(Some(OsStr::new("/home/u/.cache"))));
+
+        #[cfg(target_os = "linux")]
+        {
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "scan::tests::an_advisory_opens_with_the_platforms_opener"])
+                .env(crate::fontconfig::ISOLATED_ENV, "1")
+                .env(crate::fontconfig::ORIG_XDG_SET_ENV, "1")
+                .env(crate::fontconfig::ORIG_XDG_VAL_ENV, "/home/u/.cache")
+                .env("XDG_CACHE_HOME", "/tmp/kiri-isolated-cache")
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+    }
 
     #[test]
     fn rows_name_their_layer_worst_first() {
@@ -555,9 +659,9 @@ EOF
 
         // Missing image gives a clear error.
         let missing = scan_in(&dir, "no-such-image:latest", &mut |_, _| {}).unwrap_err().to_string();
-        assert_eq!(missing, "no image no-such-image:latest in Kiri");
+        assert_eq!(missing, "no image no-such-image:latest in Piri");
         let missing_hist = history_in(&dir, "no-such-image:latest").unwrap_err().to_string();
-        assert_eq!(missing_hist, "no image no-such-image:latest in Kiri");
+        assert_eq!(missing_hist, "no image no-such-image:latest in Piri");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

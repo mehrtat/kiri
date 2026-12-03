@@ -85,7 +85,7 @@ pub fn host_of(mirror: &str) -> Option<String> {
     crate::tls::valid_host(&host).then_some(host)
 }
 
-/// The `registry-mirrors` of Docker's own daemon.json, which Kiri honours
+/// The `registry-mirrors` of Docker's own daemon.json, which Piri honours
 /// too.
 fn docker_mirrors() -> Vec<String> {
     let mut paths = vec![PathBuf::from("/etc/docker/daemon.json")];
@@ -160,7 +160,7 @@ pub fn failed(host: &str) {
     }
 }
 
-/// The order Kiri's builder should try Hub's mirrors in: the last ranking
+/// The order Piri's builder should try Hub's mirrors in: the last ranking
 /// of the hosts a pull timed (kept ten minutes) with those it didn't know
 /// after them, or the configured order before any; Hub itself is
 /// BuildKit's own last resort, so it is left out.

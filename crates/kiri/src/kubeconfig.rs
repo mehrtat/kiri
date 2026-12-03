@@ -1,4 +1,4 @@
-//! The cluster's entry in kubectl's own file, written by Kiri itself with
+//! The cluster's entry in kubectl's own file, written by Piri itself with
 //! no kubectl: `kiri k8s` on the Mac and Linux (crates/kiri/src/k8s.rs) and
 //! the window on Windows (crates/kiri-win/src/k8s.rs, which includes this
 //! file) use it.
@@ -1092,7 +1092,7 @@ users:
     client-key-data: S0VZ
 ";
 
-    /// A file as kubectl and `aws eks update-kubeconfig` leave it, with another Kiri's context.
+    /// A file as kubectl and `aws eks update-kubeconfig` leave it, with another Piri's context.
     const MINE: &str = "apiVersion: v1
 clusters:
 - cluster:

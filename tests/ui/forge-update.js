@@ -1,14 +1,14 @@
 // parity: macos windows linux
 // Settings → Builds, Settings → About, status bar, and #updcard handle
 // independent kiri-forge updates across Option A states (Forge-only card,
-// dual Kiri + Forge card, installing, hot-swapped, snooze/skip/hide, notes,
+// dual Piri + Forge card, installing, hot-swapped, snooze/skip/hide, notes,
 // and error retry).
 const R = [];
 const t = (name, fn) => { try { fn(); R.push("PASS " + name); } catch (e) { R.push("FAIL " + name + ": " + e.message); } };
 const eq = (a, b, m) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(m + ": got " + JSON.stringify(a) + " want " + JSON.stringify(b)); };
 const click = (el) => el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
 
-kiri.on({ type: "status", version: "0.3.0", app: "Kiri", ours: "kiri", context: "kiri" });
+kiri.on({ type: "status", version: "0.3.0", app: "Piri", ours: "kiri", context: "kiri" });
 prefs.tab = "builds";
 show("settings");
 kiri.on({ type: "buildwith", with: "kiri", ready: true, taken: true });
@@ -50,7 +50,7 @@ t("Check now displays update in Builds, #updcard State 2, and status bar", () =>
 
   const card = document.querySelector("#updcard .updcard");
   if (!card) throw new Error("missing #updcard");
-  eq(card.textContent.includes("Kiri Forge 0.1.2 is available"), true, "State 2 title");
+  eq(card.textContent.includes("Piri Forge 0.1.2 is available"), true, "State 2 title");
   eq(card.textContent.includes("Updates in place — running containers keep running"), true, "State 2 reassurance");
   eq(!!card.querySelector("#updcard [data-forgeupdate]"), true, "State 2 Update Forge button");
 
@@ -81,14 +81,14 @@ t("What's new modal opens for Forge and closes", () => {
   click(document.querySelector("#updcard [data-forgeupd='notes']"));
   const dlg = document.querySelector(".wn-dialog");
   if (!dlg) throw new Error("missing What's new modal");
-  eq(dlg.textContent.includes("What's new in Kiri Forge 0.1.2"), true, "modal heading");
+  eq(dlg.textContent.includes("What's new in Piri Forge 0.1.2"), true, "modal heading");
   eq(dlg.textContent.includes("Faster COPY layer splicing"), true, "modal notes");
   eq(!!dlg.querySelector("[data-wn='forgeupdate']"), true, "modal has Update Forge button");
   click(dlg.querySelector("[data-wn='close']"));
   eq(document.querySelector(".wn-dialog"), null, "modal closed");
 });
 
-t("State 1 shows Kiri primary with Forge dual-sep footer when both are available", () => {
+t("State 1 shows Piri primary with Forge dual-sep footer when both are available", () => {
   kiri.on({
     type: "update",
     manual: true,
@@ -97,7 +97,7 @@ t("State 1 shows Kiri primary with Forge dual-sep footer when both are available
   });
   const card = document.querySelector("#updcard .updcard");
   if (!card) throw new Error("missing dual card");
-  eq(card.textContent.includes("Kiri 0.3.1 is available"), true, "Kiri primary");
+  eq(card.textContent.includes("Piri 0.3.1 is available"), true, "Piri primary");
   const dual = card.querySelector(".dual-sep");
   if (!dual) throw new Error("missing .dual-sep footer");
   eq(dual.textContent.includes("Forge 0.1.2 is also out (no restart)"), true, "dual footer copy");
@@ -110,7 +110,7 @@ t("State 3 installing and error retry, then State 4 hot-swapped across About & B
   eq(sent.map((m) => m.cmd), ["forgeupdate"], "sent forgeupdate from dual card");
 
   const busyCard = document.querySelector("#updcard .updcard");
-  eq(busyCard.textContent.includes("Updating Kiri Forge to 0.1.2"), true, "State 3 title");
+  eq(busyCard.textContent.includes("Updating Piri Forge to 0.1.2"), true, "State 3 title");
   eq(busyCard.textContent.includes("Running containers stay untouched"), true, "State 3 keep line");
   eq(!!busyCard.querySelector(".stripe"), true, "State 3 indeterminate progress bar");
   eq(document.querySelector("#statusbar .upd").textContent.includes("Updating Forge"), true, "status bar updating chip");
@@ -133,14 +133,14 @@ t("State 3 installing and error retry, then State 4 hot-swapped across About & B
   kiri.on({ type: "forgeupdated", updated_to: "0.1.2" });
 
   const doneCard = document.querySelector("#updcard .updcard");
-  eq(doneCard.textContent.includes("Kiri Forge updated to 0.1.2"), true, "State 4 title");
+  eq(doneCard.textContent.includes("Piri Forge updated to 0.1.2"), true, "State 4 title");
   eq(doneCard.textContent.includes("Worker hot-swapped — no restart needed."), true, "State 4 subtitle");
   eq(!!document.querySelector("#updcard .ic.ok"), true, "State 4 ok icon");
   eq(document.querySelector("#statusbar .upd.ok").textContent.includes("Forge 0.1.2 live"), true, "status bar live chip");
 
-  // Dismissing State 4 reveals the still-available Kiri 0.3.1 card again.
+  // Dismissing State 4 reveals the still-available Piri 0.3.1 card again.
   click(document.querySelector("#updcard [data-forgeupd='dismiss']"));
-  eq(document.querySelector("#updcard .updcard").textContent.includes("Kiri 0.3.1 is available"), true, "returns to Kiri card");
+  eq(document.querySelector("#updcard .updcard").textContent.includes("Piri 0.3.1 is available"), true, "returns to Piri card");
 
   // Settings → Builds and Settings → About share the exact Forge row state.
   const buildsRow = document.querySelector("[data-forgerow]");
@@ -152,7 +152,7 @@ t("State 3 installing and error retry, then State 4 hot-swapped across About & B
   kiri.on({ type: "updatestate", state: "uptodate", current: "0.3.0", checked: Date.now() });
   click(document.querySelector('[data-stab="about"]'));
   const aboutRows = document.querySelectorAll(".pane.about .updrow");
-  eq(aboutRows.length, 2, "About renders both Kiri and Forge tracks");
+  eq(aboutRows.length, 2, "About renders both Piri and Forge tracks");
   const aboutForge = document.querySelector(".pane.about [data-forgerow]");
   eq(aboutForge.textContent.includes("Forge"), true, "About track names Forge");
   eq(aboutForge.textContent.includes("0.1.2"), true, "About track shows 0.1.2");
@@ -190,6 +190,17 @@ t("Skip suppresses Forge card and status bar chip until next manual check", () =
     notes: "Bug fix",
   });
   eq(!!document.querySelector("#updcard [data-forgeupdate]"), true, "manual check restores card after skip");
+});
+
+t("a Forge update whose feed has no notes: What's new opens that release on GitHub", () => {
+  kiri.on({ type: "forgecheck", installed: true, current: "0.1.1", latest: "0.1.3", update_available: true, manual: true, notes: "", size: 3145728 });
+  const b = document.querySelector("#updcard [data-forgeupd='notes']");
+  eq(!!b, true, "What's new is on the card");
+  eq(document.querySelector(".wn-dialog"), null, "no window of notes");
+  sent.length = 0;
+  click(b);
+  eq(sent.filter((m) => m.cmd === "updatenotes").map((m) => m.name), ["https://github.com/libracoder/kiri-forge/releases/tag/v0.1.3"], "opens the release");
+  eq(document.querySelector(".wn-dialog"), null, "still no window");
 });
 
 report(R);

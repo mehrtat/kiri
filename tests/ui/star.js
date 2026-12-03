@@ -1,4 +1,4 @@
-// Star Kiri is asked once: the first thing that works, after the settings
+// Star Piri is asked once: the first thing that works, after the settings
 // are in and only if ui.json doesn't say it was asked; Star opens the repo.
 const R = [];
 const t = (name, fn) => { try { fn(); R.push("PASS " + name); } catch (e) { R.push("FAIL " + name + ": " + e.message); } };

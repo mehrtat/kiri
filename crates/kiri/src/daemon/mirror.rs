@@ -1,11 +1,11 @@
-//! Kiri's images as a registry, for its BuildKit: `FROM myapp:dev` (an
+//! Piri's images as a registry, for its BuildKit: `FROM myapp:dev` (an
 //! image built or loaded here, never pushed) works as it does with Docker.
 //!
 //! A read-only registry API on 127.0.0.1, which containers reach at
 //! host.docker.internal. buildkitd.toml names it as a mirror of every
-//! registry Kiri has images from; a mirror that answers 404 is skipped, so
+//! registry Piri has images from; a mirror that answers 404 is skipped, so
 //! anything not here comes from the registry itself. A tag a registry
-//! published is not answered here even when Kiri holds it: the registry,
+//! published is not answered here even when Piri holds it: the registry,
 //! not this machine, knows which platforms it has (see `lookup`).
 //! Paths carry a secret
 //! (`/v2/<token>/<registry>/<repo>/…`), so other local users can't read
@@ -34,11 +34,35 @@ const MAX_MIRROR_WORKERS: usize = 128;
 #[derive(Clone, Copy)]
 struct MirrorListen {
     port: u16,
-    has_bridge: bool,
 }
 
 static LISTENING: OnceLock<Option<MirrorListen>> = OnceLock::new();
+static CURRENT_ENGINE: Mutex<Weak<Engine>> = Mutex::new(Weak::new());
 static ACTIVE_WORKERS: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(target_os = "linux")]
+static BRIDGE_LISTENERS: Mutex<Vec<[u8; 4]>> = Mutex::new(Vec::new());
+
+#[cfg(target_os = "linux")]
+fn ensure_bridge_gateway(gateway: [u8; 4], port: u16) -> bool {
+    let mut bound = BRIDGE_LISTENERS.lock().unwrap_or_else(|e| e.into_inner());
+    if bound.contains(&gateway) {
+        return true;
+    }
+    match bind_freely(gateway, port) {
+        Ok(l) => {
+            if std::thread::Builder::new().name("kiri-build-mirror".into()).spawn(move || serve(l)).is_ok() {
+                bound.push(gateway);
+                return true;
+            }
+            false
+        }
+        Err(e) => {
+            crate::diag::warn!("image mirror not on the bridge; builds pull from registries", error = e);
+            false
+        }
+    }
+}
 
 struct WorkerGuard;
 
@@ -82,40 +106,38 @@ pub fn port() -> Option<u16> {
     LISTENING.get().copied().flatten().map(|l| l.port)
 }
 
+/// Reserves the loopback listener and returns its port so the Linux host
+/// agent receives `mirror-port` before `Engine::boot` starts any container.
+pub fn init_listener() -> Option<u16> {
+    LISTENING
+        .get_or_init(|| {
+            let wanted = if crate::flavor::dev() { DEV_PORT } else { PORT };
+            let listener = TcpListener::bind(("127.0.0.1", wanted)).or_else(|_| TcpListener::bind(("127.0.0.1", 0))).ok()?;
+            let port = listener.local_addr().ok()?.port();
+            std::thread::Builder::new().name("kiri-build-mirror".into()).spawn(move || serve(listener)).ok()?;
+            crate::diag::info!("image mirror for builds", port = port);
+            Some(MirrorListen { port })
+        })
+        .map(|l| l.port)
+}
+
 /// Starts the server (at the daemon's start: a listening socket costs
 /// nothing while no build asks).
 pub fn start(engine: &Arc<Engine>) {
-    LISTENING.get_or_init(|| {
-        let wanted = if crate::flavor::dev() { DEV_PORT } else { PORT };
-        let listener = TcpListener::bind(("127.0.0.1", wanted)).or_else(|_| TcpListener::bind(("127.0.0.1", 0))).ok()?;
-        let port = listener.local_addr().ok()?.port();
-        let me = Arc::downgrade(engine);
-        #[cfg(target_os = "linux")]
-        let mut has_bridge = false;
-        #[cfg(not(target_os = "linux"))]
-        let has_bridge = true;
+    *CURRENT_ENGINE.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(engine);
+    if let Some(port) = init_listener() {
+        engine.write_mirror_port(port);
         // On a Linux host the builder reaches the mirror at the default
         // bridge's gateway (mirror_host): containers have no way to the
         // host's loopback there, so it listens on that address too.
         #[cfg(target_os = "linux")]
         if let Some(gateway) = bridge_gateway(&engine.lock_net()) {
-            match bind_freely(gateway, port) {
-                Ok(l) => {
-                    let me = me.clone();
-                    if std::thread::Builder::new().name("kiri-build-mirror".into()).spawn(move || serve(l, me)).is_ok() {
-                        has_bridge = true;
-                    }
-                }
-                Err(e) => crate::diag::warn!("image mirror not on the bridge; builds pull from registries", error = e),
-            }
+            ensure_bridge_gateway(gateway, port);
         }
-        std::thread::Builder::new().name("kiri-build-mirror".into()).spawn(move || serve(listener, me)).ok()?;
-        crate::diag::info!("image mirror for builds", port = port);
-        Some(MirrorListen { port, has_bridge })
-    });
+    }
 }
 
-/// buildkitd.toml lines: this mirror for every registry Kiri has images
+/// buildkitd.toml lines: this mirror for every registry Piri has images
 /// from (Docker Hub always), over plain HTTP.
 #[cfg(target_os = "linux")]
 fn mirror_host(networks: &super::network::Networks) -> String {
@@ -184,7 +206,7 @@ struct Table {
 }
 
 /// The table for `registry`, made if it isn't there yet: BuildKit refuses a
-/// buildkitd.toml that names one twice, and Kiri's own mirror, daemon.json's
+/// buildkitd.toml that names one twice, and Piri's own mirror, daemon.json's
 /// mirrors and its insecure hosts may all cover the same one.
 fn table<'a>(tables: &'a mut Vec<(String, Table)>, registry: &str) -> &'a mut Table {
     let i = match tables.iter().position(|(r, _)| r == registry) {
@@ -309,8 +331,13 @@ fn format_tables(tables: &[(String, Table)]) -> String {
 /// to start.
 pub fn upload_endpoint(engine: &Engine, host_net: bool) -> Option<String> {
     let listen = LISTENING.get().copied().flatten()?;
-    if cfg!(target_os = "linux") && !host_net && !listen.has_bridge {
-        return None;
+    #[cfg(target_os = "linux")]
+    if !host_net {
+        let gateway = bridge_gateway(&engine.lock_net())?;
+        if !ensure_bridge_gateway(gateway, listen.port) {
+            return None;
+        }
+        return Some(format!("{}:{}", super::network::ip_str(gateway), listen.port));
     }
     let addr = if cfg!(target_os = "linux") && host_net { "127.0.0.1".to_owned() } else { mirror_host(&engine.lock_net()) };
     Some(format!("{addr}:{}", listen.port))
@@ -342,7 +369,7 @@ pub fn config_for(engine: &Engine, c: &kiri_image::RegistryConfig, names: &[Stri
 
 /// daemon.json's part of buildkitd.toml, so a build reaches each registry
 /// the way a pull does. Its Docker Hub mirrors (the usable ones:
-/// `RegistryConfig::mirror_allowed`) come after Kiri's own mirror, which
+/// `RegistryConfig::mirror_allowed`) come after Piri's own mirror, which
 /// serves images built or loaded here and answers 404 for everything else.
 ///
 /// BuildKit (util/resolver) reads `http` and `insecure` together: both set
@@ -561,10 +588,12 @@ fn find_load_slot(nonce: &str) -> Option<Arc<LoadSlot>> {
     LOADS.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(nonce).cloned()
 }
 
-fn serve(listener: TcpListener, engine: Weak<Engine>) {
+fn serve(listener: TcpListener) {
     for conn in listener.incoming() {
         let Ok(conn) = conn else { continue };
-        let Some(engine) = engine.upgrade() else { return };
+        let Some(engine) = CURRENT_ENGINE.lock().unwrap_or_else(|e| e.into_inner()).upgrade() else {
+            continue;
+        };
         if ACTIVE_WORKERS
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < MAX_MIRROR_WORKERS).then_some(n + 1))
             .is_err()
@@ -820,7 +849,7 @@ fn handle_load<R: BufRead, W: Write>(
     };
     let base = format!("/v2/load/{}/image", slot.nonce);
 
-    // HEAD /blobs/<digest>: dedup check for blobs already in Kiri's store.
+    // HEAD /blobs/<digest>: dedup check for blobs already in Piri's store.
     if method == "HEAD" && let Some(digest) = sub.strip_prefix("blobs/") {
         let Ok(hex) = kiri_image::store::digest_hex(digest) else {
             head(w, "400 Bad Request", "", 0)?;
@@ -984,7 +1013,7 @@ fn handle_load<R: BufRead, W: Write>(
         return w.flush();
     }
 
-    // PUT /manifests/<ref>: commit image(s) into Kiri's store.
+    // PUT /manifests/<ref>: commit image(s) into Piri's store.
     if method == "PUT" && let Some(reference) = sub.strip_prefix("manifests/") && !reference.contains('/') {
         send_continue(w)?;
         let mut body = Vec::new();
@@ -1156,7 +1185,7 @@ fn stored_manifest(store: &kiri_image::Store, digest: &str) -> Option<(Vec<u8>, 
     })
 }
 
-/// An image's manifest as Kiri serves it, and its digest.
+/// An image's manifest as Piri serves it, and its digest.
 fn manifest(store: &kiri_image::Store, i: &Image) -> Option<(Vec<u8>, String)> {
     let config_size = std::fs::metadata(store.blob_path(&i.config_digest).ok()?).ok()?.len();
     let m = json!({
@@ -1187,7 +1216,7 @@ fn parse(path: &str, token: &str) -> Option<(String, String, bool, String)> {
 /// registry has (built, loaded, committed: its digest is its config's), which
 /// is the one thing a build cannot get anywhere else. An image a registry
 /// published is left to that registry, which knows every platform of the tag;
-/// answering with the one platform Kiri pulled would hide the rest.
+/// answering with the one platform Piri pulled would hide the rest.
 fn serve_tag(i: &Image) -> bool {
     i.repo_digest().is_none()
 }
@@ -1215,7 +1244,7 @@ fn lookup(store: &kiri_image::Store, path: &str, token: &str) -> Option<Found> {
             // Serve the exact raw manifest or multi-arch index bytes saved
             // during `docker pull` when an image in this repository owns that
             // digest, so digest-pinned builds (`FROM repo:tag@sha256:…` or
-            // `FROM repo@sha256:…`) verify cleanly from Kiri's store (#288, #330).
+            // `FROM repo@sha256:…`) verify cleanly from Piri's store (#288, #330).
             if raw_pin.is_some()
                 && let Some((b, mt)) = stored_manifest(store, &reference)
             {
@@ -1227,7 +1256,7 @@ fn lookup(store: &kiri_image::Store, path: &str, token: &str) -> Option<Found> {
                 .map(|(b, d)| Found::Manifest(b, OCI_MANIFEST.to_owned(), d));
         }
         let wanted = Reference::parse(&format!("{registry}/{repo}:{reference}")).ok()?.short();
-        // A tag a registry published is the registry's to answer: Kiri holds
+        // A tag a registry published is the registry's to answer: Piri holds
         // the one platform it pulled, and serving that says the tag has no
         // other, so a build for another platform takes these binaries and
         // fails on them (issue #57). 404 here makes the builder skip this
@@ -1706,5 +1735,49 @@ mod tests {
 
         drop(engine);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn upload_endpoint_follows_settled_bridge_gateway_and_serves_current_engine() {
+        let p = init_listener().expect("loopback mirror listener");
+        assert_eq!(port(), Some(p));
+
+        for step in 0..2 {
+            let dir = std::env::temp_dir().join(format!("kiri-mirror-rebind-{}-{step}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let store = kiri_image::Store::open(&dir).unwrap();
+            let engine = Engine::boot(store).unwrap();
+            start(&engine);
+
+            let mut conn = TcpStream::connect(("127.0.0.1", p)).unwrap();
+            conn.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            conn.write_all(b"GET /v2/ HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+            let mut resp = String::new();
+            conn.read_to_string(&mut resp).unwrap();
+            assert!(resp.starts_with("HTTP/1.1 200 OK"), "step {step}: {resp}");
+
+            let host_ep = upload_endpoint(&engine, true).expect("host-net upload endpoint");
+            if cfg!(target_os = "linux") {
+                assert_eq!(host_ep, format!("127.0.0.1:{p}"));
+            } else {
+                assert_eq!(host_ep, format!("{}:{p}", super::super::ports::HOST_ADDR));
+            }
+
+            #[cfg(target_os = "linux")]
+            {
+                let initial_gw = bridge_gateway(&engine.lock_net()).expect("initial bridge gateway");
+                let ep1 = upload_endpoint(&engine, false).expect("initial bridge endpoint");
+                assert_eq!(ep1, format!("{}:{p}", super::super::network::ip_str(initial_gw)));
+                let settled_gw = if initial_gw == [172, 29, 0, 1] { [172, 30, 0, 1] } else { [172, 29, 0, 1] };
+                if let Some(net) = engine.lock_net().find_mut("bridge") {
+                    net.gateway = settled_gw;
+                }
+                let ep2 = upload_endpoint(&engine, false).expect("settled bridge endpoint");
+                assert_eq!(ep2, format!("{}:{p}", super::super::network::ip_str(settled_gw)));
+            }
+
+            drop(engine);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

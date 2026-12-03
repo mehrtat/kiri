@@ -1,4 +1,4 @@
-//! Settings → Storage on a Mac and a Linux host: where Kiri keeps its
+//! Settings → Storage on a Mac and a Linux host: where Piri keeps its
 //! images, containers and volumes, and moving them to another folder (an
 //! external drive, say). Windows moves its WSL distro instead
 //! (crates/kiri-win/src/storage.rs).
@@ -15,7 +15,7 @@
 //! 3. The copy is renamed into place and the marker written
 //!    (kiri_image::storage::MARKER).
 //! 4. `~/.kiri/storage.json` is written: the commit point. Up to here any
-//!    failure removes what was made and Kiri carries on where it was.
+//!    failure removes what was made and Piri carries on where it was.
 //! 5. The daemon starts itself again on the new folder and starts the
 //!    containers that ran. The old folder is kept until Remove old data.
 //!
@@ -49,15 +49,15 @@ const AGENT_DATA: &str = "/var/lib/kiri";
 
 /// The staging folder of a move, inside the folder moved to.
 const MOVING: &str = ".kiri-moving";
-/// Kiri data that was in the folder moved to, set aside until the commit.
+/// Piri data that was in the folder moved to, set aside until the commit.
 const REPLACED: &str = ".kiri-replaced";
-/// What a folder may hold besides Kiri's data and still count as empty.
+/// What a folder may hold besides Piri's data and still count as empty.
 const IGNORED: &[&str] = &[".DS_Store", "lost+found", MOVING, REPLACED, MARKER];
 /// Set on the daemon a move starts again: the containers to start.
 const RESTART_ENV: &str = "KIRI_STORAGE_RESTART";
 
 /// What other requests get while the data moves.
-const MOVING_TEXT: &str = "Kiri is moving its data to another folder: try again when Settings → Storage says it's done";
+const MOVING_TEXT: &str = "Piri is moving its data to another folder: try again when Settings → Storage says it's done";
 
 /// The agent's folder on this system, if it has one apart from the data
 /// folder.
@@ -99,7 +99,7 @@ pub fn parts(current: &Path, target: &Path, default: &Path, agent: Option<&Path>
 }
 
 /// A folder that passed [`check`]: what the data needs there, what is
-/// free, and whether Kiri data already there is replaced.
+/// free, and whether Piri data already there is replaced.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Checked {
     pub needed: u64,
@@ -125,7 +125,7 @@ fn headroom(bytes: u64) -> u64 {
 }
 
 /// Whether the folders can take the data: full paths, apart from where
-/// the data is now, empty (or holding Kiri data from before), writable,
+/// the data is now, empty (or holding Piri data from before), writable,
 /// not FAT or exFAT, with room for what the data takes plus a margin.
 #[cfg(test)]
 pub fn check(parts: &[Part]) -> Result<Checked, String> {
@@ -147,13 +147,13 @@ pub fn check_with(parts: &[Part], copy: bool) -> Result<Checked, String> {
         for q in parts {
             let (from, dest) = (real(&q.from), real(to));
             if from == dest {
-                return Err(format!("Kiri's data is already in {}", to.display()));
+                return Err(format!("Piri's data is already in {}", to.display()));
             }
             if dest.starts_with(&from) {
-                return Err(format!("{} is inside Kiri's data folder {}: choose a folder outside it", to.display(), q.from.display()));
+                return Err(format!("{} is inside Piri's data folder {}: choose a folder outside it", to.display(), q.from.display()));
             }
             if from.starts_with(&dest) {
-                return Err(format!("Kiri's data folder {} is inside {}: choose another folder", q.from.display(), to.display()));
+                return Err(format!("Piri's data folder {} is inside {}: choose another folder", q.from.display(), to.display()));
             }
         }
         if to.symlink_metadata().is_ok() {
@@ -167,16 +167,16 @@ pub fn check_with(parts: &[Part], copy: bool) -> Result<Checked, String> {
             if chosen::has_marker(to) {
                 replaces |= others;
             } else if others {
-                return Err(format!("{} isn't empty and doesn't hold Kiri's data: choose an empty folder, or make a new one", to.display()));
+                return Err(format!("{} isn't empty and doesn't hold Piri's data: choose an empty folder, or make a new one", to.display()));
             }
         }
         let near = treecopy::existing_ancestor(to).ok_or_else(|| format!("{} isn't on any disk", to.display()))?;
         let fs = treecopy::fs_name(near).map_err(|e| format!("{}: {e}", near.display()))?;
         if treecopy::refused_fs(&fs) {
             let name = if fs == "exfat" { "exFAT" } else { "FAT" };
-            return Err(format!("{} is on a {name} drive, which can't hold Kiri's data (no sparse files, owners or links): choose a folder on another drive", to.display()));
+            return Err(format!("{} is on a {name} drive, which can't hold Piri's data (no sparse files, owners or links): choose a folder on another drive", to.display()));
         }
-        treecopy::probe_writable(near).map_err(|e| format!("Kiri can't write in {}: {e}", near.display()))?;
+        treecopy::probe_writable(near).map_err(|e| format!("Piri can't write in {}: {e}", near.display()))?;
         let bytes = if copy { treecopy::allocated(&p.from, &p.skip) } else { 0 };
         let dev = treecopy::device(near).map_err(|e| format!("{}: {e}", near.display()))?;
         match needs.iter_mut().find(|(d, _, _)| *d == dev) {
@@ -189,7 +189,7 @@ pub fn check_with(parts: &[Part], copy: bool) -> Result<Checked, String> {
         let want = bytes + headroom(*bytes);
         let have = treecopy::free_space(near).map_err(|e| format!("{}: {e}", near.display()))?;
         if have < want {
-            return Err(format!("{} has {} free, and Kiri's data needs {} there", near.display(), size(have), size(want)));
+            return Err(format!("{} has {} free, and Piri's data needs {} there", near.display(), size(have), size(want)));
         }
         needed += want;
         free = free.min(have);
@@ -213,9 +213,9 @@ struct Placed {
 /// Steps 2 to 4 of a move: each part copied into `<to>/.kiri-moving` and
 /// checked, put in place with the marker, then `choice` written to
 /// `config`, the commit. A failure before the commit undoes everything:
-/// what was copied goes, Kiri data that was in the way comes back, and
+/// what was copied goes, Piri data that was in the way comes back, and
 /// the folders the data is in now are as they were (apart from the marker,
-/// which says they hold Kiri data). `step` hears each step's bytes; an
+/// which says they hold Piri data). `step` hears each step's bytes; an
 /// error from it stops the move.
 pub fn migrate(parts: &[Part], config: &Path, choice: &Choice, step: &mut dyn FnMut(&'static str, u64) -> io::Result<()>) -> io::Result<()> {
     let parts: Vec<&Part> = parts.iter().filter(|p| p.from.is_dir()).collect();
@@ -223,7 +223,7 @@ pub fn migrate(parts: &[Part], config: &Path, choice: &Choice, step: &mut dyn Fn
     let mut placed: Vec<Placed> = Vec::new();
     let result = (|| -> io::Result<()> {
         for p in &parts {
-            // Recognisable as Kiri's later: the old folder is a valid
+            // Recognisable as Piri's later: the old folder is a valid
             // target for a move back.
             chosen::write_marker(&p.from)?;
             std::fs::create_dir_all(&p.to)?;
@@ -265,7 +265,7 @@ pub fn migrate(parts: &[Part], config: &Path, choice: &Choice, step: &mut dyn Fn
 
 /// Switches `config` to an empty store in `parts` (`Start fresh`): marks
 /// the old folders so Remove old data works, prepares empty target folders
-/// with the marker (setting aside any prior Kiri data until commit), and
+/// with the marker (setting aside any prior Piri data until commit), and
 /// commits `choice` atomically. A failure before commit restores everything.
 pub fn migrate_fresh(parts: &[Part], config: &Path, choice: &Choice, step: &mut dyn FnMut(&'static str, u64) -> io::Result<()>) -> io::Result<()> {
     let made: Vec<bool> = parts.iter().map(|p| !p.to.exists()).collect();
@@ -316,7 +316,7 @@ pub fn migrate_fresh(parts: &[Part], config: &Path, choice: &Choice, step: &mut 
     }
 }
 
-/// Renames a part's copy into place: what was there (Kiri data from
+/// Renames a part's copy into place: what was there (Piri data from
 /// before) into `.kiri-replaced`, then the copy, then the marker.
 fn place(p: &Part) -> io::Result<Placed> {
     let staging = p.to.join(MOVING);
@@ -374,7 +374,7 @@ struct Moving {
     phase: &'static str,
     done: u64,
     total: u64,
-    /// Why the last move failed; Kiri stayed where it was.
+    /// Why the last move failed; Piri stayed where it was.
     error: Option<String>,
 }
 
@@ -497,6 +497,12 @@ fn effective_vm_in_use(
     (Some(raw.saturating_add(overhead)), clamped_update)
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn statvfs_bytes_from_counts(blocks: u64, bfree: u64, frsize: u64, bsize: u64) -> (u64, u64) {
+    let unit = if frsize > 0 { frsize } else { bsize };
+    (blocks.saturating_sub(bfree).saturating_mul(unit), blocks.saturating_mul(unit))
+}
+
 #[cfg(target_os = "linux")]
 fn statvfs_usage(path: &Path) -> Option<(u64, u64)> {
     use std::os::unix::ffi::OsStrExt;
@@ -506,10 +512,7 @@ fn statvfs_usage(path: &Path) -> Option<(u64, u64)> {
     if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
         return None;
     }
-    let frsize = if s.f_frsize > 0 { s.f_frsize as u64 } else { s.f_bsize as u64 };
-    let blocks = s.f_blocks as u64;
-    let bfree = s.f_bfree as u64;
-    Some((blocks.saturating_sub(bfree).saturating_mul(frsize), blocks.saturating_mul(frsize)))
+    Some(statvfs_bytes_from_counts(s.f_blocks as u64, s.f_bfree as u64, s.f_frsize as u64, s.f_bsize as u64))
 }
 
 #[derive(Default)]
@@ -700,6 +703,21 @@ pub fn reclaim(engine: &Engine) -> Result<Value, Error> {
 /// `POST /kiri/storage/reclaim` on native Linux: no VM disk image to trim.
 #[cfg(not(target_os = "macos"))]
 pub fn reclaim(_engine: &Engine) -> Result<Value, Error> {
+    #[cfg(target_os = "linux")]
+    let wsl = super::rofs::is_wsl();
+    #[cfg(not(target_os = "linux"))]
+    let wsl = false;
+    native_reclaim(wsl)
+}
+
+#[cfg(any(test, not(target_os = "macos")))]
+const WSL_RECLAIM_CONFLICT: &str = "To reclaim disk space on Windows, open Piri and choose Settings -> Storage -> Compact disk.";
+
+#[cfg(any(test, not(target_os = "macos")))]
+fn native_reclaim(wsl: bool) -> Result<Value, Error> {
+    if wsl {
+        return Err(Error::Conflict(WSL_RECLAIM_CONFLICT.into()));
+    }
     Ok(json!({
         "before": 0,
         "after": 0,
@@ -715,7 +733,7 @@ pub fn reclaim(_engine: &Engine) -> Result<Value, Error> {
 /// parts moving there would copy.
 fn plan(root: &Path, requested: Option<&str>) -> Result<(PathBuf, Vec<Part>), Error> {
     if let Some(dir) = std::env::var_os("KIRI_DATA_DIR") {
-        return Err(Error::Conflict(format!("KIRI_DATA_DIR sets Kiri's data folder ({}): change it there", Path::new(&dir).display())));
+        return Err(Error::Conflict(format!("KIRI_DATA_DIR sets Piri's data folder ({}): change it there", Path::new(&dir).display())));
     }
     let default = kiri_image::Store::os_default_root()?;
     let target: PathBuf = match requested.map(str::trim).filter(|s| !s.is_empty()) {
@@ -723,7 +741,7 @@ fn plan(root: &Path, requested: Option<&str>) -> Result<(PathBuf, Vec<Part>), Er
         None => default.clone(),
     };
     if target == root {
-        return Err(Error::BadRequest(format!("Kiri's data is already in {}", root.display())));
+        return Err(Error::BadRequest(format!("Piri's data is already in {}", root.display())));
     }
     let parts = parts(root, &target, &default, agent_default());
     Ok((target, parts))
@@ -763,7 +781,7 @@ fn start_to(requested: Option<&str>, fresh: bool, engine: &Arc<Engine>) -> Resul
     let (target, parts) = plan(&root, requested)?;
     check_with(&parts, !fresh).map_err(Error::BadRequest)?;
     if ACTIVE.swap(true, Ordering::SeqCst) {
-        return Err(Error::Conflict("Kiri's data is moving already".into()));
+        return Err(Error::Conflict("Piri's data is moving already".into()));
     }
     let total = if fresh { 0 } else { parts.iter().map(|p| treecopy::allocated(&p.from, &p.skip)).sum() };
     *moving_state() = Moving { to: Some(target.clone()), phase: "stopping", done: 0, total, error: None };
@@ -774,9 +792,9 @@ fn start_to(requested: Option<&str>, fresh: bool, engine: &Arc<Engine>) -> Resul
 }
 
 fn run_move(engine: &Engine, root: &Path, target: &Path, parts: &[Part], fresh: bool) {
-    crate::diag::info!("moving Kiri's data", from = root.display(), to = target.display(), fresh = fresh);
+    crate::diag::info!("moving Piri's data", from = root.display(), to = target.display(), fresh = fresh);
     let fail = |e: String, resume: Option<(Vec<String>, bool)>| {
-        crate::diag::error!("Kiri's data did not move; it stays where it was", to = target.display(), error = &e);
+        crate::diag::error!("Piri's data did not move; it stays where it was", to = target.display(), error = &e);
         {
             let mut m = moving_state();
             m.to = None;
@@ -822,7 +840,7 @@ fn run_move(engine: &Engine, root: &Path, target: &Path, parts: &[Part], fresh: 
     }
     moving_state().phase = "restarting";
     let restart_ids = if fresh { Vec::new() } else { running };
-    crate::diag::info!("Kiri's data moved; the engine starts again on it", to = target.display(), containers = restart_ids.len());
+    crate::diag::info!("Piri's data moved; the engine starts again on it", to = target.display(), containers = restart_ids.len());
     after_commit(root);
     let e = restart(&restart_ids);
     crate::diag::error!("the engine did not start again after the move; it exits for launchd or systemd to start it", error = e);
@@ -832,7 +850,7 @@ fn run_move(engine: &Engine, root: &Path, target: &Path, parts: &[Part], fresh: 
 /// After the commit, before the restart: what still points into the old
 /// folder.
 fn after_commit(old: &Path) {
-    // Kiri Lite's docker link and plugin folder are in the data folder.
+    // Piri Lite's docker link and plugin folder are in the data folder.
     #[cfg(target_os = "macos")]
     if let Err(e) = crate::setup::relink_cli(old) {
         crate::diag::warn!("docker's links into the data folder were not updated", error = e);
@@ -913,7 +931,7 @@ fn restart(running: &[String]) -> io::Error {
 pub fn after_restart(engine: &Arc<Engine>) {
     let Ok(list) = std::env::var(RESTART_ENV) else { return };
     let ids: Vec<String> = list.split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect();
-    crate::diag::info!("Kiri's data is in its new folder", folder = engine.store.root().display(), containers = ids.len());
+    crate::diag::info!("Piri's data is in its new folder", folder = engine.store.root().display(), containers = ids.len());
     if !ids.is_empty() {
         let engine = engine.clone();
         std::thread::spawn(move || engine.start_again(&ids));
@@ -944,13 +962,13 @@ pub fn remove_old(engine: &Engine) -> Result<Value, Error> {
 fn remove_old_folder(old: &Path, root: &Path) -> Result<(), String> {
     let (o, r) = (real(old), real(root));
     if o == r || o.starts_with(&r) || r.starts_with(&o) {
-        return Err(format!("{} holds Kiri's data now", old.display()));
+        return Err(format!("{} holds Piri's data now", old.display()));
     }
     if !old.exists() {
         return Ok(());
     }
     if !chosen::has_marker(old) {
-        return Err(format!("{} doesn't look like Kiri's old data; remove it yourself if you're sure", old.display()));
+        return Err(format!("{} doesn't look like Piri's old data; remove it yourself if you're sure", old.display()));
     }
     std::fs::remove_dir_all(old).map_err(|e| format!("{}: {e}", old.display()))
 }
@@ -1103,7 +1121,7 @@ mod tests {
         let root = d.join("kiri");
         data(&root);
         let e = check(&one(&root, &root.join("vm/elsewhere"))).unwrap_err();
-        assert!(e.contains("is inside Kiri's data folder"), "{e}");
+        assert!(e.contains("is inside Piri's data folder"), "{e}");
         let e = check(&one(&root, &d)).unwrap_err();
         assert!(e.contains("is inside"), "{e}");
         let e = check(&one(&root, &root)).unwrap_err();
@@ -1126,7 +1144,7 @@ mod tests {
         std::fs::create_dir_all(&empty).unwrap();
         std::fs::write(empty.join(".DS_Store"), b"").unwrap();
         assert!(!check(&one(&root, &empty)).unwrap().replaces);
-        // Kiri data from before (the marker): replaced, and said so.
+        // Piri data from before (the marker): replaced, and said so.
         let before = d.join("before");
         data(&before);
         chosen::write_marker(&before).unwrap();
@@ -1182,7 +1200,7 @@ mod tests {
     }
 
     /// A commit that fails (storage.json can't be written) undoes the
-    /// placing too: Kiri data that was in the folder comes back.
+    /// placing too: Piri data that was in the folder comes back.
     #[test]
     fn a_failed_commit_puts_back_what_was_there() {
         let d = scratch("commit");
@@ -1198,7 +1216,7 @@ mod tests {
         assert!(migrate(&one(&root, &target), &config, &choice, &mut |_, _| Ok(())).is_err());
         assert_eq!(std::fs::read(target.join("images.json")).unwrap(), b"[\"old\"]");
         assert!(!target.join("vm").exists() && !target.join(REPLACED).exists() && !target.join(MOVING).exists());
-        assert!(chosen::has_marker(&target), "it held Kiri data before, and still does");
+        assert!(chosen::has_marker(&target), "it held Piri data before, and still does");
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1241,7 +1259,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// Starting fresh in a folder that holds earlier Kiri data sets that data
+    /// Starting fresh in a folder that holds earlier Piri data sets that data
     /// aside; when setting one entry aside fails, the ones already set aside
     /// come back.
     #[test]
@@ -1400,5 +1418,102 @@ mod tests {
         // Online-grown un-resized disk (`logical >> capacity`) caps static overhead safely.
         assert!(max_ext4_overhead(256 << 30, 64 << 30) <= (4 << 30) + (512 << 20));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn statvfs_usage_counts_bfree_not_bavail_root_reserve() {
+        // 1 TiB sparse WSL ext4.vhdx with 5% root-reserved blocks (~51.2 GiB):
+        // bfree excludes only truly allocated blocks, whereas bavail also subtracts
+        // root's reserve (#190).
+        let blocks = 268_435_456u64; // 1 TiB in 4 KiB blocks
+        let used_blocks = 1_048_576u64; // 4 GiB actually used
+        let bfree = blocks - used_blocks;
+        let _bavail = bfree - (blocks / 20); // ~51.2 GiB lower than bfree
+        let (in_use, capacity) = statvfs_bytes_from_counts(blocks, bfree, 4096, 4096);
+        assert_eq!(in_use, 4 << 30);
+        assert_eq!(capacity, 1 << 40);
+        // Falls back to f_bsize when f_frsize is 0.
+        assert_eq!(statvfs_bytes_from_counts(1000, 750, 0, 4096), (250 * 4096, 1000 * 4096));
+    }
+}
+
+#[cfg(test)]
+mod reclaim_regression_1139 {
+    use super::*;
+
+    #[test]
+    fn wsl_reclaim_requires_windows_ui_while_native_linux_succeeds() {
+        let err = native_reclaim(true).unwrap_err();
+        assert!(matches!(
+            err,
+            Error::Conflict(ref message)
+                if message == WSL_RECLAIM_CONFLICT && message.is_ascii()
+        ));
+        let native = native_reclaim(false).unwrap();
+        assert_eq!(native["native"], true);
+        assert!(native["message"].as_str().unwrap().contains("Native Linux"));
+    }
+
+    #[test]
+    fn http_api_and_cli_reclaim_surface_409_guidance_on_wsl_and_200_on_native_linux() {
+        use std::io::Write as _;
+        use std::os::unix::net::UnixListener;
+
+        let dir = std::env::temp_dir().join(format!(
+            "kiri-reclaim-api-{}-{}",
+            std::process::id(),
+            super::super::engine::random_hex(6)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("docker.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+
+        let server = std::thread::spawn(move || {
+            let responses = [
+                native_reclaim(true),
+                native_reclaim(true),
+                native_reclaim(false),
+                native_reclaim(false),
+                Ok(json!({
+                    "before": 29_400_000_000u64,
+                    "after": 17_300_000_000u64,
+                    "reclaimed": 12_100_000_000u64,
+                    "in_use": 17_300_000_000u64,
+                    "reclaimable": 0u64,
+                    "elapsed_ms": 800u64,
+                })),
+            ];
+            for expected in responses {
+                let (stream, _) = listener.accept().unwrap();
+                let mut w = stream.try_clone().unwrap();
+                let mut r = BufReader::new(stream);
+                let req = http::read_request_with_timeout(&mut r, http::HEADER_TIMEOUT, |_, _| false)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!((req.method.as_str(), req.path.as_str()), ("POST", "/kiri/storage/reclaim"));
+                crate::daemon::api::reply(&mut w, expected, 200).unwrap();
+                let _ = w.flush();
+            }
+        });
+
+        let wsl_http = crate::client::request_to(&sock, "POST", "/kiri/storage/reclaim", None).unwrap();
+        assert_eq!(wsl_http.status, 409);
+        assert_eq!(wsl_http.error(), WSL_RECLAIM_CONFLICT);
+
+        let wsl_cli = crate::storage_cli::reclaim_at(&sock, "host").unwrap_err();
+        assert_eq!(wsl_cli.to_string(), WSL_RECLAIM_CONFLICT);
+
+        let linux_http = crate::client::request_to(&sock, "POST", "/kiri/storage/reclaim", None).unwrap();
+        assert_eq!(linux_http.status, 200);
+        assert_eq!(linux_http.json()["native"], true);
+
+        let linux_cli = crate::storage_cli::reclaim_at(&sock, "host").unwrap();
+        assert!(linux_cli.contains("Native Linux uses the host filesystem directly"), "{linux_cli}");
+
+        let mac_cli = crate::storage_cli::reclaim_at(&sock, "macOS").unwrap();
+        assert!(mac_cli.contains("Reclaimed 12.1 GB in 0.8 s"), "{mac_cli}");
+
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

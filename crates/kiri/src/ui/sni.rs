@@ -4,7 +4,7 @@
 //!
 //! The menu matches the Mac menu bar item and the Windows tray: the engine's
 //! state, up to 12 running containers (clicking one opens its page in the
-//! window), Open Kiri, Start, Stop and Quit Kiri.
+//! window), Open Piri, Start, Stop and Quit Piri.
 //!
 //! `org.kde.StatusNotifierWatcher` is watched on the session bus:
 //! [`tray_available`] is true only once the watcher has accepted the item,
@@ -209,7 +209,7 @@ thread_local! {
 }
 
 /// Whether a `StatusNotifierWatcher` currently owns the bus name and accepted
-/// Kiri's tray item. Only then does closing the window hide or release its
+/// Piri's tray item. Only then does closing the window hide or release its
 /// page instead of quitting `kiri ui`.
 pub(super) fn tray_available() -> bool {
     AVAILABLE.load(Ordering::SeqCst)
@@ -471,7 +471,7 @@ fn menu_entries(state: &MenuState, lang: &str) -> (Vec<MenuEntry>, Vec<String>) 
     let mut items = vec![
         MenuEntry::Item {
             id: ID_STATE,
-            label: trf("Kiri: {state}", &[("state", &tr(state.vm))]),
+            label: trf("Piri: {state}", &[("state", &tr(state.vm))]),
             enabled: false,
         },
         MenuEntry::Separator { id: ID_SEP_TOP },
@@ -505,11 +505,11 @@ fn menu_entries(state: &MenuState, lang: &str) -> (Vec<MenuEntry>, Vec<String>) 
     }
     items.extend([
         MenuEntry::Separator { id: ID_SEP_MID },
-        MenuEntry::Item { id: ID_OPEN, label: tr("Open Kiri"), enabled: true },
+        MenuEntry::Item { id: ID_OPEN, label: tr("Open Piri"), enabled: true },
         MenuEntry::Item { id: ID_START, label: tr("Start"), enabled: true },
         MenuEntry::Item { id: ID_STOP, label: tr("Stop"), enabled: true },
         MenuEntry::Separator { id: ID_SEP_BOT },
-        MenuEntry::Item { id: ID_QUIT, label: tr("Quit Kiri"), enabled: true },
+        MenuEntry::Item { id: ID_QUIT, label: tr("Quit Piri"), enabled: true },
     ]);
     (items, shown)
 }
@@ -786,15 +786,15 @@ mod tests {
         assert_eq!(
             entries,
             vec![
-                MenuEntry::Item { id: ID_STATE, label: "Kiri: Stopped".into(), enabled: false },
+                MenuEntry::Item { id: ID_STATE, label: "Piri: Stopped".into(), enabled: false },
                 MenuEntry::Separator { id: ID_SEP_TOP },
                 MenuEntry::Item { id: ID_EMPTY, label: "No containers running".into(), enabled: false },
                 MenuEntry::Separator { id: ID_SEP_MID },
-                MenuEntry::Item { id: ID_OPEN, label: "Open Kiri".into(), enabled: true },
+                MenuEntry::Item { id: ID_OPEN, label: "Open Piri".into(), enabled: true },
                 MenuEntry::Item { id: ID_START, label: "Start".into(), enabled: true },
                 MenuEntry::Item { id: ID_STOP, label: "Stop".into(), enabled: true },
                 MenuEntry::Separator { id: ID_SEP_BOT },
-                MenuEntry::Item { id: ID_QUIT, label: "Quit Kiri".into(), enabled: true },
+                MenuEntry::Item { id: ID_QUIT, label: "Quit Piri".into(), enabled: true },
             ]
         );
 

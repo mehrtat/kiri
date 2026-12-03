@@ -253,7 +253,10 @@ pub fn terminal(name: &str) -> io::Result<()> {
 fn linux_terminal(file: &std::path::Path) -> io::Result<()> {
     let tries: [(&str, &[&str]); 5] = [("x-terminal-emulator", &["-e"]), ("ptyxis", &["--new-window", "--"]), ("gnome-terminal", &["--"]), ("konsole", &["-e"]), ("xterm", &["-e"])];
     for (app, args) in tries {
-        match std::process::Command::new(app).args(args).arg(file).spawn() {
+        let mut cmd = std::process::Command::new(app);
+        cmd.args(args).arg(file);
+        crate::fontconfig::restore_user_env(&mut cmd);
+        match cmd.spawn() {
             Ok(_) => return Ok(()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => return Err(e),
@@ -273,14 +276,14 @@ fn shown_path(name: &str, path: &str) -> io::Result<PathBuf> {
     #[cfg(target_os = "macos")]
     if !crate::daemon::nfs::is_mounted() {
         let dir = crate::daemon::nfs::mount_point().map_or_else(|_| "~/Kiri".into(), |d| d.display().to_string());
-        return Err(io::Error::other(format!("Container files show through {dir}, and the engine has nothing mounted there now. If {dir} has your own files in it, Kiri leaves them alone: move them and restart the engine.")));
+        return Err(io::Error::other(format!("Container files show through {dir}, and the engine has nothing mounted there now. If {dir} has your own files in it, Piri leaves them alone: move them and restart the engine.")));
     }
     host_path(name, path)
 }
 
 fn host_path(name: &str, path: &str) -> io::Result<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| io::Error::other("HOME is not set"))?;
-    let root = home.join(crate::flavor::APP.get()).join(name);
+    let root = home.join(crate::flavor::APP_DIR.get()).join(name);
     if name.is_empty() || name.contains('/') || name.starts_with('.') {
         return Err(io::Error::other("not a container name"));
     }

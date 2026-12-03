@@ -1,5 +1,5 @@
 //! The built-in terminal's shells on the Mac and Linux: each tab or pane is
-//! a shell on its own pseudo-terminal, in the home folder, with Kiri's
+//! a shell on its own pseudo-terminal, in the home folder, with Piri's
 //! tools first on the PATH. What goes to and from the page is in
 //! termwire.rs; Windows does the same with a ConPTY (kiri-win's term.rs).
 
@@ -118,7 +118,7 @@ fn end(s: &Session) {
 
 /// A program on its own pseudo-terminal, for a sign-in that wants one
 /// (weblogin.rs): what it prints, what to type to it, a way to stop it, and
-/// its exit code. Kiri's tools first on the PATH, as for a shell.
+/// its exit code. Piri's tools first on the PATH, as for a shell.
 pub fn captured(program: &Path, args: &[&str]) -> std::io::Result<super::weblogin::Run> {
     let (master, slave_path) = new_pty()?;
     let master = Arc::new(File::from(master));
@@ -131,6 +131,8 @@ pub fn captured(program: &Path, args: &[&str]) -> std::io::Result<super::weblogi
     let dirs = program.parent().map(Path::to_path_buf).into_iter().chain(tool_dirs()).chain(std::env::split_paths(&path));
     let path = std::env::join_paths(dirs).unwrap_or(path);
     cmd.env("PATH", path).env("TERM", "xterm-256color");
+    #[cfg(target_os = "linux")]
+    crate::fontconfig::restore_user_env(&mut cmd);
     if let Some(home) = std::env::var_os("HOME") {
         cmd.current_dir(home);
     }
@@ -260,16 +262,19 @@ fn executable(p: &Path) -> bool {
     std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
-/// Kiri's own tools, put first on the shell's PATH: `kiri`, `docker` and
-/// the rest of what Kiri installs, and the copies inside the app.
+/// Piri's own tools, put first on the shell's PATH: `kiri`, `docker` and
+/// the rest of what Piri installs, and the copies inside the app.
 fn tool_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(home) = std::env::var_os("HOME") {
         dirs.push(PathBuf::from(home).join(crate::flavor::STATE.get()).join("bin"));
     }
-    if let Some(exe_dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
+    if let Some(exe) = std::env::current_exe().ok().map(|e| e.canonicalize().unwrap_or(e))
+        && let Some(exe_dir) = exe.parent()
+    {
         dirs.push(exe_dir.join("../Resources/bin"));
-        dirs.push(exe_dir);
+        dirs.push(exe_dir.join("../libexec/kiri/bin"));
+        dirs.push(exe_dir.to_path_buf());
     }
     dirs.into_iter().filter(|d| d.is_dir()).filter_map(|d| std::fs::canonicalize(d).ok()).collect()
 }
@@ -366,7 +371,9 @@ fn open(id: &str, shell: &Path, cols: u16, rows: u16, emit: fn(String)) -> std::
     }
     let path = std::env::var_os("PATH").unwrap_or_default();
     let path = std::env::join_paths(tool_dirs().into_iter().chain(std::env::split_paths(&path))).unwrap_or(path);
-    cmd.env("PATH", path).env("TERM", "xterm-256color").env("COLORTERM", "truecolor").env("TERM_PROGRAM", "Kiri").env_remove("TERM_PROGRAM_VERSION");
+    cmd.env("PATH", path).env("TERM", "xterm-256color").env("COLORTERM", "truecolor").env("TERM_PROGRAM", "Piri").env_remove("TERM_PROGRAM_VERSION");
+    #[cfg(target_os = "linux")]
+    crate::fontconfig::restore_user_env(&mut cmd);
     if std::env::var_os("LANG").is_none() {
         cmd.env("LANG", "en_US.UTF-8");
     }
@@ -586,7 +593,7 @@ mod tests {
 
         handle("open", "t1", &serde_json::json!({"shell": "/bin/bash", "cols": 91, "rows": 17}), record);
         let typed = |s: &str| handle("input", "t1", &Value::String(termwire::b64(s.as_bytes())), record);
-        // A terminal of the size asked for, Kiri's tools on the PATH, and
+        // A terminal of the size asked for, Piri's tools on the PATH, and
         // the TERM programs expect.
         typed("stty size; echo \"T=$TERM\"; test -t 0 && echo IS-A-TTY; echo DONE$((40+2))\n");
         let (out, _) = output_until(&rx, "t1", "DONE42");
@@ -594,8 +601,17 @@ mod tests {
         assert!(out.contains("T=xterm-256color") && out.contains("IS-A-TTY"), "{out}");
 
         handle("resize", "t1", &serde_json::json!({"cols": 120, "rows": 30}), record);
-        typed("stty size; echo AGAIN$((1+1))\n");
-        let (out, _) = output_until(&rx, "t1", "AGAIN2");
+        // The resize reaches the terminal a moment after the call returns (longer on a busy
+        // machine): ask again until the shell reports the new size.
+        let mut out = String::new();
+        for n in 0..20 {
+            typed(&format!("stty size; echo AGAIN$(({n}+1))\n"));
+            out = output_until(&rx, "t1", &format!("AGAIN{}", n + 1)).0;
+            if out.contains("30 120") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
         assert!(out.contains("30 120"), "{out}");
 
         typed("exit 7\n");

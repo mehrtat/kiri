@@ -1,7 +1,7 @@
 //! Ensures `/etc/localtime` (and `/etc/timezone`) is a valid timezone file or
 //! symlink rather than missing or an empty directory (#938).
 //!
-//! Pre-0.3.0 Kiri WSL distros were built from Alpine minirootfs without
+//! Pre-0.3.0 Piri WSL distros were built from Alpine minirootfs without
 //! `tzdata`, so `/etc/localtime` did not exist and `-v /etc/localtime:...`
 //! created an empty directory there. On WSL startup and before host bind mounts
 //! of `/etc/localtime` or `/etc/timezone`, this module heals empty directories
@@ -569,6 +569,56 @@ mod tests {
         assert!(fs::symlink_metadata(&lt).unwrap().file_type().is_file());
         assert_valid_utc_tzif2(&fs::read(&lt).unwrap());
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn kiri_linux_script_populates_zoneinfo_and_valid_utc_tzif2() {
+        let script_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/kiri-linux.sh");
+        let script = fs::read_to_string(&script_path).expect("read scripts/kiri-linux.sh");
+        let func_start = script.find("write_utc_tzif() {").expect("write_utc_tzif in kiri-linux.sh");
+        let func_end = script[func_start..].find("\n}\n").expect("end of write_utc_tzif") + func_start + 3;
+        let tz_start = script.find("if [ -d /usr/share/zoneinfo ]; then").expect("zoneinfo block in kiri-linux.sh");
+        let tz_end = script[tz_start..].find("\ntar -C ").expect("tar line in kiri-linux.sh") + tz_start;
+        let snippet = format!(
+            "set -eu\n{}\n{}\n",
+            &script[func_start..func_end],
+            script[tz_start..tz_end]
+                .replace("if [ -d /usr/share/zoneinfo ]; then", "if [ -d \"$host_zinfo\" ]; then")
+                .replace("cp -a /usr/share/zoneinfo/.", "cp -a \"$host_zinfo\"/."),
+        );
+
+        // 1. Minimal build environment without host /usr/share/zoneinfo: synthesises RFC 8536 UTC TZif2.
+        let root = test_root("kiri-linux-minimal");
+        let status = std::process::Command::new("/bin/sh")
+            .args(["-c", &snippet])
+            .env("root", &root)
+            .env("host_zinfo", root.join("no-host-zoneinfo"))
+            .status()
+            .expect("run kiri-linux.sh timezone snippet");
+        assert!(status.success());
+        assert_valid_utc_tzif2(&fs::read(root.join("usr/share/zoneinfo/Etc/UTC")).unwrap());
+        assert_valid_utc_tzif2(&fs::read(root.join("usr/share/zoneinfo/UTC")).unwrap());
+        assert_eq!(fs::read_link(root.join("etc/localtime")).unwrap(), Path::new("/usr/share/zoneinfo/Etc/UTC"));
+        assert_eq!(fs::read_to_string(root.join("etc/timezone")).unwrap(), "Etc/UTC\n");
+        let _ = fs::remove_dir_all(&root);
+
+        // 2. Host with /usr/share/zoneinfo: copies zoneinfo tree and links /etc/localtime.
+        let root = test_root("kiri-linux-host-tz");
+        let host_zinfo = root.join("fake-host-zoneinfo");
+        fs::create_dir_all(host_zinfo.join("Europe")).unwrap();
+        fs::write(host_zinfo.join("Europe/London"), &UTC_TZIF2).unwrap();
+        let status = std::process::Command::new("/bin/sh")
+            .args(["-c", &snippet])
+            .env("root", &root)
+            .env("host_zinfo", &host_zinfo)
+            .status()
+            .expect("run kiri-linux.sh timezone snippet with host zoneinfo");
+        assert!(status.success());
+        assert_eq!(fs::read(root.join("usr/share/zoneinfo/Europe/London")).unwrap(), UTC_TZIF2);
+        assert_valid_utc_tzif2(&fs::read(root.join("usr/share/zoneinfo/Etc/UTC")).unwrap());
+        assert_eq!(fs::read_link(root.join("etc/localtime")).unwrap(), Path::new("/usr/share/zoneinfo/Etc/UTC"));
+        assert_eq!(fs::read_to_string(root.join("etc/timezone")).unwrap(), "Etc/UTC\n");
         let _ = fs::remove_dir_all(&root);
     }
 }

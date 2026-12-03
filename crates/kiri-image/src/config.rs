@@ -1,4 +1,4 @@
-//! What Kiri's daemon.json says about registries, with Docker's meaning for
+//! What Piri's daemon.json says about registries, with Docker's meaning for
 //! each key:
 //!
 //! - `insecure-registries`: hosts (`registry.lan:5000`) and networks

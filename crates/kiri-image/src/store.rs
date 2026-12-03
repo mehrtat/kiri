@@ -13,7 +13,7 @@
 //! file over it, so a reader sees the old index or the new one, never a mix.
 //! A change reads the index and writes it back with the lock held, so two
 //! pulls or builds finishing together cannot lose each other's image. An
-//! index that does not parse (written by an older Kiri, or damaged) is moved
+//! index that does not parse (written by an older Piri, or damaged) is moved
 //! aside as `images.json.corrupt-*` and what can be read from it is kept.
 
 use std::fs::{self, File};
@@ -124,7 +124,7 @@ impl Image {
 
     /// Every blob digest this image record owns in the store: its config,
     /// its layers, and (when pulled from a registry) its raw manifest and
-    /// multi-arch index blobs so Kiri's build mirror can serve exact
+    /// multi-arch index blobs so Piri's build mirror can serve exact
     /// digest-verified bytes.
     pub fn referenced_digests(&self) -> impl Iterator<Item = &str> {
         let manifest = (self.digest != self.config_digest).then_some(self.digest.as_str());
@@ -621,6 +621,7 @@ impl Store {
         if let Ok(h) = digest_hex(digest) {
             self.with_stamps(|s| s.remove(h));
         }
+        crate::compress::forget_gzip_meta(&self.root, &[digest.to_owned()]);
         let dropped = self.drop_images_naming(&[digest.to_owned()]).unwrap_or_default();
         log_error(&format!("removed damaged blob {digest} ({why}){}", dropped_text(&dropped)));
     }
@@ -742,6 +743,7 @@ impl Store {
                             self.remove_layer_tar(d);
                         }
                         self.with_stamps(|s| s.remove(hex));
+                        crate::compress::forget_gzip_meta(&self.root, &[d.to_owned()]);
                         bad.push(d.to_owned());
                     }
                 }
@@ -1095,6 +1097,7 @@ impl Store {
             }
         }
         self.forget_diff_ids(&deleted);
+        crate::compress::forget_gzip_meta(&self.root, &deleted);
     }
 
     /// Deletes the blob `digest` if no image uses it and nothing holds it,
@@ -1104,7 +1107,9 @@ impl Store {
         let _lock = self.lock_index()?;
         let images = self.read_locked()?;
         if !images.iter().any(|i| i.referenced_digests().any(|r| r == digest)) && self.remove_unpinned(digest) {
-            self.forget_diff_ids(&[digest.to_owned()]);
+            let deleted = [digest.to_owned()];
+            self.forget_diff_ids(&deleted);
+            crate::compress::forget_gzip_meta(&self.root, &deleted);
         }
         Ok(())
     }

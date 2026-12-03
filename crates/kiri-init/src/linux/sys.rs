@@ -414,7 +414,7 @@ pub fn format_readonly_storage_error(kind: ReadOnlyKind, wsl: bool, host_process
             ReadOnlyKind::ReadOnly => "is mounted read-only (emergency_ro)",
         };
         format!(
-            "Kiri's WSL2 disk (ext4.vhdx) {state} after an unclean shutdown or filesystem error. \
+            "Piri's WSL2 disk (ext4.vhdx) {state} after an unclean shutdown or filesystem error. \
              To recover: 1) run `wsl --shutdown` in PowerShell; \
              2) attach the disk bare with `wsl --mount <path>\\ext4.vhdx --vhd --bare` (default `%LOCALAPPDATA%\\Kiri\\wsl\\kiri\\ext4.vhdx`); \
              3) from another Linux distro in WSL, find the device with `lsblk` and run `sudo e2fsck -f -y -D /dev/<disk>`, then `wsl --unmount`; \
@@ -423,19 +423,19 @@ pub fn format_readonly_storage_error(kind: ReadOnlyKind, wsl: bool, host_process
     } else if host_process {
         match kind {
             ReadOnlyKind::EmergencyRo => {
-                "Kiri's container storage filesystem (/var/lib/kiri) was remounted read-only by Linux (emergency_ro) after a filesystem error: check `dmesg` and run `fsck` to repair the filesystem, then restart Kiri.".to_owned()
+                "Piri's container storage filesystem (/var/lib/kiri) was remounted read-only by Linux (emergency_ro) after a filesystem error: check `dmesg` and run `fsck` to repair the filesystem, then restart Piri.".to_owned()
             }
             ReadOnlyKind::ReadOnly => {
-                "Kiri's container storage filesystem (/var/lib/kiri) is mounted read-only: check `dmesg` and mount options, or run `fsck` to repair the filesystem, then restart Kiri.".to_owned()
+                "Piri's container storage filesystem (/var/lib/kiri) is mounted read-only: check `dmesg` and mount options, or run `fsck` to repair the filesystem, then restart Piri.".to_owned()
             }
         }
     } else {
         match kind {
             ReadOnlyKind::EmergencyRo => {
-                "Kiri's container storage filesystem (/var/lib/kiri) was remounted read-only by Linux (emergency_ro) after a filesystem error: check `dmesg`, restart Kiri, or run `fsck` on the VM data disk.".to_owned()
+                "Piri's container storage filesystem (/var/lib/kiri) was remounted read-only by Linux (emergency_ro) after a filesystem error: check `dmesg`, restart Piri, or run `fsck` on the VM data disk.".to_owned()
             }
             ReadOnlyKind::ReadOnly => {
-                "Kiri's container storage filesystem (/var/lib/kiri) is mounted read-only: check `dmesg`, restart Kiri, or run `fsck` on the VM data disk.".to_owned()
+                "Piri's container storage filesystem (/var/lib/kiri) is mounted read-only: check `dmesg`, restart Piri, or run `fsck` on the VM data disk.".to_owned()
             }
         }
     }
@@ -604,7 +604,7 @@ pub fn unshare(flags: libc::c_int) -> io::Result<()> {
 /// over several lines (a key a `user:` named) never goes on, unhidden, over
 /// the lines after it.
 /// Each line break is one space; every other character stays as it is, so
-/// what Kiri hides in Logs finds the value as it is.
+/// what Piri hides in Logs finds the value as it is.
 pub fn one_line(s: &str) -> String {
     s.replace("\r\n", " ").replace(['\n', '\r'], " ")
 }
@@ -643,10 +643,38 @@ pub fn cwd_inside_root() -> bool {
 /// Writes `msg` straight to `fd` and exits without unwinding or running any
 /// destructors. Only for the child between clone and exec.
 pub fn child_fail(fd: RawFd, what: &str, err: io::Error) -> ! {
-    let msg = format!("kiri: cannot start container: {}\n", one_line(&format!("{what}: {err}")));
+    let body = if what.is_empty() { err.to_string() } else { format!("{what}: {err}") };
+    let msg = format!("kiri: cannot start container: {}\n", one_line(&body));
     // SAFETY: writing a valid buffer to a descriptor we hold, then exiting.
     unsafe {
         libc::write(fd, msg.as_ptr().cast(), msg.len());
+        libc::_exit(127)
+    }
+}
+
+/// What a child says, before its exec, of a start Docker refuses with an
+/// error from the request itself (a user that names no entry; a container
+/// whose command is not found): the reason follows, worded as Docker words
+/// it, and the daemon's error is that reason alone. Nothing of it reaches
+/// the program's streams.
+pub const START_REFUSED: &str = "kiri: start refused: ";
+
+/// What runc puts before the reason a container's program could not be
+/// started.
+pub const CANNOT_START_PROCESS: &str = "unable to start container process: ";
+
+/// Reports a start Docker refuses (see `START_REFUSED`) on `fd` and exits
+/// 127. `fallback`: where to report it, as `child_fail` does, when nobody
+/// reads `fd` any more (the agent stopped waiting for this exec). Only for
+/// the child between clone and exec.
+pub fn child_refuse(fd: RawFd, why: &str, fallback: RawFd) -> ! {
+    let msg = format!("{START_REFUSED}{}\n", one_line(why));
+    // SAFETY: writing a valid buffer to descriptors we hold, then exiting.
+    unsafe {
+        if libc::write(fd, msg.as_ptr().cast(), msg.len()) < 0 && fallback != fd {
+            let msg = format!("kiri: cannot start container: {}\n", one_line(why));
+            libc::write(fallback, msg.as_ptr().cast(), msg.len());
+        }
         libc::_exit(127)
     }
 }

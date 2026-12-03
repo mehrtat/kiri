@@ -1,12 +1,12 @@
 //! AppArmor on a Linux host. Where the kernel has AppArmor enabled, every
-//! container and every `docker exec` runs under Kiri's own profile,
+//! container and every `docker exec` runs under Piri's own profile,
 //! `kiri-default` (apparmor/kiri-default), as Docker Engine's run under
 //! `docker-default`; `--privileged` and `--security-opt apparmor=unconfined`
 //! run without one, and `--security-opt apparmor=<name>` under a profile
 //! the host's administrator loaded.
 //!
 //! The engine loads its profile once, when it starts (`init`), with
-//! `apparmor_parser`: the kernel takes only compiled policy, and Kiri carries
+//! `apparmor_parser`: the kernel takes only compiled policy, and Piri carries
 //! no compiler of its own. What happens on each kind of host:
 //!
 //! - no AppArmor (macOS's and Windows' VM, whose kernel is built without it;
@@ -179,7 +179,10 @@ pub fn stamp(text: &str) -> String {
 /// `apparmor_parser`: on PATH, else where distributions put it.
 pub fn find_parser(path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
     let dirs = path.map(|p| std::env::split_paths(p).collect::<Vec<_>>()).unwrap_or_default();
-    dirs.into_iter().chain(["/usr/sbin", "/sbin", "/usr/bin"].map(PathBuf::from)).map(|d| d.join("apparmor_parser")).find(|p| p.is_file())
+    dirs.into_iter()
+        .chain(["/usr/sbin", "/sbin", "/usr/bin", "/run/current-system/sw/bin"].map(PathBuf::from))
+        .map(|d| d.join("apparmor_parser"))
+        .find(|p| p.is_file())
 }
 
 /// Whether what `apparmor_parser` printed means it was not allowed to load
@@ -228,7 +231,7 @@ pub fn start(root: &Path, stamp_dir: &Path, text: &str, parser: Option<PathBuf>,
     }
     let Some(parser) = parser else {
         return Host::Failed(format!(
-            "AppArmor is enabled on this host, but apparmor_parser, which loads Kiri's profile {DEFAULT_PROFILE}, was not found (install the apparmor package and restart Kiri)"
+            "AppArmor is enabled on this host, but apparmor_parser, which loads Piri's profile {DEFAULT_PROFILE}, was not found (install the apparmor package and restart Piri)"
         ));
     };
     match load(&parser, text) {
@@ -240,7 +243,7 @@ pub fn start(root: &Path, stamp_dir: &Path, text: &str, parser: Option<PathBuf>,
         Err((true, why)) => Host::NoPermission(why),
         Err((false, why)) => {
             let _ = std::fs::remove_file(&stamp_file);
-            Host::Failed(format!("Kiri's AppArmor profile {DEFAULT_PROFILE} could not be loaded: {why}"))
+            Host::Failed(format!("Piri's AppArmor profile {DEFAULT_PROFILE} could not be loaded: {why}"))
         }
     }
 }
@@ -385,7 +388,7 @@ mod tests {
         std::fs::write(dir.join("apparmor-kiri-default"), stamp(PROFILE_TEXT)).unwrap();
         let listed = || "kiri-default (enforce)\n".to_owned();
         assert_eq!(start(&r, &dir, PROFILE_TEXT, None, listed), Host::Loaded);
-        // Another text (a new Kiri), or the kernel lost it (a reboot): loaded again.
+        // Another text (a new Piri), or the kernel lost it (a reboot): loaded again.
         assert!(matches!(start(&r, &dir, "profile kiri-default { }", None, listed), Host::Failed(_)));
         assert!(matches!(start(&r, &dir, PROFILE_TEXT, None, none), Host::Failed(_)));
         // A parser that refuses for want of permission, or for anything else.

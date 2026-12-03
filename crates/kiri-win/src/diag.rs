@@ -2,7 +2,7 @@
 //! (%LOCALAPPDATA%\Kiri\kiri-win.log) and the engine's (/var/log/kiri.log in
 //! WSL), as the lines the page shows from ~/.kiri/logs on the Mac
 //! (crates/kiri/src/diag/report.rs `page_lines`); a report saved to the
-//! Desktop or sent to Kiri Cloud, and the logs folder in Explorer. A panic
+//! Desktop or sent to Piri Cloud, and the logs folder in Explorer. A panic
 //! is a line in the window's log: there are no crash files on Windows.
 
 use std::io::{self, Read, Seek, SeekFrom};
@@ -20,7 +20,7 @@ use crate::daemon::time;
 
 /// How much of each log is read from its end, as on the Mac.
 const TAIL_BYTES: u64 = 512 << 10;
-/// Kiri Cloud takes reports up to 1 MB.
+/// Piri Cloud takes reports up to 1 MB.
 const MAX_BODY: usize = 1 << 20;
 
 fn kiri_dir() -> Option<PathBuf> {
@@ -174,7 +174,7 @@ fn windows_version() -> String {
 
 /// The report: versions, storage health, the container list if asked, and both logs.
 fn report_text(containers: bool) -> String {
-    let mut out = format!("Kiri for Windows {}\n{}\n{}\n", env!("CARGO_PKG_VERSION"), windows_version(), std::env::consts::ARCH);
+    let mut out = format!("Piri for Windows {}\n{}\n{}\n", env!("CARGO_PKG_VERSION"), windows_version(), std::env::consts::ARCH);
     let storage_ro = crate::client::get_quick("/info")
         .ok()
         .and_then(|i| i["KiriStorageReadOnly"].as_str().map(str::to_owned))
@@ -206,14 +206,41 @@ fn report_text(containers: bool) -> String {
     redactor().apply(&out)
 }
 
-fn save_report(text: &str) -> io::Result<PathBuf> {
-    let home = std::env::var_os("USERPROFILE").ok_or_else(|| io::Error::other("USERPROFILE is not set"))?;
-    let desktop = PathBuf::from(home).join("Desktop");
-    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+fn desktop_folder() -> io::Result<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_Desktop, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+
+    // SAFETY: the shell returns a NUL-terminated path for the current user.
+    // Copy its UTF-16 units before freeing the shell's allocation.
+    unsafe {
+        let ptr = SHGetKnownFolderPath(&FOLDERID_Desktop, KF_FLAG_DEFAULT, None)?;
+        let desktop = OsString::from_wide(ptr.as_wide());
+        CoTaskMemFree(Some(ptr.0.cast()));
+        Ok(PathBuf::from(desktop))
+    }
+}
+
+fn report_path_in(desktop: &std::path::Path, now: SystemTime) -> PathBuf {
+    let secs = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let t = time::rfc3339(UNIX_EPOCH + Duration::from_secs(secs));
-    let path = desktop.join(format!("Kiri report {} {}.txt", &t[..10], t[11..19].replace(':', "")));
+    desktop.join(format!("Piri report {} {}.txt", &t[..10], t[11..19].replace(':', "")))
+}
+
+#[cfg(test)]
+fn report_path() -> io::Result<PathBuf> {
+    Ok(report_path_in(&desktop_folder()?, SystemTime::now()))
+}
+
+fn save_report_in(desktop: &std::path::Path, text: &str) -> io::Result<PathBuf> {
+    let path = report_path_in(desktop, SystemTime::now());
     std::fs::write(&path, text)?;
     Ok(path)
+}
+
+fn save_report(text: &str) -> io::Result<PathBuf> {
+    save_report_in(&desktop_folder()?, text)
 }
 
 /// This install's random id, made once, as the Mac's ~/.kiri/install_id.
@@ -273,9 +300,9 @@ fn send_report(text: &str) -> io::Result<String> {
             .as_str()
             .filter(|id| !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
             .map(str::to_owned)
-            .ok_or_else(|| io::Error::other("Kiri Cloud took the report but sent back no id")),
-        429 => Err(io::Error::other(format!("Kiri Cloud is taking no more reports for now (429){why}; try again later"))),
-        _ => Err(io::Error::other(format!("Kiri Cloud answered {status}{why}"))),
+            .ok_or_else(|| io::Error::other("Piri Cloud took the report but sent back no id")),
+        429 => Err(io::Error::other(format!("Piri Cloud is taking no more reports for now (429){why}; try again later"))),
+        _ => Err(io::Error::other(format!("Piri Cloud answered {status}{why}"))),
     }
 }
 
@@ -284,11 +311,11 @@ pub fn handle(cmd: &str, name: String, id: String, value: &Value) -> bool {
     match cmd {
         "diaglogs" => {
             let (errors, n) = (value["errors"] == true, value["n"].as_u64().unwrap_or(200) as usize);
-            std::thread::spawn(move || emit(page_lines(&name, errors, &id, n).to_string()));
+            crate::win::spawn_logged("kiri-diag-logs", move || emit(page_lines(&name, errors, &id, n).to_string()));
         }
         "diagreport" => {
             let containers = value["containers"] == true;
-            std::thread::spawn(move || {
+            crate::win::spawn_logged("kiri-diag-report", move || {
                 emit(match save_report(&report_text(containers)) {
                     Ok(path) => {
                         crate::app::reveal(&path);
@@ -301,7 +328,7 @@ pub fn handle(cmd: &str, name: String, id: String, value: &Value) -> bool {
         }
         "diagsend" => {
             let containers = value["containers"] == true;
-            std::thread::spawn(move || {
+            crate::win::spawn_logged("kiri-diag-send", move || {
                 emit(match send_report(&report_text(containers)) {
                     Ok(id) => {
                         crate::serve::log(&format!("report sent id={id}"));
@@ -331,6 +358,45 @@ pub fn handle(cmd: &str, name: String, id: String, value: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn report_uses_the_shell_desktop() {
+        const EXPECTED: &str = "KIRI_TEST_REPORT_DESKTOP";
+        if let Some(expected) = std::env::var_os(EXPECTED) {
+            assert_eq!(report_path().unwrap().parent(), Some(std::path::Path::new(&expected)));
+            return;
+        }
+        // The shell knows the Desktop even when the application has no
+        // USERPROFILE. Change only the child's environment and write no report.
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "diag::tests::report_uses_the_shell_desktop"])
+            .env(EXPECTED, desktop_folder().unwrap())
+            .env_remove("USERPROFILE")
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    #[test]
+    fn save_report_writes_into_redirected_unicode_desktop() {
+        let root = std::env::temp_dir().join(format!(
+            "kiri-diag-desktop-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+        ));
+        let redirected = root.join("OneDrive - Contoso 桌面").join("Desktop");
+        std::fs::create_dir_all(&redirected).unwrap();
+
+        let stamp_path = report_path_in(&redirected, UNIX_EPOCH + Duration::from_secs(1_793_282_688));
+        assert_eq!(stamp_path, redirected.join("Piri report 2026-10-29 140448.txt"));
+
+        let payload = "Piri for Windows diagnostic sample\nStorage: ok\n";
+        let saved = save_report_in(&redirected, payload).unwrap();
+        assert_eq!(saved.parent(), Some(redirected.as_path()));
+        assert_eq!(std::fs::read_to_string(&saved).unwrap(), payload);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn window_lines_read_as_the_pages() {

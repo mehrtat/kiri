@@ -1,9 +1,9 @@
-//! kiri-win: Kiri's Windows side. Serves the Docker API on a named pipe,
+//! kiri-win: Piri's Windows side. Serves the Docker API on a named pipe,
 //! `\\.\pipe\kiri`, and carries each connection into WSL2 over one
 //! long-lived `wsl.exe -u root -- kiri bridge`, multiplexed. TCP through
 //! WSL's localhost relay loses half-closes, which `docker run` and
 //! `attach` depend on; the pipe and the bridge keep them. It is also
-//! Kiri's window and tray icon.
+//! Piri's window and tray icon.
 //!
 //!   kiri-win [--background] [--distro NAME] [--pipe \\.\pipe\kiri] [--socket PATH] [--kiri PATH]
 //!
@@ -22,7 +22,7 @@ mod ui_queue;
 // tested on any host.
 #[cfg(any(windows, test))]
 mod page;
-// Kiri's Linux disk failing under the engine: plain code.
+// Piri's Linux disk failing under the engine: plain code.
 #[cfg(any(windows, test))]
 mod wsldisk;
 // The window's page, put together as on the Mac and Linux.
@@ -56,7 +56,8 @@ mod hostrelay;
 #[cfg_attr(not(windows), allow(dead_code))]
 #[path = "../../kiri/src/dockerctx.rs"]
 mod dockerctx;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod win;
 // The window's USB view, through usbipd-win.
 #[cfg(windows)]
@@ -78,13 +79,13 @@ mod diag;
 #[path = "../../kiri/src/builds.rs"]
 #[allow(dead_code)]
 mod builds;
-// Which builder plain `docker build` uses, Docker's or Kiri's: the Mac's
+// Which builder plain `docker build` uses, Docker's or Piri's: the Mac's
 // and Linux's own crates/kiri/src/buildwith.rs.
 #[cfg(windows)]
 #[path = "../../kiri/src/buildwith.rs"]
 #[allow(dead_code)]
 mod buildwith;
-// Kiri's program moved or deleted from where it started: the Mac's and
+// Piri's program moved or deleted from where it started: the Mac's and
 // Linux's own crates/kiri/src/appwatch.rs.
 #[cfg(windows)]
 #[path = "../../kiri/src/appwatch.rs"]
@@ -110,7 +111,7 @@ mod wslconfig;
 #[cfg(any(windows, test))]
 #[path = "../../kiri/src/weburl.rs"]
 mod weburl;
-// Kiri Dev's names (the window on Windows is always Kiri) and Share, the
+// Piri Dev's names (the window on Windows is always Piri) and Share, the
 // Mac's own files: crates/kiri/src/flavor.rs and share.rs. Share's roots
 // come from crates/kiri-image/src/roots.rs, mounted here directly as
 // crate::roots — the name share.rs reaches it by in kiri, whose main.rs
@@ -126,6 +127,9 @@ mod roots;
 #[path = "../../kiri/src/share.rs"]
 #[allow(dead_code)]
 mod share;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod announce;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 mod update;
@@ -177,7 +181,7 @@ fn main() -> std::process::ExitCode {
     // Load DLLs only from System32, not from the folder kiri-win runs from.
     win::harden_dll_search();
     // Uninstalling (contrib/windows/kiri.ps1): docker build's own builder
-    // back as it was before Kiri changed it, and nothing else.
+    // back as it was before Piri changed it, and nothing else.
     if std::env::args().any(|a| a == "--uninstall-builds") {
         return match buildwith::places().and_then(|p| p.uninstall()) {
             Ok(()) => std::process::ExitCode::SUCCESS,
@@ -198,10 +202,27 @@ fn main() -> std::process::ExitCode {
             }
         };
     }
+    // Uninstalling, too: remove Piri-managed CLI plugins from
+    // %USERPROFILE%\.docker\cli-plugins and any legacy Piri cliPluginsExtraDirs.
+    if std::env::args().any(|a| a == "--uninstall-plugins") {
+        let Some(dir) = dockerctx::docker_dir() else {
+            return std::process::ExitCode::SUCCESS;
+        };
+        let exe = std::env::current_exe().ok();
+        let local = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
+        let plugins = dockerctx::find_windows_cli_plugins(exe.as_deref(), local.as_deref());
+        return match dockerctx::uninstall_windows_cli_plugins(&dir, plugins.as_deref(), local.as_deref()) {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(e) => {
+                serve::log(&format!("uninstall: cli-plugins: {e}"));
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     // An update Later staged that the last quit didn't install: in now, and
-    // the helper opens the new Kiri once this process has gone.
+    // the helper opens the new Piri once this process has gone.
     // A staged update goes in before anything else, once: if the helper
-    // that was left to install it failed, Kiri starts as it is and the
+    // that was left to install it failed, Piri starts as it is and the
     // window offers the update again rather than quitting on every launch.
     if update::staged().is_some() && !update::attempted() {
         match update::install_staged() {
@@ -211,13 +232,13 @@ fn main() -> std::process::ExitCode {
     }
     let cfg = serve::Config::from_args();
     let background = std::env::args().any(|a| a == "--background");
-    // First run (or Kiri's Linux gone): the window opens on setup. Naming a
+    // First run (or Piri's Linux gone): the window opens on setup. Naming a
     // distro (--distro) is for development and skips it.
     let setup = !std::env::args().any(|a| a == "--distro") && setup::needed();
     serve::set_setup_pending(setup);
     serve::init_stopped();
     // A kiri-win stopped just before this one started can still hold the
-    // pipe for a moment (handover.rs): wait for it, unless a Kiri that
+    // pipe for a moment (handover.rs): wait for it, unless a Piri that
     // answers its window serves it.
     let started = handover::start_when_free(
         || serve::start(cfg.clone()),
@@ -233,7 +254,7 @@ fn main() -> std::process::ExitCode {
             }
             return std::process::ExitCode::SUCCESS;
         }
-        // No Kiri to show: whatever holds the name is not Kiri, and docker
+        // No Piri to show: whatever holds the name is not Piri, and docker
         // commands would talk to it as if it were. Say so and stop.
         let msg = format!("pipe: {e}; not starting");
         serve::log(&msg);
@@ -252,9 +273,9 @@ fn main() -> std::process::ExitCode {
     watch::start_if_enabled();
     // Its folder renamed, moved or deleted around it (Windows won't delete
     // a running program itself): docker build handed back as it was before
-    // Kiri took it, the choice kept for when Kiri runs again, and Kiri quits.
+    // Piri took it, the choice kept for when Piri runs again, and Piri quits.
     appwatch::watch(|exe| {
-        serve::log(&format!("{} is gone from where Kiri started; handing docker build back and quitting", exe.display()));
+        serve::log(&format!("{} is gone from where Piri started; handing docker build back and quitting", exe.display()));
         if let Err(e) = buildwith::places().and_then(|p| p.give_back()) {
             serve::log(&format!("docker build not handed back: {e}"));
         }

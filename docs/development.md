@@ -1,10 +1,10 @@
 # Development
 
-Building Kiri from source, running it, and how it fits together.
+Building Piri from source, running it, and how it fits together.
 
 ## Build
 
-Needs Rust and, for the kernel and disk template, a Docker engine. Kiri can
+Needs Rust and, for the kernel and disk template, a Docker engine. Piri can
 build its own kernel: `DOCKER_CONTEXT=kiri cargo xtask kernel`.
 
 ```sh
@@ -15,7 +15,7 @@ cargo xtask host      # target/release/kiri, signed with the virtualization enti
 ```
 
 `cargo xtask app-dev <feature>` makes `target/dev/Kiri <Feature>.app`, a second
-Kiri with its own engine, for trying a change. It builds the host with
+Piri with its own engine, for trying a change. It builds the host with
 `[profile.fast]`: optimized, but on every core and incremental, so the first
 build takes about half a minute and a rebuild after an edit a few seconds.
 The binary is bigger and a little slower than a release one; `app`, `release`
@@ -38,14 +38,14 @@ app, which would carry both builds of the docker tools. On Intel there is
 no Rosetta for Linux: amd64 images run natively, and images with no amd64
 build are refused.
 
-On Windows, `cargo xtask windows-dev` builds the Linux engine, Kiri Linux and
+On Windows, `cargo xtask windows-dev` builds the Linux engine, Piri Linux and
 Docker tools into `target/kiri-windows-x86_64` with a debug `kiri-win.exe`,
 and the engine with `[profile.fast]`.
 `cargo run -p kiri-win` uses that bundle automatically. Use `cargo xtask
 windows` for the release bundle and `cargo xtask msi` for the installer.
 Add `--arch arm64` to any of the three for Windows on Arm
 (`target/kiri-windows-aarch64`, `Kiri-<version>-arm64.msi`); testing it in
-a VM on a Mac is in [docs/testing-windows-arm.md](docs/testing-windows-arm.md).
+a VM on a Mac is in [docs/testing-windows-arm.md](testing-windows-arm.md).
 
 ## Use
 
@@ -55,14 +55,14 @@ docker context create kiri --docker host=unix://$HOME/.kiri/run/docker.sock
 docker --context kiri run --rm alpine echo hello
 docker buildx create --name kiri-build --driver docker-container \
   --driver-opt default-load=true --use kiri    # for docker build
-./target/release/kiri bench         # Kiri vs OrbStack vs Docker Desktop
+./target/release/kiri bench         # Piri vs OrbStack vs Docker Desktop
 SOAK=600 tests/e2e.sh               # every check, then 600 runs watching for leaks
 ```
 
-Docker's commands also work as `kiri` commands, always on Kiri whatever
+Docker's commands also work as `kiri` commands, always on Piri whatever
 docker context is selected: `kiri run`, `kiri ps`, `kiri exec`, `kiri logs`,
 `kiri build`, `kiri compose up` and the rest run the docker CLI against
-Kiri's socket. (`kiri import` is Kiri's own: it brings images, volumes and
+Piri's socket. (`kiri import` is Piri's own: it brings images, volumes and
 containers over from OrbStack or Docker Desktop.) The daemon-free tools
 that boot their own guest are `kiri raw run|pull|images|rmi`.
 
@@ -88,7 +88,7 @@ boot; freed swap is discarded, so it too uses space on the Mac only while in use
 restarts in a disposable VM, after building the host and guest above.
 
 `/var/run/docker.sock` changes only when you ask: `kiri setup --docker-socket`
-(or the password prompt for `*.kiri.local` names) links it to Kiri's socket
+(or the password prompt for `*.kiri.local` names) links it to Piri's socket
 when no other engine has it, after macOS asks for an administrator password,
 and installs `/Library/LaunchDaemons/dev.kiri.docker-socket.plist` to put the
 link back after a restart. A socket another engine owns is never replaced.
@@ -130,11 +130,11 @@ kiri UI ────┘
 | `crates/kiri-init` | guest PID 1, agent and container runtime |
 | `crates/kiri-proto` | host ↔ guest wire protocol (no_std, no allocation per message) |
 | `crates/kiri-image` | image references, registry client, blob store, archives |
-| [kiri-forge](https://github.com/libracoder/kiri-forge) | Forge, Kiri's own build engine (Dockerfile parser, planner, build context, COPY/ADD, layers, build driver), a library in its own repository, taken at a pinned tag (`crates/kiri/Cargo.toml`); the engine implements its plug-in points (`crates/kiri/src/daemon/buildports.rs`) |
+| [kiri-forge](https://github.com/libracoder/kiri-forge) | Forge, Piri's own build engine (Dockerfile parser, planner, build context, COPY/ADD, layers, build driver), a library in its own repository, taken at a pinned tag (`crates/kiri/Cargo.toml`); the engine implements its plug-in points (`crates/kiri/src/daemon/buildports.rs`) |
 | `guest/kernel` | kernel config and patches |
 | `tests/e2e.sh` | ~350 checks through the real `docker` CLI, plus a leak soak (`K8S=1` adds Kubernetes) |
 | `tests/linux-host.sh` | the Linux host build, driven in a privileged container |
-| `tests/apparmor-probes.sh` | AppArmor on a Linux host: the same probes on Kiri and on Docker Engine, side by side |
+| `tests/apparmor-probes.sh` | AppArmor on a Linux host: the same probes on Piri and on Docker Engine, side by side |
 | `tests/finder-mount.sh` | the Mac's Finder mount at `~/Kiri`: covers only an empty folder or its own old mount, never your files or another mount |
 | `tests/test-data.pin` | the commit of the image builder's test data (golden vectors and recorded traffic, kept in the builder test data repository, which needs access to fetch) the tests use; `scripts/fetch-test-data.sh` fetches it into `tests/data-cache/` from the address in `KIRI_TEST_DATA_URL` or the untracked `tests/test-data.local` (CONTRIBUTING.md, "The image builder's test data") |
 | `contrib/` | systemd unit, WSL2 and Windows install scripts |
@@ -147,21 +147,21 @@ kiri UI ────┘
 ## Unexpected VM stops
 
 The daemon keeps the guest's serial console, kernel oopses included, in
-`~/.kiri/logs/guest-console.log` (Kiri Dev: in its own state folder). The file and two
+`~/.kiri/logs/guest-console.log` (Piri Dev: in its own state folder). The file and two
 rotations (`.1`, `.2`) hold at most 1 MiB each. Files are private, credential
 patterns are redacted, and lines over 16 KiB are omitted. The unexpected-stop
 log line names this file. The console stays local; crash reports do not send it.
 
-After a guest crash, Kiri automatically boots a new VM when containers were
+After a guest crash, Piri automatically boots a new VM when containers were
 running with `always` or `unless-stopped`, then restarts them and increments
 their `RestartCount`. Crashes in a row back off from 100 ms to one minute;
 a VM that ran ten seconds starts the backoff over. A manual stop, kill or
-removal wins, including during that wait, and so does Kiri's Stop (Start
+removal wins, including during that wait, and so does Piri's Stop (Start
 brings them back); `no`, `on-failure` and containers that never ran stay
 down. If the new VM does not boot, recovery tries again, waiting longer
 each time up to a minute.
 
-Before a replacement opens the data disk, Kiri confirms that the previous
+Before a replacement opens the data disk, Piri confirms that the previous
 VM has stopped and releases its resources, even if relay threads still
 hold old links. It allows ten seconds for shutdown, then up to ten seconds
 for a confirmed forced stop. Errors and timeouts keep the previous VM

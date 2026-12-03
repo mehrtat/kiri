@@ -1,4 +1,4 @@
-//! A running Kiri guest: the VM plus the agent connection, with boot timings.
+//! A running Piri guest: the VM plus the agent connection, with boot timings.
 
 // Parts of this serve only the Mac (the window, boot timings).
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -145,11 +145,11 @@ impl Guest {
         // Virtualization.framework cannot boot its x86-64 guest.
         #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
         if translated() {
-            return Err(io::Error::other("this is Kiri for Intel Macs, and this Mac has Apple silicon: install Kiri for Apple silicon from runkiri.com"));
+            return Err(io::Error::other("this is Piri for Intel Macs, and this Mac has Apple silicon: install Piri for Apple silicon from runkiri.com"));
         }
         if !Vm::is_supported() {
             return Err(io::Error::other(if cfg!(target_os = "linux") {
-                "on Linux, Kiri runs containers on this machine's kernel and needs root: sudo kiri daemon"
+                "on Linux, Piri runs containers on this machine's kernel and needs root: sudo kiri daemon"
             } else {
                 "this Mac does not support virtualization"
             }));
@@ -160,7 +160,7 @@ impl Guest {
             memory_mib: 0,
             kernel: PathBuf::new(),
             initrd: agent_binary(),
-            cmdline: String::new(),
+            cmdline: crate::daemon::mirror::port().map(|p| format!("kiri.mirror_port={p}")).unwrap_or_default(),
             console: console_output(opts)?,
             agent_port: kiri_proto::HOST_PORT,
             disk: if opts.data_disk { linux_agent_data()? } else { None },
@@ -249,7 +249,7 @@ impl Guest {
             other => return Err(io::Error::other(format!("expected Hello, got {other:?}"))),
         };
         // The agent comes from the same install, so another version means the
-        // files changed under a running Kiri: stop rather than misread it.
+        // files changed under a running Piri: stop rather than misread it.
         kiri_proto::check_protocol(guest.hello.protocol).map_err(|e| io::Error::other(e.to_string()))?;
         guest.timings.agent_ready = t0.elapsed();
         // The guest has no real-time clock source of its own.
@@ -418,13 +418,55 @@ fn linux_agent_data() -> io::Result<Option<PathBuf>> {
     Ok((root != default).then(|| root.join("agent")))
 }
 
+/// Resolves the Linux guest agent (`kiri-init`): `KIRI_AGENT` override first,
+/// then `kiri-init` beside the canonicalized `kiri` executable (e.g. inside
+/// `/nix/store/.../bin`), then beside the raw executable path, then NixOS and
+/// standard FHS system locations.
+#[cfg(any(target_os = "linux", test))]
+fn resolve_agent_binary(
+    kiri_agent: Option<&std::ffi::OsStr>,
+    current_exe: Option<&std::path::Path>,
+    system_candidates: &[&std::path::Path],
+) -> PathBuf {
+    if let Some(p) = kiri_agent.filter(|p| !p.is_empty()) {
+        return PathBuf::from(p);
+    }
+    let canon = current_exe.and_then(|e| e.canonicalize().ok());
+    let mut exe_candidates = Vec::new();
+    for exe in [canon.as_deref(), current_exe].into_iter().flatten() {
+        if let Some(dir) = exe.parent() {
+            exe_candidates.push(dir.join("kiri-init"));
+            exe_candidates.push(dir.join("../libexec/kiri/kiri-init"));
+        }
+    }
+    for cand in &exe_candidates {
+        if cand.is_file() {
+            return cand.clone();
+        }
+    }
+    for sys in system_candidates {
+        if sys.is_file() {
+            return (*sys).to_path_buf();
+        }
+    }
+    exe_candidates
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| PathBuf::from("kiri-init"))
+}
+
 /// The agent on a Linux host: `KIRI_AGENT`, else `kiri-init` beside `kiri`.
 #[cfg(target_os = "linux")]
 fn agent_binary() -> PathBuf {
-    if let Some(p) = std::env::var_os("KIRI_AGENT") {
-        return PathBuf::from(p);
-    }
-    std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("kiri-init"))).unwrap_or_else(|| PathBuf::from("kiri-init"))
+    resolve_agent_binary(
+        std::env::var_os("KIRI_AGENT").as_deref(),
+        std::env::current_exe().ok().as_deref(),
+        &[
+            std::path::Path::new("/run/current-system/sw/bin/kiri-init"),
+            std::path::Path::new("/usr/local/bin/kiri-init"),
+            std::path::Path::new("/usr/bin/kiri-init"),
+        ],
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -459,7 +501,7 @@ fn data_disk(guest_dir: &std::path::Path, configured_gb: Option<u64>) -> io::Res
         }
         std::fs::rename(tmp, &disk)?;
     }
-    disk::grow(&disk, requested)?;
+    disk::wait_unlocked_and_grow(&disk, requested, disk::DEFAULT_LOCK_TIMEOUT)?;
     Ok(disk)
 }
 
@@ -509,9 +551,9 @@ fn translated() -> bool {
 #[cfg(target_os = "macos")]
 fn missing_kernel(kernel: &std::path::Path, exe: Option<&std::path::Path>) -> io::Error {
     let msg = match exe {
-        Some(exe) if !exe.exists() => format!("{} was deleted or moved while it ran: open Kiri again from where it is now", crate::flavor::APP),
-        // The whole path, so it shows where Kiri looked.
-        _ => format!("the guest kernel {} is missing: reinstall Kiri", std::path::absolute(kernel).unwrap_or_else(|_| kernel.to_owned()).display()),
+        Some(exe) if !exe.exists() => format!("{} was deleted or moved while it ran: open Piri again from where it is now", crate::flavor::APP),
+        // The whole path, so it shows where Piri looked.
+        _ => format!("the guest kernel {} is missing: reinstall Piri", std::path::absolute(kernel).unwrap_or_else(|_| kernel.to_owned()).display()),
     };
     io::Error::new(io::ErrorKind::NotFound, msg)
 }
@@ -568,5 +610,45 @@ mod tests {
     fn an_unwritable_console_log_does_not_stop_the_boot() {
         let opts = super::BootOptions { console_log: Some("/dev/null/guest-console.log".into()), ..Default::default() };
         assert!(super::console_output(&opts).unwrap().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agent_binary_prefers_canonical_sibling_kiri_init_before_nixos_and_fhs_paths() {
+        let root = std::env::temp_dir().join(format!("kiri-agent-bin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store_bin = root.join("nix/store/abc-kiri-0.3.0/bin");
+        let profile_bin = root.join("profile/bin");
+        let nixos_sw = root.join("run/current-system/sw/bin/kiri-init");
+        let usr_bin = root.join("usr/bin/kiri-init");
+        std::fs::create_dir_all(&store_bin).unwrap();
+        std::fs::create_dir_all(&profile_bin).unwrap();
+        std::fs::create_dir_all(nixos_sw.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(usr_bin.parent().unwrap()).unwrap();
+
+        let store_kiri = store_bin.join("kiri");
+        let store_init = store_bin.join("kiri-init");
+        std::fs::write(&store_kiri, "#!/bin/sh\n").unwrap();
+        std::fs::write(&store_init, "#!/bin/sh\n").unwrap();
+        std::fs::write(&nixos_sw, "#!/bin/sh\n").unwrap();
+        std::fs::write(&usr_bin, "#!/bin/sh\n").unwrap();
+        let linked_kiri = profile_bin.join("kiri");
+        std::os::unix::fs::symlink(&store_kiri, &linked_kiri).unwrap();
+
+        // 1. Canonicalized sibling (`.../nix/store/.../bin/kiri-init`) wins over `/run/current-system` and `/usr/bin`.
+        let got = super::resolve_agent_binary(None, Some(&linked_kiri), &[&nixos_sw, &usr_bin]);
+        assert_eq!(got, store_init.canonicalize().unwrap());
+
+        // 2. Explicit `KIRI_AGENT` wins over everything.
+        assert_eq!(
+            super::resolve_agent_binary(Some(std::ffi::OsStr::new("/custom/kiri-init")), Some(&linked_kiri), &[&nixos_sw, &usr_bin]),
+            PathBuf::from("/custom/kiri-init"),
+        );
+
+        // 3. When no sibling exists, `/run/current-system/sw/bin/kiri-init` wins before `/usr/bin/kiri-init`.
+        std::fs::remove_file(&store_init).unwrap();
+        assert_eq!(super::resolve_agent_binary(None, Some(&linked_kiri), &[&nixos_sw, &usr_bin]), nixos_sw);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

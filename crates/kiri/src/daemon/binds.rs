@@ -341,7 +341,7 @@ fn distro_unix_source(
     let is_forbidden_wslg = |p: &str| (p == "/mnt/wslg" || p.starts_with("/mnt/wslg/")) && !is_allowed_wslg_socket_path(p);
     if is_internal_wsl(&lex) {
         return Err(Error::BadRequest(format!(
-            "invalid mount source {raw_src}: cannot mount Kiri's internal WSL directory"
+            "invalid mount source {raw_src}: cannot mount Piri's internal WSL directory"
         )));
     }
     if is_forbidden_wslg(&lex) {
@@ -463,7 +463,7 @@ pub fn source_with_roots(src: &str, wsl: &Wsl, distro_root: impl Fn(&str) -> Opt
                 verify_on_disk_confinement(src, distro, Path::new(&root), Path::new(&target))?;
                 return Ok(target);
             }
-            return Err(bad(&format!("it is in the WSL distro {distro}, and Kiri runs in {ours}; use a path on a Windows drive or in {ours}")));
+            return Err(bad(&format!("it is in the WSL distro {distro}, and Piri runs in {ours}; use a path on a Windows drive or in {ours}")));
         }
         return Ok(clean(&format!("/{inner}")));
     }
@@ -474,7 +474,7 @@ pub fn source_with_roots(src: &str, wsl: &Wsl, distro_root: impl Fn(&str) -> Opt
     if !src.contains('\\') && host != "." && host != "?" && !host.is_empty() && !path.is_empty() {
         return Ok(clean(&format!("/{rest}")));
     }
-    Err(bad("Kiri's WSL can reach the Windows drives (C:\\…) and its own files, not network shares or devices"))
+    Err(bad("Piri's WSL can reach the Windows drives (C:\\…) and its own files, not network shares or devices"))
 }
 
 /// A path on drive `letter`, under WSL's automount root. `..` stops at the
@@ -570,8 +570,8 @@ pub fn real(p: &str) -> Option<Real> {
 
 /// What to mount for a bind of `src`, when it is the engine's socket. On a
 /// Mac the VM's relay to this daemon, as Docker Desktop and OrbStack give
-/// the VM's engine. On a Linux host (and WSL) the socket Kiri gives
-/// containers (caller.rs) for a path that is Kiri's socket, by any name,
+/// the VM's engine. On a Linux host (and WSL) the socket Piri gives
+/// containers (caller.rs) for a path that is Piri's socket, by any name,
 /// link or hard link (the package's `/var/run/docker.sock` link among
 /// them), and for a missing `/var/run/docker.sock` rather than a new empty
 /// directory. Another engine's socket at that path (Docker's own) is
@@ -579,7 +579,7 @@ pub fn real(p: &str) -> Option<Real> {
 pub fn engine_socket(src: &str) -> Option<String> {
     let own = super::socket_path().ok()?;
     let own = own.to_string_lossy();
-    let alias = if std::env::var_os("KIRI_SOCKET").is_none() {
+    let alias = if super::allows_home_socket_alias(std::env::var_os("KIRI_SOCKET").as_deref()) {
         super::home_socket_path().ok().filter(|p| p.as_os_str() != own.as_ref())
     } else {
         None
@@ -590,7 +590,7 @@ pub fn engine_socket(src: &str) -> Option<String> {
 
 /// [`engine_socket`] for a create request that arrived from `wsl_distro`:
 /// inside an integrated WSL distro, `/var/run/docker.sock` (and `/run/docker.sock`)
-/// refers to Kiri's engine socket regardless of whether the host or engine
+/// refers to Piri's engine socket regardless of whether the host or engine
 /// distro has another socket at `/var/run/docker.sock`.
 pub fn engine_socket_for_distro(src: &str, wsl_distro: Option<&str>) -> Option<String> {
     if wsl_distro.is_some() {
@@ -791,7 +791,7 @@ mod tests {
         assert_eq!(ok("//wsl.localhost/kiri/srv:/srv"), t("/srv", "/srv", ""));
         assert_eq!(ok(r"\\.\pipe\docker_engine:/var/run/docker.sock"), t("/var/run/docker.sock", "/var/run/docker.sock", ""));
         assert_eq!(ok("//var/run/docker.sock:/var/run/docker.sock:rw"), t("/var/run/docker.sock", "/var/run/docker.sock", "rw"));
-        // Distro unknown: taken as Kiri's own.
+        // Distro unknown: taken as Piri's own.
         let any = Wsl { root: "/mnt/".into(), distro: None };
         assert_eq!(split(r"\\wsl$\Ubuntu\home:/h", Some(&any)).unwrap(), t("/home", "/h", ""));
     }
@@ -873,7 +873,7 @@ mod tests {
             assert_eq!(engine_socket_for("/Users/me/.orbstack/run/docker.sock", own, none), None);
             // A socket path given with a doubled slash is the same socket.
             assert_eq!(engine_socket_for(own, "/Users/me/.kiri/run//docker.sock", none).as_deref(), Some(VM_ENGINE_SOCK));
-            // A link to Kiri's socket, and /var as the Mac spells it.
+            // A link to Piri's socket, and /var as the Mac spells it.
             let to_real = [("/tmp/s.sock", "/private/tmp/real.sock"), (own, "/private/tmp/real.sock")];
             let linked = fake(&to_real, &[]);
             assert_eq!(engine_socket_for("/tmp/s.sock", own, &linked).as_deref(), Some(VM_ENGINE_SOCK));
@@ -885,7 +885,7 @@ mod tests {
             let own = "/run/kiri/docker.sock";
             let given = Some("/run/kiri/docker.container.sock");
             let missing = fake(&[("/var/run/docker.sock", "-"), ("/run/docker.sock", "-")], &[]);
-            // Kiri's socket, by its own path, a missing Docker path, or a link
+            // Piri's socket, by its own path, a missing Docker path, or a link
             // to it: containers are given their own socket, never the daemon's.
             assert_eq!(engine_socket_for("/var/run/docker.sock", own, &missing).as_deref(), given);
             assert_eq!(engine_socket_for("/run/docker.sock", own, &missing).as_deref(), given);
@@ -897,12 +897,12 @@ mod tests {
             assert_eq!(engine_socket_for("/var/run/docker.sock", own, &link).as_deref(), given);
             // Docker's own socket: mounted as it is.
             assert_eq!(engine_socket_for("/var/run/docker.sock", own, &itself), None);
-            // A hard link to Kiri's socket: another path, the same file.
+            // A hard link to Piri's socket: another path, the same file.
             let ids = [("/tmp/hard.sock", 42), (own, 42)];
             let hard = fake(&[], &ids);
             assert_eq!(engine_socket_for("/tmp/hard.sock", own, &hard).as_deref(), given);
             // The path as given is what is followed, before any tidying:
-            // here only that spelling leads to Kiri's socket.
+            // here only that spelling leads to Piri's socket.
             let spelled = [("/tmp/l//../kiri/docker.sock", own)];
             let raw = fake(&spelled, &[]);
             let raw = |p: &str| if p == "/tmp/l//../kiri/docker.sock" || p == own { raw(p) } else { None };
@@ -989,8 +989,8 @@ mod tests {
                 "{traversal}"
             );
         }
-        // Mounting another distro's root, `/mnt/wsl`, or `/mnt/wslg/distro` (which in Kiri's
-        // engine distro binds Kiri's own `/` rootfs) is refused, while WSLg display/audio
+        // Mounting another distro's root, `/mnt/wsl`, or `/mnt/wslg/distro` (which in Piri's
+        // engine distro binds Piri's own `/` rootfs) is refused, while WSLg display/audio
         // sockets and `/mnt/<drive>` remain allowed and bare `/mnt` stays confined to `<distro>`.
         for forbidden in [
             "/mnt/wsl/kiri/roots/Debian/etc",

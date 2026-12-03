@@ -1,7 +1,7 @@
-Code ported into Kiri
+Code ported into Piri
 =====================
 
-Parts of Kiri's image builder are translations into Rust of other projects'
+Parts of Piri's image builder are translations into Rust of other projects'
 code, made so that a build gives the same result, byte for byte, as the
 reference builder. Each such file says at its top which upstream files it
 came from; where only one function of a file was translated (Ulimit::parse
@@ -9,11 +9,11 @@ in kiri-forge/src/ports/mod.rs, the function same in
 crates/kiri-init/src/linux/stepdiff.rs), the notice is on that function
 instead. They are changed versions of that code, not the originals.
 
-The image builder, Forge (Kiri's own build engine), is a standalone program,
+The image builder, Forge (Piri's own build engine), is a standalone program,
 kiri-forge (https://github.com/libracoder/kiri-forge, Apache-2.0), bundled
-with or downloaded by Kiri; paths below that start with kiri-forge/ are
+with or downloaded by Piri; paths below that start with kiri-forge/ are
 files of that repository, whose NOTICE carries the same credits, and the
-client/RPC helpers shared with Kiri live in crates/kiri/src/forge_rpc.rs.
+client/RPC helpers shared with Piri live in crates/kiri/src/forge_rpc.rs.
 
 This section is kept by hand in docs/licensing/notices/ and added to NOTICE
 by scripts/ci/notices.sh.

@@ -44,7 +44,7 @@ fn self_signed_localhost_is_rejected_by_default_and_accepted_once_added() {
     };
 
     // Without the CA: the bundled set alone (what `KIRI_TLS_ROOTS=webpki`
-    // keeps, and all Kiri had before #303) and the merged store.
+    // keeps, and all Piri had before #303) and the merged store.
     rejected(agent_on(&merge(
         Mode::BundledOnly,
         Vec::new,

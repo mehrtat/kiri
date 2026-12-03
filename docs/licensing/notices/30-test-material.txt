@@ -1,7 +1,7 @@
 Test material from other projects
 =================================
 
-None of this is part of any Kiri binary. It is test input. The golden
+None of this is part of any Piri binary. It is test input. The golden
 vectors and recorded protocol traffic the builder's tests also read are not
 in this repository; they are kept, with their own notices, in the builder
 test data that scripts/fetch-test-data.sh fetches.

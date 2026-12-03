@@ -1,6 +1,6 @@
 # Installs target/Kiri-<version>-x86_64.msi (-arm64.msi on Windows on Arm) silently (no launch, so first-run
 # setup does not touch WSL), checks the per-user install, uninstalls silently
-# and checks it is gone. Safe on a PC where Kiri's setup never completed:
+# and checks it is gone. Safe on a PC where Piri's setup never completed:
 # the uninstall step only undoes setup when setup.json exists.
 #
 #   pwsh -File installer/windows/verify.ps1 [-Msi path]
@@ -14,7 +14,7 @@ if (-not $Msi) { $Msi = (Get-ChildItem (Join-Path $root "target\Kiri-*-$arch.msi
 $logs = Join-Path $root 'target\msi-verify'
 New-Item -ItemType Directory -Force $logs | Out-Null
 
-$dir = Join-Path $env:LOCALAPPDATA 'Kiri'
+$dir = Join-Path $env:LOCALAPPDATA 'Piri'
 $exe = Join-Path $dir 'kiri-win.exe'
 $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Kiri.lnk'
 $files = 'kiri-win.exe', 'kiri', 'kiri-init', 'kiri-linux.tar.gz', 'install.sh', 'kiri.ps1', 'setup-tools.ps1', 'kiri-admin.ps1', 'bin\docker.exe', 'bin\cli-plugins\docker-compose.exe', 'bin\cli-plugins\docker-buildx.exe'
@@ -22,7 +22,7 @@ $files = 'kiri-win.exe', 'kiri', 'kiri-init', 'kiri-linux.tar.gz', 'install.sh',
 $elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 "msi: $Msi"
 "shell elevated: $elevated (a per-user install is only a real test when False)"
-if (Test-Path (Join-Path $dir 'setup.json')) { "NOTE: Kiri's setup completed on this PC; uninstalling will undo it (engine in WSL, PATH, docker context)." }
+if (Test-Path (Join-Path $dir 'setup.json')) { "NOTE: Piri's setup completed on this PC; uninstalling will undo it (engine in WSL, PATH, docker context)." }
 
 function Check([string]$what, [bool]$ok) { "{0,-6} {1}" -f ($(if ($ok) { '[ok]' } else { '[FAIL]' }), $what); if (-not $ok) { $script:failed = $true } }
 # Windows Installer registers a per-user product's Apps & features row under
@@ -31,7 +31,7 @@ function Check([string]$what, [bool]$ok) { "{0,-6} {1}" -f ($(if ($ok) { '[ok]' 
 # the product's own keys in HKCU, nothing under Program Files).
 function ArpEntry {
     Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall' -ErrorAction SilentlyContinue |
-        ForEach-Object { Get-ItemProperty $_.PSPath } | Where-Object { $_.DisplayName -eq 'Kiri' -and $_.Publisher -eq 'Kiri' } | Select-Object -First 1
+        ForEach-Object { Get-ItemProperty $_.PSPath } | Where-Object { $_.DisplayName -eq 'Piri' -and $_.Publisher -eq 'Piri' } | Select-Object -First 1
 }
 
 $script:failed = $false

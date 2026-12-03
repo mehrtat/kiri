@@ -1,5 +1,5 @@
 //! Go's `compress/flate` compressor at levels 2 to 9 and `compress/gzip`'s
-//! framing, ported so that a layer Kiri gzips is byte for byte the blob
+//! framing, ported so that a layer Piri gzips is byte for byte the blob
 //! BuildKit v0.33.1 writes for the same tar: same
 //! digest, same size, and the same compression ratio, which flate2's
 //! deflate does not reach on some data (10 % bigger on `seq` output).
@@ -14,7 +14,7 @@
 //!
 //! Notice: this file is a translation into Rust of the Go files named
 //! above, so it is a changed version of that code and not the original.
-//! The licence text is in NOTICE, section "Code ported into Kiri".
+//! The licence text is in NOTICE, section "Code ported into Piri".
 //!
 //! Only what level 6 needs is here: the lazy-matching compressor (levels
 //! 4 to 9) and the skipping one (2 and 3), dynamic, fixed and stored blocks,
@@ -988,7 +988,7 @@ impl<W: Write> Write for Deflater<W> {
     }
 
     /// Nothing is held back that a flush could push out without changing
-    /// the stream (Go's Flush writes a sync marker, which Kiri never asks
+    /// the stream (Go's Flush writes a sync marker, which Piri never asks
     /// for); the inner writer is flushed.
     fn flush(&mut self) -> io::Result<()> {
         self.w.writer.flush()

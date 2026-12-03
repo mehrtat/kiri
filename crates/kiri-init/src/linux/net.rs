@@ -160,7 +160,7 @@ impl Plug {
         }
     }
 
-    /// Whether the bridge has an IPv4 address: Kiri's resolver can listen
+    /// Whether the bridge has an IPv4 address: Piri's resolver can listen
     /// there, and the network offers an IPv4 gateway.
     pub fn bridge_has_ipv4(self) -> bool {
         !self.no_ipv4 && !self.no_gateway4
@@ -292,7 +292,7 @@ fn update_foreign_bridges() -> bool {
     }
 }
 
-/// Abstract Unix-domain socket name guarding Kiri's host networking (`kiri0`
+/// Abstract Unix-domain socket name guarding Piri's host networking (`kiri0`
 /// and `nft table ip/ip6 kiri`) within a Linux network namespace (#443).
 /// Abstract socket addresses are scoped per network namespace and released by
 /// the kernel automatically when the agent exits or crashes.
@@ -411,7 +411,7 @@ pub fn drain_netns_lock(fd: std::os::fd::RawFd) {
 }
 
 const NETNS_BUSY_MSG: &str =
-    "another Kiri engine is already running in this network namespace (for example in another WSL 2 distribution): stop it first";
+    "another Piri engine is already running in this network namespace (for example in another WSL 2 distribution): stop it first";
 const MAX_NETNS_LOCK_SLOTS: usize = 64;
 
 fn netns_slot_name(base: &[u8], idx: usize) -> Vec<u8> {
@@ -425,7 +425,7 @@ fn netns_slot_name(base: &[u8], idx: usize) -> Vec<u8> {
     }
 }
 
-/// Claims ownership of Kiri's bridge and firewall tables in the current Linux
+/// Claims ownership of Piri's bridge and firewall tables in the current Linux
 /// network namespace (#443). All WSL 2 distributions share one network
 /// namespace; refusing early prevents a second engine from overwriting
 /// `nft table ip kiri` or deleting `kiri0` when stopping.
@@ -481,7 +481,7 @@ fn claim_host_netns_on(
 }
 
 /// On a Linux host: claims the network namespace, enables IPv4 forwarding,
-/// detects foreign local bridges, installs Kiri's nftables table, and adapts
+/// detects foreign local bridges, installs Piri's nftables table, and adapts
 /// to any host firewall. Does not require a main-table default route at boot
 /// (policy-routed VPNs such as Tailscale or delayed interfaces work as routes
 /// appear).
@@ -506,13 +506,13 @@ pub fn firewall_events() -> Option<OwnedFd> {
 
 /// Linux host: a socket that hears of link and route changes so dynamic
 /// foreign bridges (`docker0`, `br-*`, `virbr*`) and default-route bridges
-/// stay current in Kiri's forward filters.
+/// stay current in Piri's forward filters.
 pub fn link_route_events() -> Option<OwnedFd> {
     netlink::link_route_events().inspect_err(|e| eprintln!("kiri-init: not watching host links/routes: {e}")).ok()
 }
 
 /// `firewall_events` heard of a change: reads it and brings the host's
-/// firewall, and Kiri's own tables, in line.
+/// firewall, and Piri's own tables, in line.
 pub fn firewall_changed(events: &OwnedFd) {
     netlink::drain(events);
     let foreign_changed = update_foreign_bridges();
@@ -523,7 +523,7 @@ pub fn firewall_changed(events: &OwnedFd) {
 }
 
 /// `link_route_events` heard a link or route change: updates foreign-bridge
-/// isolation and rebuilds Kiri's forward filters when the bridge set changed.
+/// isolation and rebuilds Piri's forward filters when the bridge set changed.
 pub fn link_route_changed(events: &OwnedFd) {
     netlink::drain(events);
     if update_foreign_bridges() {
@@ -543,7 +543,7 @@ fn rebuild_nat_all() {
     }
 }
 
-/// `firewall::sync`, with Kiri's own tables built again as last built when
+/// `firewall::sync`, with Piri's own tables built again as last built when
 /// it asks: a flush of the whole ruleset (`nft flush ruleset`, as
 /// nftables.service runs it) took them, and containers had no masquerade,
 /// no published ports and no forward filter keeping the LAN off their
@@ -568,12 +568,12 @@ fn through_firewall(why: firewall::Why) {
     });
 }
 
-/// What Kiri's IPv6 table was last built from (`install_nat6`), to build it
+/// What Piri's IPv6 table was last built from (`install_nat6`), to build it
 /// again after a flush.
 #[allow(clippy::type_complexity)]
 static NAT6: std::sync::Mutex<(Vec<([u8; 16], u8)>, Vec<String>)> = std::sync::Mutex::new((Vec::new(), Vec::new()));
 
-/// Rebuilds Kiri's IPv6 table from `subnets`/`bridges`, active `--internal`
+/// Rebuilds Piri's IPv6 table from `subnets`/`bridges`, active `--internal`
 /// bridges, and, in the VM, the loopback redirect and input guard for `HOST_RELAY_PORT`.
 fn refresh_nat6(subnets: &[([u8; 16], u8)], bridges: &[String]) -> io::Result<()> {
     let (redirect, dnat) = NAT
@@ -585,7 +585,7 @@ fn refresh_nat6(subnets: &[([u8; 16], u8)], bridges: &[String]) -> io::Result<()
     netlink::install_nat6(subnets, bridges, &internal, HOST_RELAY_PORT, redirect, &dnat)
 }
 
-/// What Kiri's IPv4 table was last built from, so it can be rebuilt when a
+/// What Piri's IPv4 table was last built from, so it can be rebuilt when a
 /// bridge comes or goes (the forward filter has a rule per bridge).
 struct Nat {
     uplink: i32,
@@ -604,8 +604,8 @@ struct BridgeRecord {
 }
 
 static NAT: std::sync::Mutex<Option<Nat>> = std::sync::Mutex::new(None);
-/// Egress IPv4 CIDR prefixes redirected to `EGRESS_RELAY_PORT`.
-static EGRESS_ROUTES: std::sync::Mutex<Vec<([u8; 4], u8)>> = std::sync::Mutex::new(Vec::new());
+/// Egress IPv4 CIDR rules (`redirect` and narrower `!cidr` `accept` bypasses).
+static EGRESS_ROUTES: std::sync::Mutex<Vec<netlink::EgressRule>> = std::sync::Mutex::new(Vec::new());
 /// Active bridges with their IPv4/IPv6 gateways and `--internal` status.
 static BRIDGE_SUBNETS: std::sync::Mutex<Vec<BridgeRecord>> = std::sync::Mutex::new(Vec::new());
 /// The VM uplink's IPv4 subnet `(network, prefix)`, exempt from egress redirect.
@@ -652,27 +652,49 @@ pub fn parse_cidr(s: &str) -> Option<([u8; 4], u8)> {
     Some((netlink::mask_ipv4(ip, prefix), prefix))
 }
 
-pub fn parse_egress_routes(list: kiri_proto::StrList<'_>) -> Vec<([u8; 4], u8)> {
+pub fn parse_egress_routes(list: kiri_proto::StrList<'_>) -> Vec<netlink::EgressRule> {
+    parse_egress_route_strs(list.iter())
+}
+
+fn parse_egress_route_strs<'a>(list: impl IntoIterator<Item = &'a str>) -> Vec<netlink::EgressRule> {
     let mut out = Vec::new();
-    for s in list.iter() {
-        if let Some(c) = parse_cidr(s)
-            && !out.contains(&c)
-        {
-            out.push(c);
+    for raw in list {
+        let s = raw.trim();
+        let (bypass, cidr) = match s.strip_prefix('!') {
+            Some(rest) => (true, rest),
+            None => (false, s),
+        };
+        if let Some((net, prefix)) = parse_cidr(cidr) {
+            let rule = netlink::EgressRule { net, prefix, bypass };
+            if !out.contains(&rule) {
+                out.push(rule);
+            }
         }
     }
+    // Longest prefix first so narrower non-tunnel LAN exemptions (`!10.0.1.0/24`)
+    // match ahead of broader VPN prefixes (`10.0.0.0/12`), while an even narrower
+    // VPN host route (`10.0.1.200/32`) still matches ahead of the `/24` (#1085).
+    out.sort_by(|a, b| b.prefix.cmp(&a.prefix).then_with(|| b.bypass.cmp(&a.bypass)).then_with(|| a.net.cmp(&b.net)));
     out
 }
 
-/// Whether `routes` includes full host egress (`0.0.0.0/0`), in which case
-/// guest upstream DNS lookups should go straight through the host DNS relay.
-pub fn egress_prefers_dns_relay(routes: &[([u8; 4], u8)]) -> bool {
-    routes.iter().any(|&(_, prefix)| prefix == 0)
+pub fn has_active_egress(routes: &[netlink::EgressRule]) -> bool {
+    routes.iter().any(|r| !r.bypass)
 }
 
-/// Updates the IPv4 CIDR prefixes redirected to the host egress dialer and
-/// rebuilds Kiri's IPv4 nftables table.
-pub fn set_egress_routes(routes: Vec<([u8; 4], u8)>) -> io::Result<()> {
+/// Whether `routes` includes full host egress (`0.0.0.0/0`, or an OpenVPN /
+/// WireGuard `def1` split default route `0.0.0.0/1` + `128.0.0.0/1`), in which
+/// case guest upstream DNS lookups should go straight through the host DNS relay
+/// instead of waiting `FALLBACK_AFTER` on the unreachable VM gateway (#1137).
+pub fn egress_prefers_dns_relay(routes: &[netlink::EgressRule]) -> bool {
+    routes.iter().any(|r| !r.bypass && r.prefix == 0)
+        || (routes.iter().any(|r| !r.bypass && r.prefix == 1 && r.net == [0, 0, 0, 0])
+            && routes.iter().any(|r| !r.bypass && r.prefix == 1 && r.net == [128, 0, 0, 0]))
+}
+
+/// Updates the IPv4 CIDR rules redirected to (or exempted from) the host
+/// egress dialer and rebuilds Piri's IPv4 nftables table.
+pub fn set_egress_routes(routes: Vec<netlink::EgressRule>) -> io::Result<()> {
     *EGRESS_ROUTES.lock().unwrap_or_else(|e| e.into_inner()) = routes;
     refresh_nat()
 }
@@ -683,14 +705,14 @@ fn egress_skip_subnets() -> Vec<([u8; 4], u8)> {
     egress_skip_from(up, &subs)
 }
 
-/// Builds Kiri's IPv4 table from `nat` and the bridges made so far, and
+/// Builds Piri's IPv4 table from `nat` and the bridges made so far, and
 /// keeps `nat` for `refresh_nat`. In the VM (`nat.redirect`), also installs
 /// the IPv6 `::1` loopback redirect and input guard on a best-effort basis.
 fn install_nat(nat: Nat) -> io::Result<()> {
     use std::sync::atomic::Ordering;
     let bridges = MADE_BRIDGES.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let egress = EGRESS_ROUTES.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let skip = if egress.is_empty() { Vec::new() } else { egress_skip_subnets() };
+    let skip = if !has_active_egress(&egress) { Vec::new() } else { egress_skip_subnets() };
     let any_addr = nat.dnat.iter().any(|d| d.host_ip == [0; 4]);
     let wsl_host = (!nat.redirect && is_wsl()).then_some(WSL_HOST_ADDR);
     let (internal, bridge_subnets) = {
@@ -742,7 +764,7 @@ fn install_nat(nat: Nat) -> io::Result<()> {
     r
 }
 
-/// Rebuilds Kiri's IPv4 table as last built, for the bridges there are now.
+/// Rebuilds Piri's IPv4 table as last built, for the bridges there are now.
 fn refresh_nat() -> io::Result<()> {
     let nat = NAT.lock().unwrap_or_else(|e| e.into_inner()).take();
     match nat {
@@ -855,7 +877,7 @@ pub fn publish(dnat: &[netlink::Dnat]) -> io::Result<()> {
     install_nat(Nat { uplink: index, redirect: false, dnat: dnat.to_vec(), gateway: [0; 4] })
 }
 
-/// Linux host: updates Kiri's nftables table after unpublishing a container's
+/// Linux host: updates Piri's nftables table after unpublishing a container's
 /// ports, even while `firewall::forwarding_blocked()` is true, so exiting
 /// containers never leave stale `output` DNAT rules behind when other
 /// containers remain published.
@@ -1239,7 +1261,7 @@ impl Bridges {
     }
 
     /// Creates the bridge (once) with its gateway address (and IPv6 one)
-    /// and brings it up, with its rules in Kiri's tables. All or nothing: on
+    /// and brings it up, with its rules in Piri's tables. All or nothing: on
     /// an error the bridge is gone again and not recorded, so the next
     /// container tries afresh rather than starting with half the rules.
     pub fn ensure_with(&mut self, name: &str, gateway: Option<[u8; 4]>, prefix: u8, v6: Option<Ip6>, internal: bool) -> io::Result<i32> {
@@ -1430,7 +1452,7 @@ fn ipv6_forwarding(on: bool) -> io::Result<()> {
 static MADE_BRIDGES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// Linux host, stopping: removes the bridges this agent brought up (only
-/// those: another engine's may share the network namespace) and Kiri's
+/// those: another engine's may share the network namespace) and Piri's
 /// nftables table, so nothing of the engine is left in the host's network.
 pub fn remove_host_network() {
     if !HOST_NETNS_CLAIMED.load(std::sync::atomic::Ordering::Acquire) {
@@ -1895,5 +1917,39 @@ mod tests {
         assert_eq!(probe_abstract_lock(name.as_bytes(), me), LockProbe::TransientBusy);
         let rebound = try_bind_abstract_socket(name.as_bytes()).expect("rebind succeeds once first fd closes");
         drop(rebound);
+    }
+
+    #[test]
+    fn parse_egress_routes_orders_longest_prefix_first_and_supports_bypass_prefixes() {
+        let rules = parse_egress_route_strs(["10.0.0.0/12", "!10.0.1.0/24", "10.0.1.200/32", "198.18.0.0/15", "!10.0.1.0/24"]);
+        assert_eq!(
+            rules,
+            vec![
+                netlink::EgressRule { net: [10, 0, 1, 200], prefix: 32, bypass: false },
+                netlink::EgressRule { net: [10, 0, 1, 0], prefix: 24, bypass: true },
+                netlink::EgressRule { net: [198, 18, 0, 0], prefix: 15, bypass: false },
+                netlink::EgressRule { net: [10, 0, 0, 0], prefix: 12, bypass: false },
+            ]
+        );
+        assert!(has_active_egress(&rules));
+        assert!(!egress_prefers_dns_relay(&rules));
+
+        let bypass_only = parse_egress_route_strs(["!0.0.0.0/0"]);
+        assert!(!has_active_egress(&bypass_only));
+        assert!(!egress_prefers_dns_relay(&bypass_only));
+
+        let full = parse_egress_route_strs(["0.0.0.0/0", "!10.0.1.0/24"]);
+        assert!(has_active_egress(&full));
+        assert!(egress_prefers_dns_relay(&full));
+
+        // OpenVPN / WireGuard `def1` full-tunnel splits the default route into 0/1 + 128.0/1 (#1137).
+        let def1 = parse_egress_route_strs(["0.0.0.0/1", "128.0.0.0/1", "!192.168.64.0/24"]);
+        assert!(has_active_egress(&def1));
+        assert!(egress_prefers_dns_relay(&def1));
+
+        let half_only = parse_egress_route_strs(["0.0.0.0/1"]);
+        assert!(!egress_prefers_dns_relay(&half_only));
+        let half_bypassed = parse_egress_route_strs(["0.0.0.0/1", "!128.0.0.0/1"]);
+        assert!(!egress_prefers_dns_relay(&half_bypassed));
     }
 }

@@ -1,8 +1,8 @@
-//! Settings → Resources on Windows. Kiri's engine runs in WSL's one VM,
+//! Settings → Resources on Windows. Piri's engine runs in WSL's one VM,
 //! whose CPUs and memory are `processors` and `memory` under `[wsl2]` in
 //! %USERPROFILE%\.wslconfig (memory is half of the PC's when unset). Saving
 //! writes those two keys and keeps the rest of the file; they apply when
-//! WSL restarts, which stops every WSL distro, not only Kiri's.
+//! WSL restarts, which stops every WSL distro, not only Piri's.
 
 use std::io;
 use std::path::PathBuf;
@@ -52,12 +52,21 @@ fn user_distros() -> Vec<String> {
     crate::wslsync::parse_wsl_distros(&out.stdout, crate::engine::distro().as_deref())
 }
 
+/// Longer timeout when enabling the engine distro itself, which may download
+/// and SHA-256-verify the pinned Linux `docker`, Compose and buildx binaries
+/// on first enable (#1125).
+const ENGINE_WSL_LIMIT: std::time::Duration = std::time::Duration::from_secs(180);
+
 fn run_distro_script(distro: &str, script: &str) -> io::Result<String> {
+    run_distro_script_within(distro, script, crate::update::WSL_LIMIT)
+}
+
+fn run_distro_script_within(distro: &str, script: &str, limit: std::time::Duration) -> io::Result<String> {
     let mut cmd = crate::win::tool("wsl.exe");
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
     let out = crate::update::output_within(
         cmd.args(crate::wslsync::wsl_sh(distro, script)),
-        crate::update::WSL_LIMIT,
+        limit,
     )?;
     if !out.status.success() {
         let err = crate::wslsync::wsl_text(&out.stderr);
@@ -92,6 +101,7 @@ pub fn apply_wsl_integration(disabled: Option<&str>, background: bool) -> io::Re
     } else if !crate::client::alive_quick() {
         return Ok(());
     }
+    let engine_distro = crate::engine::distro();
     let available = user_distros();
     let mut active = Vec::new();
     let mut first_err: Option<io::Error> = None;
@@ -99,6 +109,16 @@ pub fn apply_wsl_integration(disabled: Option<&str>, background: bool) -> io::Re
         let Some(name) = available.iter().find(|a| a.eq_ignore_ascii_case(want)) else {
             continue;
         };
+        if crate::wslsync::is_user_engine_distro(name, engine_distro.as_deref()) {
+            let script = crate::wslsync::wsl_engine_enable_script("");
+            if let Err(e) = run_distro_script_within(name, &script, ENGINE_WSL_LIMIT) {
+                crate::serve::log(&format!("wsl engine integration ({name}): {e}"));
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
+            }
+            continue;
+        }
         let script = crate::wslsync::wsl_enable_script(name, "");
         match run_distro_script(name, &script) {
             Ok(out) => {
@@ -120,7 +140,11 @@ pub fn apply_wsl_integration(disabled: Option<&str>, background: bool) -> io::Re
         first_err = Some(e);
     }
     if let Some(off) = disabled {
-        let script = crate::wslsync::wsl_disable_script(off, "");
+        let script = if crate::wslsync::is_user_engine_distro(off, engine_distro.as_deref()) {
+            crate::wslsync::wsl_engine_disable_script("")
+        } else {
+            crate::wslsync::wsl_disable_script(off, "")
+        };
         if let Err(e) = run_distro_script(off, &script) {
             crate::serve::log(&format!("wsl integration disable ({off}): {e}"));
             if first_err.is_none() {
@@ -134,10 +158,10 @@ pub fn apply_wsl_integration(disabled: Option<&str>, background: bool) -> io::Re
     }
 }
 
-/// Re-applies enabled WSL distros in the background when Kiri starts or
+/// Re-applies enabled WSL distros in the background when Piri starts or
 /// reconnects to the engine (handling `wsl --shutdown`).
 pub fn sync_wsl_integration_soon() {
-    std::thread::spawn(|| {
+    crate::win::spawn_logged("kiri-wsl-sync", || {
         if let Err(e) = apply_wsl_integration(None, true) {
             crate::serve::log(&format!("wsl integration sync: {e}"));
         }
@@ -232,7 +256,7 @@ fn physical_mib() -> u64 {
 }
 
 /// What the running VM has: CPUs, and memory in MiB as Linux reports it
-/// (MemTotal; see `as_set`). None while Kiri's engine isn't running, so
+/// (MemTotal; see `as_set`). None while Piri's engine isn't running, so
 /// that Settings never starts WSL.
 fn running() -> Option<(u64, u64)> {
     if crate::serve::is_stopped() || !crate::client::alive() {
@@ -271,12 +295,17 @@ fn event() -> Value {
     let cpus = get(&text, "processors").and_then(|v| v.parse().ok()).unwrap_or(max_cpus).clamp(1, max_cpus);
     let memory = get(&text, "memory").and_then(|v| mib(&v)).unwrap_or(max_mib / 2);
     let now = running();
+    let engine_distro = crate::engine::distro();
     let enabled = enabled_distros();
     let wsl_distros: Vec<Value> = user_distros()
         .into_iter()
         .map(|name| {
             let on = enabled.iter().any(|e| e.eq_ignore_ascii_case(&name));
-            json!({ "name": name, "on": on })
+            if crate::wslsync::is_user_engine_distro(&name, engine_distro.as_deref()) {
+                json!({ "name": name, "on": on, "engine": true })
+            } else {
+                json!({ "name": name, "on": on })
+            }
         })
         .collect();
     json!({
@@ -289,7 +318,7 @@ fn event() -> Value {
         "max_cpus": max_cpus,
         "max_memory_mib": max_mib,
         "overridden": false,
-        "restart_note": "Restarting restarts WSL: every WSL distro stops, not only Kiri's, and Kiri's containers start again as they're set to.",
+        "restart_note": "Restarting restarts WSL: every WSL distro stops, not only Piri's, and Piri's containers start again as they're set to.",
         "wsl_distros": wsl_distros,
     })
 }
@@ -308,7 +337,7 @@ fn save(body: &Value) -> io::Result<()> {
 
 /// Reads (or saves, then reads) the CPUs, memory and WSL integration for Settings.
 pub fn resources(body: Option<Value>) {
-    std::thread::spawn(move || {
+    crate::win::spawn_logged("kiri-wsl-resources", move || {
         if let Some(b) = &body
             && let Some(distro) = b["wsl_distro"].as_str()
         {
@@ -323,7 +352,7 @@ pub fn resources(body: Option<Value>) {
         let ev = event();
         let running = ev["awake"] == true || !crate::serve::is_stopped();
         match saved {
-            // While Kiri's engine is on, the toast offers to restart WSL now.
+            // While Piri's engine is on, the toast offers to restart WSL now.
             Some(Ok(())) => emit(json!({"type": "notice", "kind": "ok", "text": tr("Saved in .wslconfig. WSL uses these from its next start"), "act": if running { "restartvm" } else { "" }}).to_string()),
             Some(Err(e)) => emit(notice("error", &trf("Could not save .wslconfig: {error}", &[("error", &e)]))),
             None => {}
@@ -332,9 +361,9 @@ pub fn resources(body: Option<Value>) {
     });
 }
 
-/// Restart to apply: WSL stops and Kiri's engine starts again.
+/// Restart to apply: WSL stops and Piri's engine starts again.
 pub fn restart() {
-    std::thread::spawn(|| {
+    crate::win::spawn_logged("kiri-wsl-restart", || {
         emit(json!({"type": "state", "state": "stopping"}).to_string());
         let mut cmd = crate::win::tool("wsl.exe");
         std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);

@@ -150,9 +150,21 @@ impl Response {
         serde_json::from_slice(&self.body).unwrap_or(Value::Null)
     }
 
-    /// The daemon's `{"message": …}` on failure, or the body as text.
+    /// The daemon's `{"message": …}` on failure, or the body as text, falling
+    /// back to `HTTP <status>` so an empty or whitespace error body never
+    /// surfaces as a blank toast.
     pub fn error(&self) -> String {
-        self.json()["message"].as_str().map(str::to_owned).unwrap_or_else(|| String::from_utf8_lossy(&self.body).into_owned())
+        let json = self.json();
+        if let Some(msg) = json["message"].as_str().map(str::trim).filter(|m| !m.is_empty()) {
+            return msg.to_owned();
+        }
+        let body = String::from_utf8_lossy(&self.body);
+        let trimmed = body.trim();
+        if trimmed.is_empty() || json.get("message").is_some() {
+            format!("HTTP {}", self.status)
+        } else {
+            trimmed.to_owned()
+        }
     }
 
     pub fn ok(&self) -> bool {
@@ -163,7 +175,7 @@ impl Response {
 fn head(r: &mut impl BufRead) -> io::Result<(u16, Option<usize>, bool)> {
     let mut line = String::new();
     r.read_line(&mut line)?;
-    let status = line.split_whitespace().nth(1).and_then(|s| s.parse().ok()).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Kiri is not answering"))?;
+    let status = line.split_whitespace().nth(1).and_then(|s| s.parse().ok()).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Piri is not answering"))?;
     let (mut len, mut chunked) = (None, false);
     loop {
         line.clear();
@@ -323,8 +335,8 @@ impl<W: Write> Write for Chunked<W> {
     }
 }
 
-/// Kiri's own version from a `/version` answer: `KiriVersion`, or `Version`
-/// from an engine older than that field (it reported Kiri's version there;
+/// Piri's own version from a `/version` answer: `KiriVersion`, or `Version`
+/// from an engine older than that field (it reported Piri's version there;
 /// it is now the Docker Engine version clients gate on).
 pub fn kiri_version(version: &Value) -> Option<&str> {
     version["KiriVersion"].as_str().or_else(|| version["Version"].as_str())
@@ -358,7 +370,7 @@ pub fn get_background(path: &str) -> io::Result<Value> {
     Ok(r.json())
 }
 
-/// The docker CLI Kiri ships, as the Mac's `docker_cli` (for builds.rs).
+/// The docker CLI Piri ships, as the Mac's `docker_cli` (for builds.rs).
 #[cfg(windows)]
 pub fn docker_cli() -> Option<String> {
     Some(crate::detail::docker_cli())
@@ -432,17 +444,17 @@ pub fn alive() -> bool {
 }
 
 /// Probes the engine pipe for CLI-shared callers (`import.rs`), surfacing the
-/// pipe's refusal message when Kiri is stopped or setup is unfinished.
+/// pipe's refusal message when Piri is stopped or setup is unfinished.
 #[allow(dead_code)]
 pub fn check_alive() -> io::Result<()> {
     match request_within("GET", "/_ping", None, true, Some(PING_WAIT)) {
         Ok(r) if r.ok() => Ok(()),
         Ok(r) => {
             let err = r.error();
-            let msg = if err.trim().is_empty() { "Kiri isn't running. Open Kiri, or start it with `kiri start`" } else { err.trim() };
+            let msg = if err.trim().is_empty() { "Piri isn't running. Open Piri, or start it with `kiri start`" } else { err.trim() };
             Err(io::Error::new(io::ErrorKind::NotConnected, msg.to_owned()))
         }
-        Err(_) => Err(io::Error::new(io::ErrorKind::NotConnected, "Kiri isn't running. Open Kiri, or start it with `kiri start`")),
+        Err(_) => Err(io::Error::new(io::ErrorKind::NotConnected, "Piri isn't running. Open Piri, or start it with `kiri start`")),
     }
 }
 
@@ -879,5 +891,16 @@ mod tests {
 
         let _ = hold_tx.send(());
         let _ = srv.join();
+    }
+
+    #[test]
+    fn response_error_trims_and_falls_back_to_http_status_when_empty() {
+        let resp = |status: u16, body: &[u8]| Response { status, body: body.to_vec() };
+        assert_eq!(resp(409, br#"{"message":"  port is already allocated \n"}"#).error(), "port is already allocated");
+        assert_eq!(resp(502, b"  bad gateway\r\n").error(), "bad gateway");
+        assert_eq!(resp(404, b"").error(), "HTTP 404");
+        assert_eq!(resp(500, b"   \r\n\t ").error(), "HTTP 500");
+        assert_eq!(resp(503, br#"{"message":""}"#).error(), "HTTP 503");
+        assert_eq!(resp(503, br#"{"message":"   "}"#).error(), "HTTP 503");
     }
 }

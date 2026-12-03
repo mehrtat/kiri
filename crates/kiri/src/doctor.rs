@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use crate::flavor::CONTEXT;
 
-const USAGE: &str = "usage: kiri doctor [--json]   whether Kiri works here, and what to run when a part doesn't (exit 1 on a failure)";
+const USAGE: &str = "usage: piri doctor [--json]   whether Piri works here, and what to run when a part doesn't (exit 1 on a failure)";
 
 /// How long the engine gets for all its answers, and docker for its.
 const ENGINE_WAIT: Duration = Duration::from_secs(10);
@@ -28,7 +28,7 @@ enum Status {
     Ok,
     /// Works, but not all the way: names, a router moved aside, docker elsewhere.
     Warn,
-    /// Kiri can't be used until it is put right: the exit code says so.
+    /// Piri can't be used until it is put right: the exit code says so.
     Fail,
 }
 
@@ -133,12 +133,16 @@ fn checks() -> Vec<Check> {
         let loaded = std::path::Path::new("/sys/module/nf_tables").exists();
         out.extend(kernel_modules(std::path::Path::new("/lib/modules"), release.trim(), loaded));
     }
+    #[cfg(target_os = "linux")]
+    if !forwarded && let Some(detail) = crate::fontconfig::doctor_detail_env() {
+        out.push(check("ui", Status::Warn, detail));
+    }
     out
 }
 
 /// The running kernel's modules. A kernel package upgraded without a reboot
 /// takes the running release's modules off the disk (as Arch's does), and a
-/// module not loaded by then can't load. Kiri's NAT needs nf_tables: without
+/// module not loaded by then can't load. Piri's NAT needs nf_tables: without
 /// it containers resolve names and reach this machine, and nothing past it,
 /// so a build's `FROM` fails at every mirror as "not found". Said only when
 /// another release has its modules, so a kernel with everything built in
@@ -233,7 +237,7 @@ fn engine_checks(
         Some(Err(_)) if forwarded => check(
             "engine",
             Status::Fail,
-            "the engine isn't running in Kiri's WSL distro: kiri start",
+            "the engine isn't running in Piri's WSL distro: kiri start",
         ),
         Some(Err((_, m))) => check("engine", Status::Fail, m.clone()),
         Some(Ok(_)) => engine_line(&got[1], &got[2], socket),
@@ -262,11 +266,11 @@ fn engine_line(version: &Answer, info: &Answer, socket: &str) -> Check {
             format!("answers /_ping, but /version failed: {m}"),
         ),
         // A Docker engine of another kind behind KIRI_SOCKET.
-        Some(Ok(v)) if v["Platform"]["Name"].as_str().is_some_and(|n| n != "Kiri") => check(
+        Some(Ok(v)) if v["Platform"]["Name"].as_str().is_some_and(|n| n != "Piri" && n != "Kiri") => check(
             "engine",
             Status::Warn,
             format!(
-                "{socket} is {}, not Kiri",
+                "{socket} is {}, not Piri",
                 v["Platform"]["Name"].as_str().unwrap_or("?")
             ),
         ),
@@ -275,7 +279,7 @@ fn engine_line(version: &Answer, info: &Answer, socket: &str) -> Check {
             "engine",
             Status::Ok,
             format!(
-                "Kiri {}, socket {socket}",
+                "Piri {}, socket {socket}",
                 v["KiriVersion"]
                     .as_str()
                     .or_else(|| v["Version"].as_str())
@@ -348,11 +352,11 @@ fn storage(info: &Answer) -> Option<Check> {
     }
 }
 
-/// macOS sends `*.kiri.local` lookups to Kiri only with its resolver file.
+/// macOS sends `*.kiri.local` lookups to Piri only with its resolver file.
 #[cfg(any(target_os = "macos", test))]
 fn names(installed: bool) -> Check {
     if installed {
-        check("names", Status::Ok, "*.kiri.local resolves to Kiri")
+        check("names", Status::Ok, "*.kiri.local resolves to Piri")
     } else {
         check(
             "names",
@@ -364,11 +368,11 @@ fn names(installed: bool) -> Check {
 
 // ---- docker ----
 
-/// Whether a docker host is this Kiri's socket: `Some(false)` only when
-/// both are local sockets and resolve to different files (another Kiri,
-/// such as the installed one next to Kiri Dev). On Linux, a root daemon
+/// Whether a docker host is this Piri's socket: `Some(false)` only when
+/// both are local sockets and resolve to different files (another Piri,
+/// such as the installed one next to Piri Dev). On Linux, a root daemon
 /// without `KIRI_SOCKET` binds both `/run/kiri/docker.sock` and
-/// `~/.kiri/run/docker.sock`, so both belong to this Kiri.
+/// `~/.kiri/run/docker.sock`, so both belong to this Piri.
 #[cfg(unix)]
 fn ours_unix(host: &str) -> Option<bool> {
     let raw = std::path::Path::new(host.strip_prefix("unix://")?);
@@ -378,7 +382,7 @@ fn ours_unix(host: &str) -> Option<bool> {
         return Some(true);
     }
     #[cfg(target_os = "linux")]
-    if std::env::var_os("KIRI_SOCKET").is_none() {
+    if crate::daemon::allows_home_socket_alias(std::env::var_os("KIRI_SOCKET").as_deref()) {
         use std::os::unix::fs::{FileTypeExt, MetadataExt};
         if let Ok(home_sock) = crate::daemon::home_socket_path()
             && let Ok(md) = std::fs::symlink_metadata(&home_sock)
@@ -485,9 +489,9 @@ fn docker(ours: &dyn Fn(&str) -> Option<bool>, create: &str) -> Check {
         .is_some_and(|r| r.ok)
     };
     let fix = match pinned {
-        Some(var) => format!("unset {var}, or point it at Kiri"),
-        // At this Kiri already: nothing to say, and no time spent asking.
-        None if ours != Some(false) && matches!(reached, Reached::Server(ref n) if n == "Kiri") => {
+        Some(var) => format!("unset {var}, or point it at Piri"),
+        // At this Piri already: nothing to say, and no time spent asking.
+        None if ours != Some(false) && matches!(reached, Reached::Server(ref n) if n == "Piri") => {
             String::new()
         }
         None if have_ours() => format!("docker context use {}", CONTEXT.get()),
@@ -510,36 +514,36 @@ fn docker_verdict(
         (None, Some(c)) => format!("context `{c}`"),
         (None, None) => "context unknown".into(),
     };
-    // Already pointed at Kiri: no answer then is the engine's trouble, not docker's.
+    // Already pointed at Piri: no answer then is the engine's trouble, not docker's.
     let at_kiri = ours == Some(true) || (pinned.is_none() && context == Some(CONTEXT.get()));
     match reached {
-        Reached::Server(n) if n == "Kiri" && ours == Some(false) => check(
+        Reached::Server(n) if n == "Piri" && ours == Some(false) => check(
             "docker",
             Status::Warn,
             format!(
-                "`docker` reaches another Kiri ({how}, {}): {fix}",
+                "`docker` reaches another Piri ({how}, {}): {fix}",
                 host.unwrap_or("?")
             ),
         ),
-        Reached::Server(n) if n == "Kiri" => check(
+        Reached::Server(n) if n == "Piri" => check(
             "docker",
             Status::Ok,
-            format!("`docker` reaches Kiri ({how})"),
+            format!("`docker` reaches Piri ({how})"),
         ),
         Reached::Server(n) if !n.is_empty() => check(
             "docker",
             Status::Warn,
-            format!("`docker` reaches {n}, not Kiri ({how}): {fix}"),
+            format!("`docker` reaches {n}, not Piri ({how}): {fix}"),
         ),
         Reached::Server(_) => check(
             "docker",
             Status::Warn,
-            format!("`docker` reaches an engine that isn't Kiri ({how}): {fix}"),
+            format!("`docker` reaches an engine that isn't Piri ({how}): {fix}"),
         ),
         Reached::Failed | Reached::TimedOut if at_kiri => check(
             "docker",
             Status::Warn,
-            format!("`docker` is set to Kiri ({how}) but gets no answer: see the engine line"),
+            format!("`docker` is set to Piri ({how}) but gets no answer: see the engine line"),
         ),
         Reached::Failed => check(
             "docker",
@@ -665,7 +669,7 @@ fn checks() -> Vec<Check> {
         docker(
             &|_| None,
             &format!(
-                "docker context use {} (Kiri creates it at start)",
+                "docker context use {} (Piri creates it at start)",
                 CONTEXT.get()
             ),
         ),
@@ -693,7 +697,7 @@ fn engine_from_wsl() -> Vec<Check> {
         return vec![check(
             "engine",
             Status::Fail,
-            "Kiri isn't set up yet: open Kiri from the Start menu",
+            "Piri isn't set up yet: open Piri from the Start menu",
         )];
     };
     let system = std::env::var_os("SystemRoot").map_or_else(
@@ -717,7 +721,7 @@ fn engine_from_wsl() -> Vec<Check> {
             let err = text(&r.err);
             let detail = match first_line(&err) {
                 // A kiri from before `kiri doctor` prints its usage.
-                why if why.is_empty() || why.starts_with("usage: kiri") => "the engine's kiri in WSL has no `kiri doctor` (it is older than this one): update Kiri".to_owned(),
+                why if why.is_empty() || why.starts_with("usage: kiri") => "the engine's kiri in WSL has no `kiri doctor` (it is older than this one): update Piri".to_owned(),
                 why => format!("the engine's kiri in WSL gave no doctor answer: {why}"),
             };
             vec![check("engine", Status::Fail, detail)]
@@ -797,7 +801,7 @@ mod tests {
     fn healthy() -> [Answer; 4] {
         [
             ok(Value::Null),
-            ok(json!({"KiriVersion": "0.3.0", "Platform": {"Name": "Kiri"}})),
+            ok(json!({"KiriVersion": "0.3.0", "Platform": {"Name": "Piri"}})),
             ok(json!({"KiriStorageReadOnly": null, "KiriStopped": false})),
             ok(
                 json!({"http": {"port": 80, "running": true, "serving": true, "env": null}, "https": {"port": 443, "running": true, "serving": true, "env": null}}),
@@ -837,7 +841,7 @@ mod tests {
         let c = engine_checks(&healthy(), SOCK, false, None);
         assert_eq!(names_of(&c), ["engine", "http", "https", "storage"]);
         assert!(c.iter().all(|c| c.status == Status::Ok), "{c:?}");
-        assert_eq!(c[0].detail, "Kiri 0.3.0, socket /run/kiri/docker.sock");
+        assert_eq!(c[0].detail, "Piri 0.3.0, socket /run/kiri/docker.sock");
     }
 
     #[test]
@@ -854,14 +858,14 @@ mod tests {
             engine_checks(&got, SOCK, false, None)[0].detail,
             "the engine answers, with an error: Internal Server Error"
         );
-        got[0] = err(io::ErrorKind::NotConnected, "Kiri isn't running. Open Kiri");
+        got[0] = err(io::ErrorKind::NotConnected, "Piri isn't running. Open Piri");
         assert_eq!(
             engine_checks(&got, SOCK, false, None)[0].detail,
-            "Kiri isn't running. Open Kiri"
+            "Piri isn't running. Open Piri"
         );
         assert_eq!(
             engine_checks(&got, SOCK, true, None)[0].detail,
-            "the engine isn't running in Kiri's WSL distro: kiri start"
+            "the engine isn't running in Piri's WSL distro: kiri start"
         );
         got[0] = err(
             io::ErrorKind::PermissionDenied,
@@ -873,10 +877,10 @@ mod tests {
                 .starts_with("permission denied")
         );
         // Down because the disk went read-only: that is the line that says why.
-        let ro = engine_checks(&got, SOCK, false, Some("Kiri's disk is read-only".into()));
+        let ro = engine_checks(&got, SOCK, false, Some("Piri's disk is read-only".into()));
         assert_eq!(
             ro[1],
-            check("storage", Status::Fail, "Kiri's disk is read-only")
+            check("storage", Status::Fail, "Piri's disk is read-only")
         );
     }
 
@@ -897,7 +901,7 @@ mod tests {
             ok(json!({"Version": "27.3.1", "Platform": {"Name": "Docker Engine - Community"}}));
         assert_eq!(
             engine_checks(&got, SOCK, false, None)[0].detail,
-            "/run/kiri/docker.sock is Docker Engine - Community, not Kiri"
+            "/run/kiri/docker.sock is Docker Engine - Community, not Piri"
         );
         got[1] = ok(json!({"Version": "0.1.9"}));
         assert_eq!(
@@ -905,7 +909,7 @@ mod tests {
             check(
                 "engine",
                 Status::Ok,
-                "Kiri 0.1.9, socket /run/kiri/docker.sock"
+                "Piri 0.1.9, socket /run/kiri/docker.sock"
             )
         );
         got[1] = None;
@@ -949,7 +953,7 @@ mod tests {
             ok(json!({"http": 1, "https": 2})),
             err(
                 io::ErrorKind::Other,
-                "Kiri does not support GET /kiri/domains yet",
+                "Piri does not support GET /kiri/domains yet",
             ),
             None,
         ] {
@@ -986,7 +990,7 @@ mod tests {
     #[test]
     fn docker_is_ok_only_at_this_kiri_and_its_advice_fits_the_case() {
         let ctx = CONTEXT.get();
-        let kiri = Reached::Server("Kiri".into());
+        let kiri = Reached::Server("Piri".into());
         assert_eq!(
             docker_verdict(
                 &kiri,
@@ -1010,7 +1014,7 @@ mod tests {
             "docker context use kiri",
         );
         assert!(
-            other_kiri.status == Status::Warn && other_kiri.detail.contains("another Kiri"),
+            other_kiri.status == Status::Warn && other_kiri.detail.contains("another Piri"),
             "{other_kiri:?}"
         );
         let desktop = docker_verdict(
@@ -1024,7 +1028,7 @@ mod tests {
         );
         assert_eq!(
             desktop.detail,
-            "`docker` reaches Docker Desktop 4.40.0 (187762), not Kiri (context `desktop-linux`): docker context use kiri"
+            "`docker` reaches Docker Desktop 4.40.0 (187762), not Piri (context `desktop-linux`): docker context use kiri"
         );
         assert!(
             docker_verdict(
@@ -1037,9 +1041,9 @@ mod tests {
                 "x"
             )
             .detail
-            .contains("isn't Kiri")
+            .contains("isn't Piri")
         );
-        // On Kiri's context and nothing answers: the engine is the trouble, not the context.
+        // On Piri's context and nothing answers: the engine is the trouble, not the context.
         let down = docker_verdict(
             &Reached::Failed,
             "Cannot connect",
@@ -1052,7 +1056,7 @@ mod tests {
         assert_eq!(
             down.detail,
             format!(
-                "`docker` is set to Kiri (context `{ctx}`) but gets no answer: see the engine line"
+                "`docker` is set to Piri (context `{ctx}`) but gets no answer: see the engine line"
             )
         );
         let pinned = docker_verdict(
@@ -1062,11 +1066,11 @@ mod tests {
             None,
             Some("DOCKER_HOST"),
             None,
-            "unset DOCKER_HOST, or point it at Kiri",
+            "unset DOCKER_HOST, or point it at Piri",
         );
         assert_eq!(
             pinned.detail,
-            "`docker` reaches no engine (DOCKER_HOST is set): Cannot connect to the Docker daemon at tcp://10.0.0.9:2375.; unset DOCKER_HOST, or point it at Kiri"
+            "`docker` reaches no engine (DOCKER_HOST is set): Cannot connect to the Docker daemon at tcp://10.0.0.9:2375.; unset DOCKER_HOST, or point it at Piri"
         );
         assert!(
             docker_verdict(
@@ -1100,12 +1104,12 @@ mod tests {
     #[test]
     fn a_tool_is_read_as_it_writes_and_stopped_with_its_children() {
         let big = run_for(
-            Command::new("sh").args(["-c", "head -c 300000 /dev/zero | tr '\\0' x >&2; echo Kiri"]),
+            Command::new("sh").args(["-c", "head -c 300000 /dev/zero | tr '\\0' x >&2; echo Piri"]),
             Instant::now() + Duration::from_secs(5),
         )
         .unwrap()
         .unwrap();
-        assert!(big.ok && big.err.len() == 300_000 && text(&big.out).trim() == "Kiri");
+        assert!(big.ok && big.err.len() == 300_000 && text(&big.out).trim() == "Piri");
         let marker = format!("kiri-doctor-hang-{}", std::process::id());
         let t = Instant::now();
         let hung = run_for(
@@ -1140,17 +1144,17 @@ mod tests {
 
     #[test]
     fn windows_reads_the_wsl_sides_answer() {
-        let out = r#"{"checks":[{"detail":"Kiri 0.3.0","name":"engine","status":"ok"},{"detail":"read-only","name":"storage","status":"fail"}],"ok":false}"#;
+        let out = r#"{"checks":[{"detail":"Piri 0.3.0","name":"engine","status":"ok"},{"detail":"read-only","name":"storage","status":"fail"}],"ok":false}"#;
         assert_eq!(
             from_forwarded(out).unwrap(),
             vec![
-                check("engine", Status::Ok, "Kiri 0.3.0"),
+                check("engine", Status::Ok, "Piri 0.3.0"),
                 check("storage", Status::Fail, "read-only")
             ]
         );
         for bad in [
             "",
-            "kiri: usage: kiri COMMAND",
+            "kiri: usage: piri COMMAND",
             r#"{"checks":[{"name":"engine","status":"maybe","detail":""}]}"#,
         ] {
             assert!(from_forwarded(bad).is_none(), "{bad}");
@@ -1168,7 +1172,7 @@ mod tests {
         let warn_only = [check("http", Status::Warn, "off"), names(false)];
         assert_eq!(to_json(&warn_only)["ok"], true);
         let failed = [
-            check("engine", Status::Ok, "Kiri 0.3.0"),
+            check("engine", Status::Ok, "Piri 0.3.0"),
             check("storage", Status::Fail, "the store is read-only"),
         ];
         let j = to_json(&failed);
@@ -1179,7 +1183,7 @@ mod tests {
         );
         assert_eq!(
             render(&failed),
-            "engine        ok    Kiri 0.3.0\nstorage       fail  the store is read-only\n"
+            "engine        ok    Piri 0.3.0\nstorage       fail  the store is read-only\n"
         );
     }
 
@@ -1194,5 +1198,29 @@ mod tests {
             );
         }
         assert!(!crate::docker::handles("doctor"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linux_ui_fontconfig_bypass_renders_as_non_fatal_warn() {
+        let dir = std::env::temp_dir().join(format!("kiri-doc-fc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let state = dir.join(".kiri");
+        let fc = dir.join(".cache/fontconfig");
+        std::fs::create_dir_all(&fc).unwrap();
+        let mut valid = vec![0u8; 48];
+        valid[..4].copy_from_slice(&0xFC02_FC04_u32.to_ne_bytes());
+        std::fs::write(fc.join("roboto-le64.cache-9"), valid).unwrap();
+        let scan = crate::fontconfig::scan_dir(&fc).unwrap();
+        crate::fontconfig::record_bypass(&state, &scan).unwrap();
+
+        let detail = crate::fontconfig::doctor_detail(Some(&state), None, Some(&dir)).unwrap();
+        let checks = [check("engine", Status::Ok, "Piri 0.3.0"), check("ui", Status::Warn, detail)];
+        let j = to_json(&checks);
+        assert_eq!(j["ok"], true);
+        assert_eq!(j["checks"][1]["name"], "ui");
+        assert_eq!(j["checks"][1]["status"], "warn");
+        assert!(render(&checks).contains("fc-cache -rf"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

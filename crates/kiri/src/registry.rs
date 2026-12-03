@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use kiri_image::tls;
 
-const USAGE: &str = "usage: kiri registry trust HOST [--ca FILE] [--client-cert FILE --client-key FILE] [--yes]\n\
+const USAGE: &str = "usage: piri registry trust HOST [--ca FILE] [--client-cert FILE --client-key FILE] [--yes]\n\
     \x20      kiri registry ls\n\
     \x20      kiri registry rm HOST\n\
     \x20      kiri registry mirror order [--test] | builtin on|off\n\

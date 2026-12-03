@@ -31,7 +31,7 @@ use super::http::{self, Request};
 /// The image buildx's docker-container driver runs, by the tag it uses.
 pub const IMAGE: &str = "moby/buildkit:buildx-stable-1";
 /// What a fresh pull fetches: that tag's index on 2026-10-30 (BuildKit
-/// 0.2x), pinned so every Kiri builds with the same BuildKit. Stored under
+/// 0.2x), pinned so every Piri builds with the same BuildKit. Stored under
 /// [`IMAGE`].
 const PINNED: &str = "moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea";
 /// Verified `linux/amd64` and `linux/arm64` config digests of [`PINNED`].
@@ -47,7 +47,7 @@ fn is_pinned(store: &kiri_image::Store, i: &kiri_image::Image) -> bool {
 fn container_is_pinned(engine: &Engine, id: &str) -> bool {
     engine.with(id, |c| PINNED_CONFIGS.contains(&c.spec.image_id.as_str())).unwrap_or(false)
 }
-/// Marks the container as Kiri's builder. It stays in `docker ps`, as
+/// Marks the container as Piri's builder. It stays in `docker ps`, as
 /// buildx's does on any engine.
 const LABEL: &str = "dev.kiri.builder";
 /// Per build: the context and registry logins, in the builder's own /tmp.
@@ -141,7 +141,7 @@ pub fn entitlements_setting() -> Vec<String> {
     settings()["entitlements"].as_array().into_iter().flatten().filter_map(|e| e.as_str().map(str::to_owned)).collect()
 }
 
-/// Whether `kiri build` tries Kiri's own builder first (Settings `native`,
+/// Whether `kiri build` tries Piri's own builder first (Settings `native`,
 /// `kiri builder use forge|buildkit`): on by default. A build's
 /// `--builder` and `KIRI_NATIVE_BUILD` come first (nativebuild.rs).
 pub fn native_setting() -> bool {
@@ -155,10 +155,10 @@ fn native_of(settings: &Value) -> bool {
 /// buildkitd.toml, written at each start: the garbage collector's limits.
 /// BuildKit 0.17+ keys: the cache may use up to `maxUsedSpace`, and GC never
 /// takes it below `reservedSpace`.
-/// `registries` is the mirror's part (mirror.rs): Kiri's own images for `FROM`.
+/// `registries` is the mirror's part (mirror.rs): Piri's own images for `FROM`.
 fn config_toml(limit: u64, registries: &str) -> String {
     format!(
-        "# Written by Kiri each time its builder starts (Settings: the build cache's size).\n[worker.oci]\n  gc = true\n  maxUsedSpace = {limit}\n  reservedSpace = {}\n{registries}",
+        "# Written by Piri each time its builder starts (Settings: the build cache's size).\n[worker.oci]\n  gc = true\n  maxUsedSpace = {limit}\n  reservedSpace = {}\n{registries}",
         limit / 4
     )
 }
@@ -242,7 +242,7 @@ fn ensure_image(engine: &Engine, say: &mut dyn FnMut(&str)) -> Result<kiri_image
     if let Some(i) = engine.image(IMAGE)?.filter(|i| is_pinned(&engine.store, i)) {
         return Ok(i);
     }
-    say(&format!("Pulling {IMAGE} for Kiri's builder"));
+    say(&format!("Pulling {IMAGE} for Piri's builder"));
     let reference = Reference::parse(PINNED).map_err(|e| Error::Io(io::Error::other(e.to_string())))?;
     let pulled = Client::new()
         .pull(&engine.store, &reference, &Platform::host_linux(), &|_| {})
@@ -319,7 +319,7 @@ fn create_with(engine: &Engine, requested: Option<&Value>, say: &mut dyn FnMut(&
 
 /// `POST /containers/<builder>/start` from buildx (its docker-container
 /// driver starts the container itself), and the start half of `/restart`:
-/// for Kiri's builder, writes today's config (when not already running) and
+/// for Piri's builder, writes today's config (when not already running) and
 /// starts it under [`ENSURE`], so the mirror address, cache limit and
 /// registries are today's and nothing comes between writing the config and
 /// starting the container. `None` for any other container.
@@ -371,24 +371,26 @@ fn start_with(
 }
 
 /// What the builder's registry tables come from: daemon.json's settings,
-/// the registries mirrored from Kiri's store, those reached without verified
+/// the registries mirrored from Piri's store, those reached without verified
 /// TLS, and whether the builder runs on the host network.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Registries {
     config: std::sync::Arc<kiri_image::RegistryConfig>,
     mirrored: Vec<String>,
     unverified: Vec<String>,
     host_net: bool,
+    endpoint: Option<String>,
 }
 
 impl Registries {
-    fn now(names: &[String], host_net: bool) -> Registries {
+    fn now(engine: &Engine, names: &[String], host_net: bool) -> Registries {
         let config = super::daemon_json::current();
         let mut mirrored = names.to_vec();
         mirrored.sort();
         mirrored.dedup();
         let unverified = super::mirror::unverified(&config, names);
-        Registries { config, mirrored, unverified, host_net }
+        let endpoint = super::mirror::upload_endpoint(engine, host_net);
+        Registries { config, mirrored, unverified, host_net, endpoint }
     }
 }
 
@@ -413,7 +415,7 @@ fn is_stale(written: Option<&Registries>, current: &Registries) -> bool {
 fn write_config(engine: &Engine, id: &str) -> Result<(), Error> {
     let names = super::mirror::registry_names(engine);
     let host_net = builder_host_net(engine, id);
-    let current = Registries::now(&names, host_net);
+    let current = Registries::now(engine, &names, host_net);
     let toml = config_toml(cache_limit(), &super::mirror::config_for(engine, &current.config, &names, host_net));
     let archive = tar(&[("buildkit/", None), ("buildkit/buildkitd.toml", Some(toml.as_bytes()))]);
     let written = copy_in(engine, id, "/etc", &mut io::Cursor::new(archive));
@@ -463,7 +465,7 @@ fn refresh_with(
     }
 }
 
-/// Stops a running builder (resumed first, if Kiri paused it), and only
+/// Stops a running builder (resumed first, if Piri paused it), and only
 /// then writes today's config, into a container nothing runs in: a builder
 /// that would not stop keeps running with what [`WRITTEN`] says it has.
 /// Returns `true` only once the builder has stopped and its config is written.
@@ -517,7 +519,7 @@ const STOP_THEN_WRITE: [Step; 3] = [Step::Resume, Step::Stop, Step::Write];
 /// edited by hand, or a new registry pulled into the store since it was written.
 fn stale_now(engine: &Engine) -> bool {
     let host_net = find(engine).is_some_and(|(id, _)| builder_host_net(engine, &id));
-    is_stale(WRITTEN.lock().unwrap_or_else(|e| e.into_inner()).as_deref(), &Registries::now(&super::mirror::registry_names(engine), host_net))
+    is_stale(WRITTEN.lock().unwrap_or_else(|e| e.into_inner()).as_deref(), &Registries::now(engine, &super::mirror::registry_names(engine), host_net))
 }
 
 /// Whether a builder is restarted with today's config now: only one that is
@@ -643,7 +645,7 @@ fn hide_amd64_qemu(engine: &Engine, id: &str) {
 /// policy and with today's config, and buildx then starts and uses it.
 /// Only a build makes it: buildx looking the container up (`docker buildx
 /// ls`, `inspect`, the window's Builds view) makes and pulls nothing, so a
-/// fresh Kiri has no builder, image or cache volume until the first build.
+/// fresh Piri has no builder, image or cache volume until the first build.
 /// None for any other name, or when the builder exists (the usual 409).
 pub fn create_for_buildx(engine: &Engine, req: &Request) -> Option<Result<Value, Error>> {
     if req.query("name").map(|n| n.trim_start_matches('/')) != Some(container_name().as_str()) {
@@ -705,7 +707,7 @@ pub(super) fn ensure_running(engine: &Engine, say: &mut dyn FnMut(&str)) -> Resu
     }
     if status != Status::Running || stale {
         write_config(engine, &id)?;
-        say("Starting Kiri's builder (BuildKit)");
+        say("Starting Piri's builder (BuildKit)");
         engine.start(&id)?;
     } else if engine.is_paused(&id) {
         engine.pause(&id, false)?;
@@ -726,7 +728,7 @@ fn wait_ready(engine: &Engine, id: &str) -> Result<(), Error> {
             let text: Vec<u8> = engine.logs(id, false).ok().flatten().map(|l| l.past.tail(Some(5)).flat_map(|r| r.data).collect()).unwrap_or_default();
             let text = String::from_utf8_lossy(&text);
             let tail: Vec<&str> = text.lines().collect();
-            return Err(Error::Io(io::Error::other(format!("Kiri's builder (BuildKit) did not start: {}", tail.join(" / ")))));
+            return Err(Error::Io(io::Error::other(format!("Piri's builder (BuildKit) did not start: {}", tail.join(" / ")))));
         }
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -841,9 +843,9 @@ fn tar(entries: &[(&str, Option<&[u8]>)]) -> Vec<u8> {
 /// Unpacks a tar archive into a directory of the container, as `docker cp` does.
 fn copy_in(engine: &Engine, id: &str, path: &str, archive: &mut dyn Read) -> Result<(), Error> {
     let stream = engine.copy(id, kiri_proto::copy_op::IN, path, kiri_proto::copy_flags::CHUNKED)?;
-    let mut to_guest = std::fs::File::from(stream.fd.try_clone()?);
+    let mut to_guest = stream.try_clone_file()?;
     api::send_chunks(archive, &mut to_guest)?;
-    let mut from_guest = std::fs::File::from(stream.fd.try_clone()?);
+    let mut from_guest = stream.try_clone_file()?;
     let frame = api::guest_frame(&mut from_guest)?;
     match kiri_proto::decode(&frame) {
         Ok(kiri_proto::Msg::CopyDone) => Ok(()),
@@ -857,7 +859,13 @@ fn copy_in(engine: &Engine, id: &str, path: &str, archive: &mut dyn Read) -> Res
 /// exit code and output.
 fn exec_with_input(engine: &Engine, id: &str, argv: &[String], input: &mut dyn Read) -> Result<(i32, String), Error> {
     let exec = engine.exec_create(id, internal_exec(argv, true, Vec::new()))?;
-    let (_, rx) = engine.exec_start(&exec)?;
+    let (_, rx) = match engine.exec_start(&exec) {
+        Ok(v) => v,
+        Err(e) => {
+            engine.forget_exec(&exec);
+            return Err(e);
+        }
+    };
     let mut buf = vec![0u8; 64 * 1024];
     loop {
         match input.read(&mut buf) {
@@ -947,7 +955,7 @@ impl Options {
     fn parse(req: &Request) -> Result<Options, Error> {
         if req.query("version") == Some("2") {
             return Err(Error::BadRequest(
-                "Kiri builds with the classic builder API (version 1): BuildKit sessions go to Kiri's builder through buildx (docker buildx use kiri-build)".into(),
+                "Piri builds with the classic builder API (version 1): BuildKit sessions go to Piri's builder through buildx (docker buildx use kiri-build)".into(),
             ));
         }
         let mut tags = Vec::new();
@@ -1060,7 +1068,7 @@ impl Options {
         for c in &self.cache_from {
             a.extend(["--import-cache".into(), format!("type=registry,ref={c}")]);
         }
-        // An image archive on stdout, which the daemon loads into Kiri's
+        // An image archive on stdout, which the daemon loads into Piri's
         // store; the names are quoted, the CSV way, since there may be several.
         a.push("--output".into());
         a.push(if self.tags.is_empty() { "type=docker,dest=-".into() } else { format!("type=docker,\"name={}\",dest=-", self.tags.join(",")) });
@@ -1316,7 +1324,7 @@ fn send_context(engine: &Engine, id: &str, dir: &str, req: &Request, r: &mut Buf
 }
 
 /// Runs the build: its progress (stderr) to the client as it comes, the
-/// image archive (stdout) into Kiri's store as it comes.
+/// image archive (stdout) into Piri's store as it comes.
 fn buildctl(engine: &Engine, id: &str, dir: &str, o: &Options, env: Vec<String>, out: &mut Out<'_>, probe: &UnixStream) -> Result<Vec<kiri_image::Image>, String> {
     let argv = o.argv(dir);
     if !o.build_id.is_empty() {
@@ -1340,7 +1348,13 @@ pub fn cancel(req: &Request, engine: &Engine) -> Result<Value, Error> {
 #[allow(clippy::too_many_arguments)]
 fn buildctl_run(engine: &Engine, id: &str, dir: &str, o: &Options, argv: Vec<String>, env: Vec<String>, out: &mut Out<'_>, probe: &UnixStream) -> Result<Vec<kiri_image::Image>, String> {
     let exec = engine.exec_create(id, internal_exec(&argv, false, env)).map_err(|e| format!("{e:?}"))?;
-    let (_, rx) = engine.exec_start(&exec).map_err(|e| format!("{e:?}"))?;
+    let (_, rx) = match engine.exec_start(&exec) {
+        Ok(v) => v,
+        Err(e) => {
+            engine.forget_exec(&exec);
+            return Err(format!("{e:?}"));
+        }
+    };
     let mut cancelled = false;
     let mut tail: Vec<String> = Vec::new();
     let loaded = std::thread::scope(|s| {
@@ -1401,7 +1415,7 @@ fn buildctl_run(engine: &Engine, id: &str, dir: &str, o: &Options, argv: Vec<Str
     match loaded {
         Ok(images) if !images.is_empty() => Ok(images),
         Ok(_) => Err("BuildKit sent no image".into()),
-        Err(e) => Err(format!("loading the built image into Kiri: {e}")),
+        Err(e) => Err(format!("loading the built image into Piri: {e}")),
     }
 }
 
@@ -1417,7 +1431,7 @@ fn failure(tail: &[String], code: i32) -> String {
 
 // --- Build cache -------------------------------------------------------------
 
-/// `POST /build/prune`: Kiri's own builder's caches, then BuildKit's prune
+/// `POST /build/prune`: Piri's own builder's caches, then BuildKit's prune
 /// if the builder exists (started for it if stopped).
 /// `{CachesDeleted, SpaceReclaimed}`, of both.
 pub fn prune(req: &Request, engine: &Engine) -> Result<Value, Error> {
@@ -1443,7 +1457,7 @@ pub fn prune(req: &Request, engine: &Engine) -> Result<Value, Error> {
     Ok(json!({"CachesDeleted": ids, "SpaceReclaimed": space}))
 }
 
-/// The caches of Kiri's own builder, as [`super::buildcache`] sees them.
+/// The caches of Piri's own builder, as [`super::buildcache`] sees them.
 fn native_caches<T>(engine: &Engine, f: impl FnOnce(&super::buildcache::Caches) -> T) -> Option<T> {
     let steps = super::buildcache::WorkerSteps { state_dir: super::state_dir().ok()? };
     // A Linux host's guest is a process of this machine: its cache folders
@@ -1452,7 +1466,7 @@ fn native_caches<T>(engine: &Engine, f: impl FnOnce(&super::buildcache::Caches) 
     Some(f(&super::buildcache::Caches { steps: &steps, store: &engine.store, mounts }))
 }
 
-/// Prunes Kiri's own builder's caches as the request asks: (ids, bytes).
+/// Prunes Piri's own builder's caches as the request asks: (ids, bytes).
 fn native_prune(req: &Request, engine: &Engine) -> Result<(Vec<String>, u64), Error> {
     let f = prune_filters(req)?;
     let sel = super::buildcache::Selection::of(req, &f)?;
@@ -1532,7 +1546,7 @@ fn parse_prune(text: &str) -> (Vec<String>, u64) {
     (ids, space)
 }
 
-/// `system df`'s BuildCache: Kiri's own builder's caches, and BuildKit's
+/// `system df`'s BuildCache: Piri's own builder's caches, and BuildKit's
 /// records while the builder runs (asking a stopped one would start it).
 pub fn cache(engine: &Engine) -> Value {
     let mut rows = native_caches(engine, super::buildcache::rows).unwrap_or_default();
@@ -1577,6 +1591,7 @@ mod tests {
             mirrored: vec!["docker.io".into()],
             unverified: unverified.iter().map(|s| s.to_string()).collect(),
             host_net: false,
+            endpoint: None,
         };
         let none = r(kiri_image::RegistryConfig::default(), &[]);
         let some = r(kiri_image::RegistryConfig { insecure: vec![kiri_image::Insecure::parse("registry.lan:5000").unwrap()], ..Default::default() }, &[]);
@@ -1586,7 +1601,7 @@ mod tests {
     }
 
     /// An image pulled from a new registry after the builder started makes it
-    /// stale so `buildkitd.toml` gets Kiri's mirror table (and unverified flags
+    /// stale so `buildkitd.toml` gets Piri's mirror table (and unverified flags
     /// when inside a listed network) for that registry; pulling again from an
     /// already-mirrored registry changes nothing.
     #[test]
@@ -1597,7 +1612,7 @@ mod tests {
             let unverified = super::super::mirror::unverified(&c, &mirrored);
             mirrored.sort();
             mirrored.dedup();
-            Registries { config: c.clone(), mirrored, unverified, host_net }
+            Registries { config: c.clone(), mirrored, unverified, host_net, endpoint: Some("172.17.0.1:47391".into()) }
         };
         let before = make(&["docker.io", "ghcr.io"], false);
         let after = make(&["docker.io", "ghcr.io", "10.1.2.3:5000"], false);
@@ -1606,8 +1621,9 @@ mod tests {
         // Pulling another image from an already-mirrored registry changes nothing.
         let same = make(&["ghcr.io", "docker.io"], false);
         assert!(!is_stale(Some(&before), &same));
-        // Switching the builder to `--driver-opt network=host` marks its mirror config stale.
+        // Switching the builder to `--driver-opt network=host` or moving the bridge gateway marks its mirror config stale.
         assert!(is_stale(Some(&before), &make(&["docker.io", "ghcr.io"], true)));
+        assert!(is_stale(Some(&before), &Registries { endpoint: Some("172.18.0.1:47391".into()), ..before.clone() }));
     }
 
     #[test]
@@ -2189,7 +2205,7 @@ mod tests {
         assert_eq!(rows[0]["InUse"], true);
     }
 
-    /// Kiri's own builder is on by default unless switched off.
+    /// Piri's own builder is on by default unless switched off.
     #[test]
     fn kiris_own_builder_is_on_by_default() {
         assert!(native_of(&Value::Null));

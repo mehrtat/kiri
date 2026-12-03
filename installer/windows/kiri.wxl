@@ -20,7 +20,7 @@
 
   <String Id="ExitDialogTitle" Value="{\WixUI_Font_Bigger}Completed the [ProductName] Setup Wizard" />
   <String Id="ExitDialogDescription" Value="Click the Finish button to exit the Setup Wizard." />
-  <String Id="KiriExitText" Value="The first time Kiri starts it sets up WSL 2 and its Linux engine. That takes a few minutes." />
-  <String Id="KiriExitCheckbox" Value="Launch Kiri" />
+  <String Id="KiriExitText" Value="The first time Piri starts it sets up WSL 2 and its Linux engine. That takes a few minutes." />
+  <String Id="KiriExitCheckbox" Value="Launch Piri" />
 
 </WixLocalization>

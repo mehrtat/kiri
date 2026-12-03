@@ -1,8 +1,9 @@
 #!/bin/bash
-# Kiri's Linux packages from the static (musl) binaries:
+# Piri's Linux packages from the static (musl) binaries:
 #   packaging/linux/build.sh <bindir> <outdir> [arch] [cli-dir] [window]
 #     bindir   holds kiri and kiri-init (cargo xtask linux: target/linux/release,
-#              or scripts/windows-engine.sh: target/linux-x86_64-musl)
+#              or scripts/windows-engine.sh: target/linux-x86_64-musl), and
+#              kiri-forge from fetch-forge.sh (else /usr/bin/kiri-forge links to kiri)
 #     outdir   gets the packages
 #     arch     x86_64 (default) or aarch64
 #     cli-dir  docker, docker-compose, docker-buildx from fetch-cli.sh; with it
@@ -71,17 +72,21 @@ stage_engine() { # root unitdir
   if [ -x "$bindir/kiri-forge" ]; then
     install -m 755 "$bindir/kiri-forge" "$1/usr/bin/"
   else
+    # A local build without fetch-forge.sh: kiri answers as kiri-forge itself.
+    # The release build always fetches the pinned one (scripts/ci/linux-build.sh).
+    echo "no $bindir/kiri-forge (run fetch-forge.sh): linking kiri-forge to kiri" >&2
     ln -sf kiri "$1/usr/bin/kiri-forge"
   fi
   ln -sf kiri-forge "$1/usr/bin/kfg"
+  ln -sf kiri "$1/usr/bin/piri"
   install -m 644 "$here/kiri.service" "$1/$2/kiri.service"
   # The password prompt for `kiri host-access` (the window's setup checklist).
   install -D -m 644 "$here/dev.kiri.host-access.policy" "$1/usr/share/polkit-1/actions/dev.kiri.host-access.policy"
-  # NetworkManager leaves Kiri's bridges and veths alone.
+  # NetworkManager leaves Piri's bridges and veths alone.
   install -D -m 644 "$here/kiri-nm.conf" "$1/usr/lib/NetworkManager/conf.d/kiri.conf"
 }
 stage_cli() { # root
-  # The plugins stay in Kiri's own directory: /usr/lib/docker/cli-plugins
+  # The plugins stay in Piri's own directory: /usr/lib/docker/cli-plugins
   # belongs to Docker's packages (docker-compose-plugin, docker-desktop), and
   # dpkg/rpm refuse to install over their files. postinst links them there
   # through update-alternatives when the slot is free, as with /usr/bin/docker.
@@ -91,7 +96,7 @@ stage_cli() { # root
   install -m 755 "$clidir/docker-compose" "$1/usr/libexec/kiri/cli-plugins/docker-compose"
   install -m 755 "$clidir/docker-buildx" "$1/usr/libexec/kiri/cli-plugins/docker-buildx"
 }
-# The AppStream entry software centers list Kiri by, with this version.
+# The AppStream entry software centers list Piri by, with this version.
 metainfo() { # destination
   mkdir -p "$(dirname "$1")"
   sed -e "s/@VERSION@/$version/" -e "s/@DATE@/$(date -u +%Y-%m-%d)/" "$root/contrib/linux/dev.kiri.Kiri.metainfo.xml" > "$1"
@@ -104,9 +109,9 @@ stage_window() { # root
   install -m 644 "$root/contrib/linux/kiri.desktop" "$1/usr/share/applications/kiri.desktop"
   metainfo "$1/usr/share/metainfo/dev.kiri.Kiri.metainfo.xml"
   for s in 16 32 64 128 256 512; do
-    install -D -m 644 "$root/brand/icon/png/kiri-app-icon-$s.png" "$1/usr/share/icons/hicolor/${s}x${s}/apps/kiri.png"
+    install -D -m 644 "$root/brand/icon/png/piri-app-icon-$s.png" "$1/usr/share/icons/hicolor/${s}x${s}/apps/kiri.png"
   done
-  install -D -m 644 "$root/brand/icon/kiri-app-icon.svg" "$1/usr/share/icons/hicolor/scalable/apps/kiri.svg"
+  install -D -m 644 "$root/brand/icon/piri-app-icon.svg" "$1/usr/share/icons/hicolor/scalable/apps/kiri.svg"
 }
 
 # ---- .deb (plain dpkg-deb: no debhelper, no build dependencies) ----
@@ -124,7 +129,7 @@ Upstream-Name: kiri
 Source: https://github.com/libracoder/kiri
 
 Files: *
-Copyright: 2026 Kiri
+Copyright: 2026 Piri
 License: Apache-2.0
  See LICENSE and NOTICE in this directory.
 EOF
@@ -147,7 +152,7 @@ Section: admin
 Priority: optional
 Architecture: $deb_arch
 Installed-Size: $size
-Maintainer: Kiri <kiri@canestack.com>
+Maintainer: Piri <kiri@canestack.com>
 Homepage: https://runkiri.com
 Conflicts: $other
 Replaces: $other
@@ -157,7 +162,7 @@ $(# apparmor: apparmor_parser, with which the engine loads its container
   # profile on a host with AppArmor enabled (crates/kiri/src/daemon/apparmor.rs).
   r=apparmor; [ "$full" = 1 ] && [ -n "$window" ] && r="$r, pkexec | policykit-1"; echo "Recommends: $r")
 Description: Tiny, fast container runtime (Docker API)$([ "$full" = 1 ] || echo ", engine only")
- Kiri runs containers on this machine's kernel and speaks the Docker API on
+ Piri runs containers on this machine's kernel and speaks the Docker API on
  /run/kiri/docker.sock for users in the kiri group. No VM, no daemon other
  than kiri itself. Members of the kiri group can run containers as root on
  this machine; treat it like the docker group.
@@ -165,7 +170,7 @@ $(if [ "$full" = 1 ]; then echo " .
  This package brings the docker CLI, Compose and buildx with it, as
  Kiri.app does on the Mac: \`docker run\` works right after installing.
  A docker CLI from another package keeps precedence on PATH."; [ -n "$window" ] && echo " .
- Kiri's window is in the app menu, or: kiri ui"; else echo " .
+ Piri's window is in the app menu, or: kiri ui"; else echo " .
  Engine only: point any docker CLI at it with
   docker context create kiri --docker host=unix:///run/kiri/docker.sock"; fi)
 EOF
@@ -194,15 +199,15 @@ build_rpm() { # name full(0|1)
     with+=(--define "with_cli 1")
     if [ -n "$window" ]; then
       cp "$window" "$top/SOURCES/kiri-window"
-      cp "$root/contrib/linux/kiri.desktop" "$root/brand/icon/kiri-app-icon.svg" "$top/SOURCES/"
+      cp "$root/contrib/linux/kiri.desktop" "$root/brand/icon/piri-app-icon.svg" "$top/SOURCES/"
       metainfo "$top/SOURCES/dev.kiri.Kiri.metainfo.xml"
-      for s in 16 32 64 128 256 512; do cp "$root/brand/icon/png/kiri-app-icon-$s.png" "$top/SOURCES/"; done
+      for s in 16 32 64 128 256 512; do cp "$root/brand/icon/png/piri-app-icon-$s.png" "$top/SOURCES/"; done
       with+=(--define "with_window 1")
     fi
   fi
   # xz at level 6, as dpkg-deb packs the .deb: rpmbuild's default (zstd at
   # level 19 on new distros, gzip on old) left the rpm about a quarter bigger.
-  # Every rpm distro Kiri supports reads xz.
+  # Every rpm distro Piri supports reads xz.
   rpmbuild -bb --quiet --define "_topdir $top" --define "kiri_name $1" --define "kiri_version $version" --define "kiri_arch $arch" \
     --define "_binary_payload w6.xzdio" \
     --define "_unitdir /usr/lib/systemd/system" --define "_licensedir /usr/share/licenses" "${with[@]}" \

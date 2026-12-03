@@ -1,4 +1,4 @@
-//! Kiri's own builder's caches in `docker builder prune`, `docker system
+//! Piri's own builder's caches in `docker builder prune`, `docker system
 //! prune` and `docker system df`, beside BuildKit's (builder.rs): the step
 //! cache's entries and their layers in the image store (queried and pruned
 //! over `kiri-forge worker`'s RPC socket), the layers the step cache named

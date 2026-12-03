@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use crate::guest::{BootOptions, Guest};
 
-const USAGE: &str = "usage: kiri boot [--console] [--pings N]";
+const USAGE: &str = "usage: piri boot [--console] [--pings N]";
 
 pub fn run(args: &[String]) -> io::Result<()> {
     if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help"))

@@ -2,10 +2,10 @@
 //! endpoint, for the window's status bar and Settings → Network on every
 //! system (#369, #577).
 //!
-//! Plain `docker` uses Kiri only through Kiri's context, or through the
+//! Plain `docker` uses Piri only through Piri's context, or through the
 //! default endpoint (`/var/run/docker.sock`, `\\.\pipe\docker_engine` on
-//! Windows) while Kiri serves it. Another engine's context
-//! (`desktop-linux`, `orbstack`, `colima`) is that engine, whatever Kiri
+//! Windows) while Piri serves it. Another engine's context
+//! (`desktop-linux`, `orbstack`, `colima`) is that engine, whatever Piri
 //! serves. Shared with kiri-win by path, so std and serde_json only.
 
 use std::ffi::OsString;
@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 /// Who serves docker's default endpoint.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Endpoint {
-    Kiri,
+    Piri,
     /// Another engine: its name, or the path the endpoint leads to (empty
     /// when nothing says which program it is).
     Taken(String),
@@ -32,19 +32,19 @@ pub struct Cli {
     /// The environment variable that decides it, when one does: switching
     /// docker's context changes nothing then.
     pub pinned: Option<&'static str>,
-    /// Whether that reaches Kiri.
+    /// Whether that reaches Piri.
     pub kiri: bool,
 }
 
 impl Cli {
-    /// The context for the status bar: Kiri's own when docker reaches Kiri
-    /// another way (the default endpoint Kiri serves), as the page compares
-    /// it with Kiri's.
+    /// The context for the status bar: Piri's own when docker reaches Piri
+    /// another way (the default endpoint Piri serves), as the page compares
+    /// it with Piri's.
     pub fn shown<'a>(&'a self, ours: &'a str) -> &'a str {
         if self.kiri { ours } else { &self.context }
     }
 
-    /// The variable to name in the window: only while docker misses Kiri.
+    /// The variable to name in the window: only while docker misses Piri.
     pub fn pinned_shown(&self) -> Option<&'static str> {
         self.pinned.filter(|_| !self.kiri)
     }
@@ -67,11 +67,11 @@ const DEFAULT_HOSTS: [&str; 3] = ["unix:///var/run/docker.sock", "unix:///run/do
 /// The context `docker` uses, in the docker CLI's order: DOCKER_HOST, then
 /// DOCKER_CONTEXT, then config.json's `currentContext`, else "default". A
 /// config.json that isn't JSON counts as empty, as the CLI warns and goes
-/// on without it. `ours` is Kiri's context and `our_hosts` its endpoints.
+/// on without it. `ours` is Piri's context and `our_hosts` its endpoints.
 pub fn cli(env: &Env, ours: &str, our_hosts: &[&str], endpoint: &Endpoint) -> Cli {
     let set = |v: Option<&str>| v.map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned);
     if let Some(host) = set(env.host) {
-        let served = *endpoint == Endpoint::Kiri && DEFAULT_HOSTS.iter().any(|h| same_host(h, &host));
+        let served = *endpoint == Endpoint::Piri && DEFAULT_HOSTS.iter().any(|h| same_host(h, &host));
         let kiri = served || our_hosts.iter().any(|h| same_host(h, &host));
         return Cli { context: "default".into(), pinned: Some("DOCKER_HOST"), kiri };
     }
@@ -79,7 +79,7 @@ pub fn cli(env: &Env, ours: &str, our_hosts: &[&str], endpoint: &Endpoint) -> Cl
         Some(c) => (c, Some("DOCKER_CONTEXT")),
         None => (current(env.config).unwrap_or_else(|| "default".into()), None),
     };
-    let kiri = if context == "default" { *endpoint == Endpoint::Kiri } else { context == ours };
+    let kiri = if context == "default" { *endpoint == Endpoint::Piri } else { context == ours };
     Cli { context, pinned, kiri }
 }
 
@@ -115,7 +115,7 @@ pub fn current_cli(ours: &str, our_hosts: &[&str], endpoint: &Endpoint) -> Cli {
 }
 
 /// The engine a socket's path, or a Windows process, belongs to, when it
-/// is one Kiri knows.
+/// is one Piri knows.
 pub fn engine_name(target: &str) -> Option<&'static str> {
     let t = target.replace('\\', "/").to_ascii_lowercase();
     const KNOWN: [(&str, &str); 9] = [
@@ -133,11 +133,11 @@ pub fn engine_name(target: &str) -> Option<&'static str> {
 }
 
 /// Settings → Network's Docker socket row: who has `path`, the DOCKER_HOST
-/// that points a tool at Kiri instead (`ours`), and whether the window can
+/// that points a tool at Piri instead (`ours`), and whether the window can
 /// take it now (`take`: the Mac, while it is free).
 pub fn sock_event(path: &str, endpoint: &Endpoint, ours: &str, take: bool) -> Value {
     let (owner, engine, target) = match endpoint {
-        Endpoint::Kiri => ("kiri", None, None),
+        Endpoint::Piri => ("kiri", None, None),
         Endpoint::Free => ("free", None, None),
         Endpoint::Taken(t) => ("other", engine_name(t), Some(t.as_str()).filter(|t| !t.is_empty())),
     };
@@ -146,12 +146,12 @@ pub fn sock_event(path: &str, endpoint: &Endpoint, ours: &str, take: bool) -> Va
 
 /// The window's "status" event: build version, app flavor, and what plain
 /// `docker` uses (including `pinned` when DOCKER_HOST or DOCKER_CONTEXT
-/// overrides config.json and misses Kiri).
+/// overrides config.json and misses Piri).
 pub fn status_event(version: &str, dev: bool, app: &str, ours: &str, cli: &Cli) -> Value {
     json!({"type": "status", "version": version, "dev": dev, "share": true, "app": app, "ours": ours, "context": cli.shown(ours), "pinned": cli.pinned_shown()})
 }
 
-/// Who owns a Unix docker socket path (`path`): Kiri (`ours`), another
+/// Who owns a Unix docker socket path (`path`): Piri (`ours`), another
 /// engine (a socket, plain file, or link to an installed engine in
 /// `engines`), or nobody (`Free`, including a dangling link left behind by
 /// an engine that was removed).
@@ -162,13 +162,13 @@ pub fn sock_at(path: &Path, ours: &Path, engines: &[PathBuf]) -> Endpoint {
         let Ok(target) = std::fs::read_link(path) else { return Endpoint::Taken(path.display().to_string()) };
         let resolved = if target.is_relative() { path.parent().map_or_else(|| target.clone(), |p| p.join(&target)) } else { target.clone() };
         if target == ours || resolved == ours {
-            return Endpoint::Kiri;
+            return Endpoint::Piri;
         }
         if resolved.exists() {
             if let (Ok(a), Ok(b)) = (std::fs::canonicalize(&resolved), std::fs::canonicalize(ours))
                 && a == b
             {
-                return Endpoint::Kiri;
+                return Endpoint::Piri;
             }
             return Endpoint::Taken(target.display().to_string());
         }
@@ -250,9 +250,9 @@ pub fn set_current(config: &Path, name: &str) -> io::Result<()> {
     write_json(config, &cfg)
 }
 
-/// Kiri's context as docker's current one, made first if it's missing (a
+/// Piri's context as docker's current one, made first if it's missing (a
 /// context someone removed). `dir` is docker's config folder, `meta` the
-/// context's folder in it, `host` Kiri's endpoint.
+/// context's folder in it, `host` Piri's endpoint.
 pub fn use_ours(dir: &Path, meta: &Path, name: &str, description: &str, host: &str) -> io::Result<()> {
     if !meta.join("meta.json").is_file() {
         write_context(meta, name, description, host)?;
@@ -350,7 +350,7 @@ pub fn context_meta(dir: &Path, name: &str) -> PathBuf {
     dir.join("contexts/meta").join(sha256_hex(name.as_bytes()))
 }
 
-/// Candidate Windows `cli-plugins` folders for Kiri (`cli-plugins` beside
+/// Candidate Windows `cli-plugins` folders for Piri (`cli-plugins` beside
 /// `kiri.exe`, `bin\cli-plugins` beside `kiri-win.exe`, `%LOCALAPPDATA%\Kiri\bin\cli-plugins`,
 /// and `%LOCALAPPDATA%\Programs\Kiri\cli-plugins`), returning the first existing directory.
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
@@ -406,9 +406,303 @@ pub fn ensure_windows_forge_exe(bin_dir: &Path, kiri_exe: &Path) -> io::Result<(
 }
 
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn normalize_windows_dir(raw: &str) -> String {
+    let s = if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        let b = rest.as_bytes();
+        if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/') {
+            rest
+        } else {
+            raw
+        }
+    } else {
+        raw
+    };
+    let slash = s.replace('\\', "/");
+    let mut parts: Vec<&str> = Vec::new();
+    let leading_slash = slash.starts_with('/');
+    for seg in slash.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                if parts.last().is_some_and(|last| !last.ends_with(':')) {
+                    parts.pop();
+                }
+            }
+            other => parts.push(other),
+        }
+    }
+    let joined = parts.join("/").to_ascii_lowercase();
+    if leading_slash { format!("/{joined}") } else { joined }
+}
+
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 fn same_windows_dir(a: &str, b: &str) -> bool {
-    let norm = |s: &str| s.replace('\\', "/").trim_end_matches('/').to_ascii_lowercase();
-    norm(a) == norm(b)
+    normalize_windows_dir(a) == normalize_windows_dir(b)
+}
+
+/// The Docker CLI plugins Piri ships on Windows (`bin\cli-plugins`).
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+const WINDOWS_CLI_PLUGINS: [(&str, &str); 2] = [
+    ("docker-compose", "docker-compose.exe"),
+    ("docker-buildx", "docker-buildx.exe"),
+];
+
+/// Metadata sidecar inside `%USERPROFILE%\.docker` recording the `(size, mtime)`
+/// of CLI plugin binaries placed by Piri in `.docker\cli-plugins`, so Piri can
+/// tell its own copy/hardlink apart from a user's or another engine's without
+/// requiring Windows symlink privileges (`SeCreateSymbolicLinkPrivilege`).
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+const WINDOWS_MANAGED_PLUGINS_FILE: &str = ".kiri-cli-plugins.json";
+
+/// Standard system directories `docker.exe` searches for CLI plugins on Windows
+/// (`cli-plugins/manager/manager_windows.go` in `docker/cli`), after
+/// `cliPluginsExtraDirs` and `%USERPROFILE%\.docker\cli-plugins`.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub fn windows_system_plugin_dirs() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let program_data = std::env::var_os("ProgramData")
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| PathBuf::from(r"C:\ProgramData"), PathBuf::from);
+    out.push(program_data.join("Docker").join("cli-plugins"));
+    let program_files = std::env::var_os("ProgramFiles")
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| PathBuf::from(r"C:\Program Files"), PathBuf::from);
+    let pf_dir = program_files.join("Docker").join("cli-plugins");
+    if !out.iter().any(|d| same_windows_dir(&d.to_string_lossy(), &pf_dir.to_string_lossy())) {
+        out.push(pf_dir);
+    }
+    out
+}
+
+/// Whether `dir` is one of Piri's Windows `cli-plugins` folders (`our_plugins`,
+/// standard `%LOCALAPPDATA%\Kiri\...` paths, or an earlier/portable Piri folder).
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub fn is_kiri_windows_plugin_dir(dir: &Path, our_plugins: Option<&Path>, local_app_data: Option<&Path>) -> bool {
+    let norm = normalize_windows_dir(&dir.to_string_lossy());
+    if norm.is_empty() {
+        return false;
+    }
+    if our_plugins.is_some_and(|p| normalize_windows_dir(&p.to_string_lossy()) == norm) {
+        return true;
+    }
+    if let Some(local) = local_app_data {
+        for rel in [
+            "Kiri/bin/cli-plugins",
+            "Kiri/cli-plugins",
+            "Programs/Kiri/bin/cli-plugins",
+            "Programs/Kiri/cli-plugins",
+            "Kiri-Dev/bin/cli-plugins",
+            "Kiri-Dev/cli-plugins",
+        ] {
+            if normalize_windows_dir(&local.join(rel).to_string_lossy()) == norm {
+                return true;
+            }
+        }
+    }
+    if norm.ends_with("/kiri/bin/cli-plugins")
+        || norm.ends_with("/kiri/cli-plugins")
+        || norm.ends_with("/kiri-dev/bin/cli-plugins")
+        || norm.ends_with("/kiri-dev/cli-plugins")
+    {
+        return true;
+    }
+    dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("cli-plugins"))
+        && dir.parent().is_some_and(|p| p.join("kiri.exe").is_file())
+}
+
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn resolve_link_path(link: &Path, target: &Path) -> PathBuf {
+    if target.is_relative() {
+        link.parent().map_or_else(|| target.to_path_buf(), |p| p.join(target))
+    } else {
+        target.to_path_buf()
+    }
+}
+
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn is_kiri_windows_plugin_symlink(link: &Path, our_plugins: Option<&Path>, local_app_data: Option<&Path>) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(link) else { return false };
+    if !meta.file_type().is_symlink() {
+        return false;
+    }
+    let Ok(target) = std::fs::read_link(link) else { return false };
+    let resolved = resolve_link_path(link, &target);
+    resolved.parent().is_some_and(|p| is_kiri_windows_plugin_dir(p, our_plugins, local_app_data))
+}
+
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn plugin_origin_path(path: &Path) -> PathBuf {
+    match std::fs::read_link(path) {
+        Ok(target) => resolve_link_path(path, &target),
+        Err(_) => path.to_path_buf(),
+    }
+}
+
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn file_stamp(path: &Path) -> Option<(u64, u64, u32)> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let dur = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some((meta.len(), dur.as_secs(), dur.subsec_nanos()))
+}
+
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn same_file_id(a: &Path, b: &Path) -> bool {
+    let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b)) else {
+        return false;
+    };
+    if !ma.is_file() || !mb.is_file() || ma.len() != mb.len() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        ma.dev() == mb.dev() && ma.ino() == mb.ino()
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        #[repr(C)]
+        struct ByHandleFileInformation {
+            file_attributes: u32,
+            creation_time: [u32; 2],
+            last_access_time: [u32; 2],
+            last_write_time: [u32; 2],
+            volume_serial_number: u32,
+            file_size_high: u32,
+            file_size_low: u32,
+            number_of_links: u32,
+            file_index_high: u32,
+            file_index_low: u32,
+        }
+        const _: () = assert!(std::mem::size_of::<ByHandleFileInformation>() == 52);
+        unsafe extern "system" {
+            fn GetFileInformationByHandle(
+                hFile: *mut std::ffi::c_void,
+                lpFileInformation: *mut ByHandleFileInformation,
+            ) -> i32;
+        }
+        let (Ok(fa), Ok(fb)) = (std::fs::File::open(a), std::fs::File::open(b)) else {
+            return false;
+        };
+        let mut ia: ByHandleFileInformation = unsafe { std::mem::zeroed() };
+        let mut ib: ByHandleFileInformation = unsafe { std::mem::zeroed() };
+        // SAFETY: `fa` and `fb` are valid open file handles and `ia`/`ib` match Win32 layout.
+        let ok_a = unsafe { GetFileInformationByHandle(fa.as_raw_handle(), &mut ia) } != 0;
+        let ok_b = unsafe { GetFileInformationByHandle(fb.as_raw_handle(), &mut ib) } != 0;
+        ok_a && ok_b
+            && ia.volume_serial_number == ib.volume_serial_number
+            && ia.file_index_high == ib.file_index_high
+            && ia.file_index_low == ib.file_index_low
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        false
+    }
+}
+
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn read_managed_stamps(path: &Path) -> std::collections::BTreeMap<String, (u64, u64, u32)> {
+    let mut out = std::collections::BTreeMap::new();
+    let Ok(v) = read_json(path) else { return out };
+    let Some(obj) = v.as_object() else { return out };
+    for (k, entry) in obj {
+        if let (Some(size), Some(sec), Some(nsec)) = (
+            entry.get("size").and_then(Value::as_u64),
+            entry.get("mtime_sec").and_then(Value::as_u64),
+            entry.get("mtime_nsec").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()),
+        ) {
+            out.insert(k.clone(), (size, sec, nsec));
+        }
+    }
+    out
+}
+
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn write_managed_stamps(path: &Path, stamps: &std::collections::BTreeMap<String, (u64, u64, u32)>) -> io::Result<()> {
+    if stamps.is_empty() {
+        match std::fs::remove_file(path) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        }
+    }
+    let mut obj = serde_json::Map::new();
+    for (k, &(size, sec, nsec)) in stamps {
+        obj.insert(k.clone(), json!({"size": size, "mtime_sec": sec, "mtime_nsec": nsec}));
+    }
+    write_json(path, &Value::Object(obj))
+}
+
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn install_plugin_file(src: &Path, dst: &Path) -> io::Result<()> {
+    let dir = dst.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let name = dst.file_name().and_then(|n| n.to_str()).unwrap_or("plugin.exe");
+    let tmp = dir.join(format!(".{name}.kiri-tmp-{}", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    if std::fs::hard_link(src, &tmp).is_err() {
+        std::fs::copy(src, &tmp)?;
+    }
+    if std::fs::rename(&tmp, dst).is_err() {
+        let _ = std::fs::remove_file(dst);
+        if let Err(e) = std::fs::rename(&tmp, dst) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+/// Removes Piri-managed plugin binaries from `dir/cli-plugins` and cleans any
+/// Piri `cliPluginsExtraDirs` entries from `dir/config.json`, leaving other
+/// engines' plugins and user config untouched.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub fn uninstall_windows_cli_plugins(
+    dir: &Path,
+    our_plugins: Option<&Path>,
+    local_app_data: Option<&Path>,
+) -> io::Result<()> {
+    let config_path = dir.join("config.json");
+    if config_path.exists() {
+        let mut cfg = read_json(&config_path)?;
+        if let Some(obj) = cfg.as_object_mut() {
+            let mut changed = false;
+            let mut drop_key = false;
+            if let Some(dirs) = obj.get_mut("cliPluginsExtraDirs").and_then(Value::as_array_mut) {
+                let before = dirs.len();
+                dirs.retain(|d| !d.as_str().is_some_and(|s| is_kiri_windows_plugin_dir(Path::new(s), our_plugins, local_app_data)));
+                changed = dirs.len() != before;
+                if changed && dirs.is_empty() {
+                    drop_key = true;
+                }
+            }
+            if drop_key {
+                obj.remove("cliPluginsExtraDirs");
+            }
+            if changed {
+                write_json(&config_path, &cfg)?;
+            }
+        }
+    }
+    let stamps_path = dir.join(WINDOWS_MANAGED_PLUGINS_FILE);
+    let stamps = read_managed_stamps(&stamps_path);
+    let user_plugins_dir = dir.join("cli-plugins");
+    for (_, exe_name) in WINDOWS_CLI_PLUGINS {
+        let dst = user_plugins_dir.join(exe_name);
+        let src = our_plugins.map(|p| p.join(exe_name)).filter(|p| p.is_file());
+        let is_ours = is_kiri_windows_plugin_symlink(&dst, our_plugins, local_app_data)
+            || src.as_deref().is_some_and(|s| same_file_id(&dst, s))
+            || (stamps.get(exe_name).is_some() && file_stamp(&dst) == stamps.get(exe_name).copied());
+        if is_ours {
+            let _ = std::fs::remove_file(&dst);
+        }
+    }
+    let _ = std::fs::remove_file(&stamps_path);
+    let _ = std::fs::remove_dir(&user_plugins_dir);
+    Ok(())
 }
 
 /// What [`repair_windows_config`] changed in `%USERPROFILE%\.docker`.
@@ -418,6 +712,7 @@ pub struct WindowsRepair {
     pub context_written: bool,
     pub plugins_added: bool,
     pub current_context_set: bool,
+    pub kept_plugins: Vec<(String, PathBuf)>,
 }
 
 /// Options for [`repair_windows_config`].
@@ -428,6 +723,8 @@ pub struct WindowsRepairOpts<'a> {
     pub description: &'a str,
     pub host: &'a str,
     pub plugins_dir: Option<&'a Path>,
+    pub local_app_data: Option<&'a Path>,
+    pub system_plugin_dirs: &'a [&'a Path],
     /// Always rewrite `contexts/meta/<sha256(ours)>/meta.json` (used by `kiri setup`).
     pub force_context_write: bool,
     /// Set `currentContext` to `ours` whenever `currentContext` is empty (`kiri setup`).
@@ -438,14 +735,16 @@ pub struct WindowsRepairOpts<'a> {
     pub desktop_installed: bool,
 }
 
-/// Ensures Kiri's Windows Docker configuration in `dir` (`%USERPROFILE%\.docker`):
+/// Ensures Piri's Windows Docker configuration in `dir` (`%USERPROFILE%\.docker`):
 /// - writes `contexts/meta/<sha256(ours)>/meta.json` when missing (or when `force_context_write`),
-/// - ensures `cliPluginsExtraDirs` in `config.json` includes `plugins_dir` (preserving logins,
-///   credential helpers, aliases, and other plugin dirs), and
+/// - removes any legacy Piri entry from `cliPluginsExtraDirs` in `config.json` (so Piri never
+///   overrides Docker Desktop's or other engines' CLI plugins across contexts, #1138), and places
+///   Piri's `docker-compose.exe` / `docker-buildx.exe` into `dir/cli-plugins` only when no
+///   non-Kiri plugin of that name is found in `dir/cli-plugins`, `cliPluginsExtraDirs`, or
+///   `system_plugin_dirs`, and
 /// - sets `currentContext` to `ours` when `force_use` is set, when `currentContext` names a
-///   non-existent context (such as a removed `desktop-linux`), when `currentContext` is empty and
-///   `set_current_if_empty` is set, or when `config.json` was missing and Docker Desktop is not
-///   installed (#984).
+///   non-existent context (such as a removed `desktop-linux`), or when `currentContext` is empty
+///   and Docker Desktop is not installed (#984).
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
 pub fn repair_windows_config(dir: &Path, opts: WindowsRepairOpts<'_>) -> io::Result<WindowsRepair> {
     let config_path = dir.join("config.json");
@@ -474,16 +773,99 @@ pub fn repair_windows_config(dir: &Path, opts: WindowsRepairOpts<'_>) -> io::Res
         out.context_written = true;
     }
     let mut cfg_changed = false;
-    if let Some(plugins) = opts.plugins_dir {
-        let want = plugins.to_string_lossy().into_owned();
-        let mut dirs: Vec<Value> = cfg.get("cliPluginsExtraDirs").and_then(Value::as_array).cloned().unwrap_or_default();
-        if !dirs.iter().any(|d| d.as_str().is_some_and(|s| same_windows_dir(s, &want))) {
-            dirs.push(Value::String(want));
-            cfg["cliPluginsExtraDirs"] = Value::Array(dirs);
-            out.plugins_added = true;
-            cfg_changed = true;
+    let mut extra_dirs: Vec<PathBuf> = Vec::new();
+    if let Some(obj) = cfg.as_object_mut() {
+        let mut drop_extra = false;
+        if let Some(dirs) = obj.get_mut("cliPluginsExtraDirs").and_then(Value::as_array_mut) {
+            let before = dirs.len();
+            dirs.retain(|d| {
+                !d.as_str().is_some_and(|s| is_kiri_windows_plugin_dir(Path::new(s), opts.plugins_dir, opts.local_app_data))
+            });
+            if dirs.len() != before {
+                cfg_changed = true;
+                out.plugins_added = true;
+                if dirs.is_empty() {
+                    drop_extra = true;
+                }
+            }
+            for d in dirs.iter() {
+                if let Some(s) = d.as_str().filter(|s| !s.is_empty()) {
+                    extra_dirs.push(PathBuf::from(s));
+                }
+            }
+        }
+        if drop_extra {
+            obj.remove("cliPluginsExtraDirs");
         }
     }
+
+    let stamps_path = dir.join(WINDOWS_MANAGED_PLUGINS_FILE);
+    let stamps_before = read_managed_stamps(&stamps_path);
+    let mut stamps = stamps_before.clone();
+    let user_plugins_dir = dir.join("cli-plugins");
+
+    for (stem, exe_name) in WINDOWS_CLI_PLUGINS {
+        let src = opts.plugins_dir.map(|p| p.join(exe_name)).filter(|p| p.is_file());
+        let dst = user_plugins_dir.join(exe_name);
+        let dst_exists = match std::fs::symlink_metadata(&dst) {
+            Ok(_) => true,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(e) => return Err(e),
+        };
+        let dst_ours = dst_exists
+            && (is_kiri_windows_plugin_symlink(&dst, opts.plugins_dir, opts.local_app_data)
+                || src.as_deref().is_some_and(|s| same_file_id(&dst, s))
+                || (stamps.get(exe_name).is_some() && file_stamp(&dst) == stamps.get(exe_name).copied()));
+        if dst_exists && !dst_ours {
+            stamps.remove(exe_name);
+            out.kept_plugins.push((stem.to_owned(), plugin_origin_path(&dst)));
+            continue;
+        }
+
+        let found_elsewhere = extra_dirs
+            .iter()
+            .map(PathBuf::as_path)
+            .chain(opts.system_plugin_dirs.iter().copied())
+            .map(|d| d.join(exe_name))
+            .find(|cand| {
+                cand.is_file() && !is_kiri_windows_plugin_symlink(cand, opts.plugins_dir, opts.local_app_data)
+            });
+        if let Some(existing) = found_elsewhere {
+            if dst_ours {
+                std::fs::remove_file(&dst)?;
+                out.plugins_added = true;
+            }
+            stamps.remove(exe_name);
+            out.kept_plugins.push((stem.to_owned(), plugin_origin_path(&existing)));
+            continue;
+        }
+
+        let Some(src) = src else {
+            continue;
+        };
+        let up_to_date = dst_ours
+            && (same_file_id(&dst, &src)
+                || (stamps.contains_key(exe_name) && file_stamp(&dst) == file_stamp(&src)));
+        if up_to_date {
+            if let Some(stamp) = file_stamp(&dst) {
+                stamps.insert(exe_name.to_owned(), stamp);
+            }
+            continue;
+        }
+        install_plugin_file(&src, &dst)?;
+        if let Some(stamp) = file_stamp(&dst) {
+            stamps.insert(exe_name.to_owned(), stamp);
+        }
+        out.plugins_added = true;
+    }
+
+    if stamps != stamps_before {
+        write_managed_stamps(&stamps_path, &stamps)?;
+    }
+    if stamps.is_empty() && out.plugins_added {
+        let _ = std::fs::remove_dir(&user_plugins_dir);
+    }
+
     let cur = cfg.get("currentContext").and_then(Value::as_str).map(str::trim).unwrap_or("").to_owned();
     let dangling = !cur.is_empty()
         && cur != "default"
@@ -493,7 +875,7 @@ pub fn repair_windows_config(dir: &Path, opts: WindowsRepairOpts<'_>) -> io::Res
             || (cur == "desktop-linux" && !opts.desktop_installed));
     let want_ours = opts.force_use
         || dangling
-        || (cur.is_empty() && (opts.set_current_if_empty || (!config_existed && !opts.desktop_installed)));
+        || (cur.is_empty() && !opts.desktop_installed && (opts.set_current_if_empty || !config_existed));
     if want_ours && cur != opts.ours {
         cfg["currentContext"] = Value::String(opts.ours.to_owned());
         out.current_context_set = true;
@@ -518,11 +900,11 @@ mod tests {
 
     #[test]
     fn another_engines_context_is_never_kiri() {
-        // #369: Docker Desktop's context, while Kiri holds docker_engine or
+        // #369: Docker Desktop's context, while Piri holds docker_engine or
         // /var/run/docker.sock: docker talks to Docker Desktop.
         let desktop = Endpoint::Taken("Docker Desktop".into());
         for ctx in ["desktop-linux", "orbstack", "colima"] {
-            for endpoint in [Endpoint::Kiri, desktop.clone(), Endpoint::Free] {
+            for endpoint in [Endpoint::Piri, desktop.clone(), Endpoint::Free] {
                 let c = with_config(Some(&format!(r#"{{"currentContext": "{ctx}", "auths": {{}}}}"#)), &endpoint);
                 assert_eq!(c, Cli { context: ctx.into(), pinned: None, kiri: false }, "{ctx} with {endpoint:?}");
                 assert_eq!(c.shown(OURS), ctx);
@@ -532,7 +914,7 @@ mod tests {
 
     #[test]
     fn kiris_context_is_kiri_whoever_has_the_default_endpoint() {
-        for endpoint in [Endpoint::Kiri, Endpoint::Taken("Docker Desktop".into()), Endpoint::Free] {
+        for endpoint in [Endpoint::Piri, Endpoint::Taken("Docker Desktop".into()), Endpoint::Free] {
             let c = with_config(Some(r#"{"currentContext": "kiri"}"#), &endpoint);
             assert!(c.kiri, "{endpoint:?}");
             assert_eq!(c.shown(OURS), "kiri");
@@ -545,7 +927,7 @@ mod tests {
         // warns and goes on with none): all the default endpoint.
         let configs = [Some(r#"{"currentContext": "default"}"#), Some(r#"{"auths": {}}"#), Some(r#"{"currentContext": ""}"#), None, Some("{not json")];
         for config in configs {
-            let c = with_config(config, &Endpoint::Kiri);
+            let c = with_config(config, &Endpoint::Piri);
             assert_eq!((c.context.as_str(), c.kiri, c.shown(OURS)), ("default", true, "kiri"), "{config:?}");
             for endpoint in [Endpoint::Taken("Docker Desktop".into()), Endpoint::Free] {
                 let c = with_config(config, &endpoint);
@@ -558,20 +940,20 @@ mod tests {
     fn the_environment_comes_before_config_json() {
         let config = Some(r#"{"currentContext": "kiri"}"#.as_bytes());
         // DOCKER_CONTEXT over currentContext.
-        let c = cli(&Env { context: Some("desktop-linux"), config, ..Env::default() }, OURS, &[KIRI_HOST], &Endpoint::Kiri);
+        let c = cli(&Env { context: Some("desktop-linux"), config, ..Env::default() }, OURS, &[KIRI_HOST], &Endpoint::Piri);
         assert_eq!(c, Cli { context: "desktop-linux".into(), pinned: Some("DOCKER_CONTEXT"), kiri: false });
         assert_eq!(c.pinned_shown(), Some("DOCKER_CONTEXT"));
-        // DOCKER_HOST over both: Kiri only when it leads to Kiri.
+        // DOCKER_HOST over both: Piri only when it leads to Piri.
         let host = |h: &'static str, endpoint: &Endpoint| cli(&Env { host: Some(h), context: Some("kiri"), config }, OURS, &[KIRI_HOST, "npipe:////./pipe/kiri"], endpoint);
         let desktop = Endpoint::Taken("Docker Desktop".into());
-        assert!(!host("npipe:////./pipe/dockerDesktopLinuxEngine", &Endpoint::Kiri).kiri);
-        assert_eq!(host("npipe:////./pipe/dockerDesktopLinuxEngine", &Endpoint::Kiri).pinned_shown(), Some("DOCKER_HOST"));
+        assert!(!host("npipe:////./pipe/dockerDesktopLinuxEngine", &Endpoint::Piri).kiri);
+        assert_eq!(host("npipe:////./pipe/dockerDesktopLinuxEngine", &Endpoint::Piri).pinned_shown(), Some("DOCKER_HOST"));
         assert!(host(KIRI_HOST, &desktop).kiri);
         assert!(host(r"npipe://./pipe/KIRI", &desktop).kiri, "the same pipe, written another way");
-        assert_eq!(host(KIRI_HOST, &desktop).pinned_shown(), None, "nothing to say while docker reaches Kiri");
-        assert!(host("unix:///var/run/docker.sock", &Endpoint::Kiri).kiri);
+        assert_eq!(host(KIRI_HOST, &desktop).pinned_shown(), None, "nothing to say while docker reaches Piri");
+        assert!(host("unix:///var/run/docker.sock", &Endpoint::Piri).kiri);
         assert!(!host("unix:///var/run/docker.sock", &desktop).kiri);
-        assert!(host("npipe:////./pipe/docker_engine", &Endpoint::Kiri).kiri);
+        assert!(host("npipe:////./pipe/docker_engine", &Endpoint::Piri).kiri);
         // Empty variables are unset.
         let c = cli(&Env { host: Some(""), context: Some(" "), config }, OURS, &[KIRI_HOST], &Endpoint::Free);
         assert_eq!(c, Cli { context: "kiri".into(), pinned: None, kiri: true });
@@ -602,7 +984,7 @@ mod tests {
         assert_eq!((e["owner"].as_str(), e["take"].as_bool()), (Some("free"), Some(true)));
         let e = sock_event(r"\\.\pipe\docker_engine", &Endpoint::Taken(String::new()), "npipe:////./pipe/kiri", false);
         assert_eq!((e["owner"].as_str(), e["engine"].is_null(), e["target"].is_null()), (Some("other"), true, true));
-        assert_eq!(sock_event("/var/run/docker.sock", &Endpoint::Kiri, KIRI_HOST, true)["take"], false);
+        assert_eq!(sock_event("/var/run/docker.sock", &Endpoint::Piri, KIRI_HOST, true)["take"], false);
     }
 
     /// A home folder of its own for each test, as HOME or USERPROFILE.
@@ -636,21 +1018,21 @@ mod tests {
             "currentContext": "desktop-linux",
         });
         write_json(&dir.join("config.json"), &before).unwrap();
-        use_ours(&dir, &meta, "kiri", "Kiri (WSL2)", "npipe:////./pipe/kiri").unwrap();
+        use_ours(&dir, &meta, "kiri", "Piri (WSL2)", "npipe:////./pipe/kiri").unwrap();
         let after = read_json(&dir.join("config.json")).unwrap();
         assert_eq!(after["currentContext"], "kiri");
         for k in ["auths", "credHelpers", "cliPluginsExtraDirs"] {
             assert_eq!(after[k], before[k], "{k}");
         }
-        // The context Kiri made, as `docker context create` does.
+        // The context Piri made, as `docker context create` does.
         let m = read_json(&meta.join("meta.json")).unwrap();
         assert_eq!((m["Name"].as_str(), m["Endpoints"]["docker"]["Host"].as_str()), (Some("kiri"), Some("npipe:////./pipe/kiri")));
         // docker's choice now, from what was written.
         let config = std::fs::read(dir.join("config.json")).unwrap();
         assert!(cli(&Env { config: Some(&config), ..Env::default() }, "kiri", &[], &Endpoint::Taken("Docker Desktop".into())).kiri);
         // A context already there (setup made it on another pipe) stays.
-        write_context(&meta, "kiri", "Kiri (WSL2)", "npipe:////./pipe/kiri-2").unwrap();
-        use_ours(&dir, &meta, "kiri", "Kiri (WSL2)", "npipe:////./pipe/kiri").unwrap();
+        write_context(&meta, "kiri", "Piri (WSL2)", "npipe:////./pipe/kiri-2").unwrap();
+        use_ours(&dir, &meta, "kiri", "Piri (WSL2)", "npipe:////./pipe/kiri").unwrap();
         assert_eq!(read_json(&meta.join("meta.json")).unwrap()["Endpoints"]["docker"]["Host"], "npipe:////./pipe/kiri-2");
         // Back to the default endpoint: currentContext goes, the rest stays.
         set_current(&dir.join("config.json"), "default").unwrap();
@@ -665,7 +1047,7 @@ mod tests {
         let home = scratch_home("broken");
         let dir = dir_in(Some(home.join("docker-config").into()), None).unwrap();
         let meta = dir.join("contexts/meta").join("abc123");
-        use_ours(&dir, &meta, "kiri", "Kiri", KIRI_HOST).unwrap();
+        use_ours(&dir, &meta, "kiri", "Piri", KIRI_HOST).unwrap();
         assert_eq!(read_json(&dir.join("config.json")).unwrap(), json!({"currentContext": "kiri"}));
         for broken in ["{\"auths\": {", "[1, 2]"] {
             std::fs::write(dir.join("config.json"), broken).unwrap();
@@ -681,15 +1063,15 @@ mod tests {
         let home = scratch_home("switch-ctx");
         let dir = dir_in(Some(home.join("cfg").into()), None).unwrap();
         let meta = |n: &str| dir.join("contexts/meta").join(n);
-        assert!(switch(&dir, &meta(""), "", "kiri", "Kiri", KIRI_HOST).is_err());
-        assert!(switch(&dir, &meta(".."), "../etc", "kiri", "Kiri", KIRI_HOST).is_err());
-        assert!(switch(&dir, &meta("orbstack"), "orbstack", "kiri", "Kiri", KIRI_HOST).is_err());
+        assert!(switch(&dir, &meta(""), "", "kiri", "Piri", KIRI_HOST).is_err());
+        assert!(switch(&dir, &meta(".."), "../etc", "kiri", "Piri", KIRI_HOST).is_err());
+        assert!(switch(&dir, &meta("orbstack"), "orbstack", "kiri", "Piri", KIRI_HOST).is_err());
         write_context(&meta("orbstack"), "orbstack", "OrbStack", "unix:///tmp/orb.sock").unwrap();
-        switch(&dir, &meta("orbstack"), "orbstack", "kiri", "Kiri", KIRI_HOST).unwrap();
+        switch(&dir, &meta("orbstack"), "orbstack", "kiri", "Piri", KIRI_HOST).unwrap();
         assert_eq!(read_json(&dir.join("config.json")).unwrap()["currentContext"], "orbstack");
-        switch(&dir, &meta("kiri"), "kiri", "kiri", "Kiri", KIRI_HOST).unwrap();
+        switch(&dir, &meta("kiri"), "kiri", "kiri", "Piri", KIRI_HOST).unwrap();
         assert_eq!(read_json(&dir.join("config.json")).unwrap()["currentContext"], "kiri");
-        switch(&dir, &meta("default"), "default", "kiri", "Kiri", KIRI_HOST).unwrap();
+        switch(&dir, &meta("default"), "default", "kiri", "Piri", KIRI_HOST).unwrap();
         assert!(read_json(&dir.join("config.json")).unwrap().get("currentContext").is_none());
         let _ = std::fs::remove_dir_all(&home);
     }
@@ -697,10 +1079,10 @@ mod tests {
     #[test]
     fn status_event_reports_pinned_only_when_not_kiri() {
         let c = cli(&Env { host: Some("unix:///tmp/other.sock"), ..Env::default() }, OURS, &[KIRI_HOST], &Endpoint::Free);
-        let s = status_event("0.1.4", false, "Kiri", OURS, &c);
+        let s = status_event("0.1.4", false, "Piri", OURS, &c);
         assert_eq!((s["context"].as_str(), s["pinned"].as_str()), (Some("default"), Some("DOCKER_HOST")));
         let k = cli(&Env { host: Some(KIRI_HOST), ..Env::default() }, OURS, &[KIRI_HOST], &Endpoint::Free);
-        let sk = status_event("0.1.4", false, "Kiri", OURS, &k);
+        let sk = status_event("0.1.4", false, "Piri", OURS, &k);
         assert_eq!((sk["context"].as_str(), sk["pinned"].is_null()), (Some("kiri"), true));
     }
 
@@ -708,7 +1090,7 @@ mod tests {
     fn reads_bom_configs_normalizes_host_schemes_and_isolates_temp_files() {
         let mut bom_cfg = vec![0xEF, 0xBB, 0xBF];
         bom_cfg.extend_from_slice(br#"{"currentContext":"desktop-linux","auths":{"ghcr.io":{}}}"#);
-        let c = cli(&Env { config: Some(&bom_cfg), ..Env::default() }, OURS, &[KIRI_HOST], &Endpoint::Kiri);
+        let c = cli(&Env { config: Some(&bom_cfg), ..Env::default() }, OURS, &[KIRI_HOST], &Endpoint::Piri);
         assert_eq!((c.context.as_str(), c.kiri), ("desktop-linux", false));
 
         let home = scratch_home("bom-tmp");
@@ -724,7 +1106,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(&home).unwrap().count(), 3);
 
         for h in ["UNIX:///var/run/docker.sock", "NPIPE:////./PIPE/DOCKER_ENGINE/", r"npipe://\\.\pipe\docker_engine\"] {
-            assert!(cli(&Env { host: Some(h), ..Env::default() }, OURS, &[KIRI_HOST], &Endpoint::Kiri).kiri, "{h}");
+            assert!(cli(&Env { host: Some(h), ..Env::default() }, OURS, &[KIRI_HOST], &Endpoint::Piri).kiri, "{h}");
         }
         assert!(cli(&Env { host: Some("npipe:////./pipe/kiri/"), ..Env::default() }, OURS, &["npipe:////./pipe/kiri"], &Endpoint::Free).kiri);
         let _ = std::fs::remove_dir_all(&home);
@@ -757,19 +1139,25 @@ mod tests {
         let exe_dir = root.join("Kiri/bin");
         let plugins = exe_dir.join("cli-plugins");
         std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(plugins.join("docker-compose.exe"), b"kiri-compose").unwrap();
+        std::fs::write(plugins.join("docker-buildx.exe"), b"kiri-buildx").unwrap();
         let exe = exe_dir.join("kiri.exe");
         std::fs::write(&exe, b"").unwrap();
         assert_eq!(find_windows_cli_plugins(Some(&exe), None).as_deref(), Some(plugins.as_path()));
 
         // 1. Docker Desktop uninstalled and wiped `%USERPROFILE%\.docker\config.json`:
-        //    startup self-heal restores `kiri` context, `cliPluginsExtraDirs`, and `currentContext = "kiri"`.
+        //    startup self-heal restores `kiri` context, places Piri's plugins in
+        //    `.docker/cli-plugins` without touching `cliPluginsExtraDirs`, and sets
+        //    `currentContext = "kiri"`.
         let r = repair_windows_config(
             &docker,
             WindowsRepairOpts {
                 ours: "kiri",
-                description: "Kiri (WSL2)",
+                description: "Piri (WSL2)",
                 host: "npipe:////./pipe/kiri",
                 plugins_dir: Some(&plugins),
+                local_app_data: Some(&root),
+                system_plugin_dirs: &[],
                 force_context_write: false,
                 set_current_if_empty: false,
                 force_use: false,
@@ -779,19 +1167,28 @@ mod tests {
         .unwrap();
         assert_eq!(
             r,
-            WindowsRepair { context_written: true, plugins_added: true, current_context_set: true }
+            WindowsRepair {
+                context_written: true,
+                plugins_added: true,
+                current_context_set: true,
+                kept_plugins: Vec::new(),
+            }
         );
         let cfg = read_json(&docker.join("config.json")).unwrap();
         assert_eq!(cfg["currentContext"], "kiri");
-        assert_eq!(cfg["cliPluginsExtraDirs"], json!([plugins.to_string_lossy()]));
+        assert!(cfg.get("cliPluginsExtraDirs").is_none(), "{cfg}");
+        assert_eq!(std::fs::read(docker.join("cli-plugins/docker-compose.exe")).unwrap(), b"kiri-compose");
+        assert_eq!(std::fs::read(docker.join("cli-plugins/docker-buildx.exe")).unwrap(), b"kiri-buildx");
         // Idempotent on subsequent starts (no redundant writes).
         let r2 = repair_windows_config(
             &docker,
             WindowsRepairOpts {
                 ours: "kiri",
-                description: "Kiri (WSL2)",
+                description: "Piri (WSL2)",
                 host: "npipe:////./pipe/kiri",
                 plugins_dir: Some(&plugins),
+                local_app_data: Some(&root),
+                system_plugin_dirs: &[],
                 force_context_write: false,
                 set_current_if_empty: false,
                 force_use: false,
@@ -802,13 +1199,15 @@ mod tests {
         assert_eq!(r2, WindowsRepair::default());
 
         // 2. Dangling `desktop-linux` context (meta removed or Docker Desktop uninstalled) is healed,
-        //    preserving registry logins, credHelpers, and aliases.
+        //    preserving registry logins, credHelpers, and aliases while stripping legacy Piri
+        //    `cliPluginsExtraDirs`.
         write_json(
             &docker.join("config.json"),
             &json!({
                 "auths": {"ghcr.io": {"auth": "c2VjcmV0"}},
                 "credHelpers": {"ecr": "ecr-login"},
                 "aliases": {"builder": "buildx"},
+                "cliPluginsExtraDirs": [plugins.to_string_lossy()],
                 "currentContext": "desktop-linux",
             }),
         )
@@ -817,9 +1216,11 @@ mod tests {
             &docker,
             WindowsRepairOpts {
                 ours: "kiri",
-                description: "Kiri (WSL2)",
+                description: "Piri (WSL2)",
                 host: "npipe:////./pipe/kiri",
                 plugins_dir: Some(&plugins),
+                local_app_data: Some(&root),
+                system_plugin_dirs: &[],
                 force_context_write: false,
                 set_current_if_empty: false,
                 force_use: false,
@@ -830,20 +1231,23 @@ mod tests {
         assert!(r3.plugins_added && r3.current_context_set);
         let after = read_json(&docker.join("config.json")).unwrap();
         assert_eq!(after["currentContext"], "kiri");
+        assert!(after.get("cliPluginsExtraDirs").is_none(), "{after}");
         assert_eq!(after["auths"]["ghcr.io"]["auth"], "c2VjcmV0");
         assert_eq!(after["credHelpers"]["ecr"], "ecr-login");
         assert_eq!(after["aliases"]["builder"], "buildx");
 
         // 2b. A Windows kiri context overwritten with a WSL unix:// socket (through a shared
         //     ~/.docker/contexts symlink) is self-healed back to npipe:// even without force_context_write.
-        write_context(&context_meta(&docker, "kiri"), "kiri", "Kiri", "unix:///mnt/wsl/kiri/sockets/Ubuntu/docker.sock").unwrap();
+        write_context(&context_meta(&docker, "kiri"), "kiri", "Piri", "unix:///mnt/wsl/kiri/sockets/Ubuntu/docker.sock").unwrap();
         let r_unix = repair_windows_config(
             &docker,
             WindowsRepairOpts {
                 ours: "kiri",
-                description: "Kiri (WSL2)",
+                description: "Piri (WSL2)",
                 host: "npipe:////./pipe/kiri",
                 plugins_dir: Some(&plugins),
+                local_app_data: Some(&root),
+                system_plugin_dirs: &[],
                 force_context_write: false,
                 set_current_if_empty: false,
                 force_use: false,
@@ -857,14 +1261,16 @@ mod tests {
 
         // 2c. A two-slash `npipe://./pipe/kiri` written by an earlier build is self-healed
         //     to four-slash `npipe:////./pipe/kiri`, while a custom pipe (`kiri-2`) stays.
-        write_context(&context_meta(&docker, "kiri"), "kiri", "Kiri (WSL2)", "npipe://./pipe/kiri").unwrap();
+        write_context(&context_meta(&docker, "kiri"), "kiri", "Piri (WSL2)", "npipe://./pipe/kiri").unwrap();
         let r_2slash = repair_windows_config(
             &docker,
             WindowsRepairOpts {
                 ours: "kiri",
-                description: "Kiri (WSL2)",
+                description: "Piri (WSL2)",
                 host: "npipe:////./pipe/kiri",
                 plugins_dir: Some(&plugins),
+                local_app_data: Some(&root),
+                system_plugin_dirs: &[],
                 force_context_write: false,
                 set_current_if_empty: false,
                 force_use: false,
@@ -877,14 +1283,16 @@ mod tests {
             read_json(&context_meta(&docker, "kiri").join("meta.json")).unwrap()["Endpoints"]["docker"]["Host"],
             "npipe:////./pipe/kiri"
         );
-        write_context(&context_meta(&docker, "kiri"), "kiri", "Kiri (WSL2)", "npipe:////./pipe/kiri-2").unwrap();
+        write_context(&context_meta(&docker, "kiri"), "kiri", "Piri (WSL2)", "npipe:////./pipe/kiri-2").unwrap();
         let r_other = repair_windows_config(
             &docker,
             WindowsRepairOpts {
                 ours: "kiri",
-                description: "Kiri (WSL2)",
+                description: "Piri (WSL2)",
                 host: "npipe:////./pipe/kiri",
                 plugins_dir: Some(&plugins),
+                local_app_data: Some(&root),
+                system_plugin_dirs: &[],
                 force_context_write: false,
                 set_current_if_empty: false,
                 force_use: false,
@@ -905,9 +1313,11 @@ mod tests {
                 &docker,
                 WindowsRepairOpts {
                     ours: "kiri",
-                    description: "Kiri (WSL2)",
+                    description: "Piri (WSL2)",
                     host: "npipe:////./pipe/kiri",
                     plugins_dir: Some(&plugins),
+                    local_app_data: Some(&root),
+                    system_plugin_dirs: &[],
                     force_context_write: true,
                     set_current_if_empty: true,
                     force_use: true,
@@ -922,6 +1332,177 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn windows_cli_plugins_coexist_with_docker_desktop_and_preserve_manual_edits() {
+        let root = scratch_home("win-1138");
+        let docker = root.join(".docker");
+        let local_app = root.join("AppData/Local");
+        let kiri_plugins = local_app.join("Kiri/bin/cli-plugins");
+        let stale_rc_plugins = root.join("old-rc/Kiri/bin/cli-plugins");
+        let desktop_sys = root.join("Program Files/Docker/cli-plugins");
+        let custom_extra = root.join("scoop/apps/docker-plugins");
+        std::fs::create_dir_all(&kiri_plugins).unwrap();
+        std::fs::create_dir_all(&desktop_sys).unwrap();
+        std::fs::create_dir_all(&custom_extra).unwrap();
+        std::fs::write(kiri_plugins.join("docker-compose.exe"), b"kiri-compose-5.8").unwrap();
+        std::fs::write(kiri_plugins.join("docker-buildx.exe"), b"kiri-buildx-0.38").unwrap();
+        std::fs::write(desktop_sys.join("docker-compose.exe"), b"desktop-compose").unwrap();
+        std::fs::write(desktop_sys.join("docker-buildx.exe"), b"desktop-buildx").unwrap();
+
+        write_context(
+            &context_meta(&docker, "desktop-linux"),
+            "desktop-linux",
+            "Docker Desktop",
+            "npipe:////./pipe/dockerDesktopLinuxEngine",
+        )
+        .unwrap();
+
+        // (a) Upgrade from Piri 0.3.0 beside Docker Desktop: both current and stale
+        //     Piri entries in `cliPluginsExtraDirs` are stripped while user entries
+        //     stay, `.docker/cli-plugins` stays untouched so `C:\Program Files\Docker\cli-plugins`
+        //     wins, and `desktop-linux` stays current.
+        write_json(
+            &docker.join("config.json"),
+            &json!({
+                "currentContext": "desktop-linux",
+                "cliPluginsExtraDirs": [
+                    custom_extra.to_string_lossy(),
+                    stale_rc_plugins.to_string_lossy(),
+                    kiri_plugins.to_string_lossy()
+                ],
+                "auths": {"index.docker.io": {"auth": "abc"}}
+            }),
+        )
+        .unwrap();
+
+        let sys_refs = [desktop_sys.as_path()];
+        let r = repair_windows_config(
+            &docker,
+            WindowsRepairOpts {
+                ours: "kiri",
+                description: "Piri (WSL2)",
+                host: "npipe:////./pipe/kiri",
+                plugins_dir: Some(&kiri_plugins),
+                local_app_data: Some(&local_app),
+                system_plugin_dirs: &sys_refs,
+                force_context_write: false,
+                set_current_if_empty: true,
+                force_use: false,
+                desktop_installed: true,
+            },
+        )
+        .unwrap();
+        assert!(r.plugins_added);
+        assert!(!r.current_context_set);
+        assert_eq!(
+            r.kept_plugins,
+            vec![
+                ("docker-compose".to_owned(), desktop_sys.join("docker-compose.exe")),
+                ("docker-buildx".to_owned(), desktop_sys.join("docker-buildx.exe")),
+            ]
+        );
+        let cfg = read_json(&docker.join("config.json")).unwrap();
+        assert_eq!(cfg["currentContext"], "desktop-linux");
+        assert_eq!(cfg["cliPluginsExtraDirs"], json!([custom_extra.to_string_lossy()]));
+        assert!(!docker.join("cli-plugins/docker-compose.exe").exists());
+        assert!(!docker.join("cli-plugins/docker-buildx.exe").exists());
+
+        // (b) User manually edits `config.json` (dropping `cliPluginsExtraDirs` and adding
+        //     custom formatting): Piri leaves `config.json` byte-for-byte untouched!
+        let manual_raw = "{\n  \"currentContext\": \"desktop-linux\",\n  \"experimental\": \"enabled\"\n}\n";
+        std::fs::write(docker.join("config.json"), manual_raw).unwrap();
+        let r_manual = repair_windows_config(
+            &docker,
+            WindowsRepairOpts {
+                ours: "kiri",
+                description: "Piri (WSL2)",
+                host: "npipe:////./pipe/kiri",
+                plugins_dir: Some(&kiri_plugins),
+                local_app_data: Some(&local_app),
+                system_plugin_dirs: &sys_refs,
+                force_context_write: false,
+                set_current_if_empty: false,
+                force_use: false,
+                desktop_installed: true,
+            },
+        )
+        .unwrap();
+        assert!(!r_manual.plugins_added && !r_manual.current_context_set);
+        assert_eq!(
+            std::fs::read_to_string(docker.join("config.json")).unwrap(),
+            manual_raw,
+            "manual config.json must stay byte-for-byte untouched"
+        );
+
+        // (c) Piri installed FIRST (no Docker Desktop yet), then Docker Desktop installed
+        //     later, plus a user-owned `docker-buildx.exe` placed in `.docker/cli-plugins`:
+        //     Piri's managed `docker-compose.exe` is removed so Docker Desktop's system
+        //     plugin wins, while the user-owned `docker-buildx.exe` is preserved!
+        let root2 = scratch_home("win-1138-order");
+        let docker2 = root2.join(".docker");
+        let r_kiri_only = repair_windows_config(
+            &docker2,
+            WindowsRepairOpts {
+                ours: "kiri",
+                description: "Piri (WSL2)",
+                host: "npipe:////./pipe/kiri",
+                plugins_dir: Some(&kiri_plugins),
+                local_app_data: Some(&local_app),
+                system_plugin_dirs: &[],
+                force_context_write: false,
+                set_current_if_empty: true,
+                force_use: false,
+                desktop_installed: false,
+            },
+        )
+        .unwrap();
+        assert!(r_kiri_only.plugins_added);
+        assert_eq!(std::fs::read(docker2.join("cli-plugins/docker-compose.exe")).unwrap(), b"kiri-compose-5.8");
+        assert_eq!(std::fs::read(docker2.join("cli-plugins/docker-buildx.exe")).unwrap(), b"kiri-buildx-0.38");
+
+        // User replaces `.docker/cli-plugins/docker-buildx.exe` with their own build,
+        // and installs Docker Desktop (`desktop_sys`).
+        std::fs::remove_file(docker2.join("cli-plugins/docker-buildx.exe")).unwrap();
+        std::fs::write(docker2.join("cli-plugins/docker-buildx.exe"), b"user-custom-buildx-binary").unwrap();
+
+        let r_after_dd = repair_windows_config(
+            &docker2,
+            WindowsRepairOpts {
+                ours: "kiri",
+                description: "Piri (WSL2)",
+                host: "npipe:////./pipe/kiri",
+                plugins_dir: Some(&kiri_plugins),
+                local_app_data: Some(&local_app),
+                system_plugin_dirs: &sys_refs,
+                force_context_write: false,
+                set_current_if_empty: false,
+                force_use: false,
+                desktop_installed: true,
+            },
+        )
+        .unwrap();
+        assert!(r_after_dd.plugins_added);
+        assert!(
+            !docker2.join("cli-plugins/docker-compose.exe").exists(),
+            "Piri's managed compose copy must yield to Docker Desktop's system plugin"
+        );
+        assert_eq!(
+            std::fs::read(docker2.join("cli-plugins/docker-buildx.exe")).unwrap(),
+            b"user-custom-buildx-binary",
+            "user-installed plugin in .docker/cli-plugins must never be deleted"
+        );
+
+        // Uninstall removes Piri-managed files while keeping user-owned `docker-buildx.exe`.
+        uninstall_windows_cli_plugins(&docker2, Some(&kiri_plugins), Some(&local_app)).unwrap();
+        assert_eq!(
+            std::fs::read(docker2.join("cli-plugins/docker-buildx.exe")).unwrap(),
+            b"user-custom-buildx-binary"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&root2);
+    }
+
     #[cfg(unix)]
     #[test]
     fn sock_at_detects_kiri_taken_and_free() {
@@ -932,12 +1513,12 @@ mod tests {
         let link = d.join("docker.sock");
         assert_eq!(sock_at(&link, &ours, &[]), Endpoint::Free);
         std::os::unix::fs::symlink(&ours, &link).unwrap();
-        assert_eq!(sock_at(&link, &ours, &[]), Endpoint::Kiri);
+        assert_eq!(sock_at(&link, &ours, &[]), Endpoint::Piri);
         std::fs::remove_file(&link).unwrap();
-        // Relative symlink when target exists resolves canonically to Kiri.
+        // Relative symlink when target exists resolves canonically to Piri.
         std::fs::write(&ours, "").unwrap();
         std::os::unix::fs::symlink("kiri/run/docker.sock", &link).unwrap();
-        assert_eq!(sock_at(&link, &ours, &[]), Endpoint::Kiri);
+        assert_eq!(sock_at(&link, &ours, &[]), Endpoint::Piri);
         std::fs::remove_file(&link).unwrap();
         // Dangling symlink to an installed engine dir stays Taken; without dir, Free.
         let orb = d.join(".orbstack/run/docker.sock");

@@ -1,6 +1,6 @@
-//! Kiri's window on Windows: the Mac app's own page
-//! (crates/kiri/src/ui/index.html) in WebView2, and Kiri's icon in the
-//! notification area. Closing the window hides it and Kiri keeps serving
+//! Piri's window on Windows: the Mac app's own page
+//! (crates/kiri/src/ui/index.html) in WebView2, and Piri's icon in the
+//! notification area. Closing the window hides it and Piri keeps serving
 //! from the tray, as the Mac app stays in the menu bar.
 //!
 //! The page talks to its host through `webkit.messageHandlers.kiri`; a
@@ -52,7 +52,7 @@ pub const WM_SHOW: u32 = WM_APP + 3;
 const PAGE: &str = include_str!("../../kiri/src/ui/index.html");
 /// The first-run setup (setup.rs), Windows only.
 const SETUP_PAGE: &str = include_str!("setup.html");
-/// The window opens on setup rather than Kiri.
+/// The window opens on setup rather than Piri.
 static SETUP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Whether the window is on the setup page (setup commands are live then).
@@ -64,17 +64,17 @@ fn page_html() -> String {
     let lang = crate::engine::prefs_fast()["lang"].as_str().map(str::to_owned);
     if SETUP.load(Ordering::SeqCst) { crate::assemble::words(SETUP_PAGE, lang.as_deref()) } else { crate::assemble::page(PAGE, lang.as_deref()) }
 }
-/// Kiri's icon cropped to its artwork for Windows (brand/windows-icons.ps1),
+/// Piri's icon cropped to its artwork for Windows (brand/windows-icons.ps1),
 /// by size: the Mac's has Apple's margin and looks small in the taskbar.
 const ICONS: [(i32, &[u8]); 8] = [
-    (16, include_bytes!("../../../brand/icon/windows/kiri-16.png")),
-    (20, include_bytes!("../../../brand/icon/windows/kiri-20.png")),
-    (24, include_bytes!("../../../brand/icon/windows/kiri-24.png")),
-    (32, include_bytes!("../../../brand/icon/windows/kiri-32.png")),
-    (40, include_bytes!("../../../brand/icon/windows/kiri-40.png")),
-    (48, include_bytes!("../../../brand/icon/windows/kiri-48.png")),
-    (64, include_bytes!("../../../brand/icon/windows/kiri-64.png")),
-    (256, include_bytes!("../../../brand/icon/windows/kiri-256.png")),
+    (16, include_bytes!("../../../brand/icon/windows/piri-16.png")),
+    (20, include_bytes!("../../../brand/icon/windows/piri-20.png")),
+    (24, include_bytes!("../../../brand/icon/windows/piri-24.png")),
+    (32, include_bytes!("../../../brand/icon/windows/piri-32.png")),
+    (40, include_bytes!("../../../brand/icon/windows/piri-40.png")),
+    (48, include_bytes!("../../../brand/icon/windows/piri-48.png")),
+    (64, include_bytes!("../../../brand/icon/windows/piri-64.png")),
+    (256, include_bytes!("../../../brand/icon/windows/piri-256.png")),
 ];
 
 /// Before the page's own scripts: its `webkit.messageHandlers.kiri` on WebView2.
@@ -279,7 +279,7 @@ pub fn pick_file(title: &str, filters: &[(String, String)], done: impl FnOnce(Op
         bare.push_back(Box::new(move |hwnd| {
             // SAFETY: on the window's thread, where COM is initialised (run).
             let path = unsafe { open_dialog(hwnd, &title, &filters) }.ok().flatten();
-            std::thread::spawn(move || done(path));
+            crate::win::spawn_logged("kiri-pick-file", move || done(path));
         }));
     }
     wake_ui();
@@ -298,7 +298,7 @@ pub fn pick_folder(title: &str, done: impl FnOnce(Option<std::path::PathBuf>) + 
         bare.push_back(Box::new(move |hwnd| {
             // SAFETY: on the window's thread, where COM is initialised (run).
             let path = unsafe { folder_dialog(hwnd, &title) }.ok().flatten();
-            std::thread::spawn(move || done(path));
+            crate::win::spawn_logged("kiri-pick-folder", move || done(path));
         }));
     }
     wake_ui();
@@ -367,7 +367,7 @@ const TIMER_FOREGROUND: usize = 1;
 /// Brings the window to the front. Windows lets a process take the
 /// foreground only while the user is working in it; to any other it
 /// flashes the taskbar button and leaves the window behind, which is how
-/// Kiri came up behind the installer's window and the shell. For a window
+/// Piri came up behind the installer's window and the shell. For a window
 /// the user asked for, sharing the input queue of the thread that is
 /// foreground makes the call ours to make; failing even that, the window
 /// at least goes on top of the others.
@@ -528,7 +528,7 @@ impl Ui {
         unsafe { IsWindowVisible(self.hwnd).as_bool() }
     }
 
-    /// Setup is done: the window becomes Kiri's.
+    /// Setup is done: the window becomes Piri's.
     pub fn navigate_main(&mut self) {
         SETUP.store(false, Ordering::SeqCst);
         self.loaded = false;
@@ -617,7 +617,7 @@ pub fn run(show: bool, setup: bool, on_message: impl Fn(String) + 'static, on_tr
         let scale = |v: i32| v * GetDpiForSystem() as i32 / 96;
         let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
         let (w, h) = (scale(1280).min(sw * 9 / 10), scale(840).min(sh * 9 / 10));
-        let hwnd = CreateWindowExW(WINDOW_EX_STYLE(0), CLASS, w!("Kiri"), WS_OVERLAPPEDWINDOW, (sw - w) / 2, (sh - h) / 2, w, h, None, None, Some(instance.into()), None)?;
+        let hwnd = CreateWindowExW(WINDOW_EX_STYLE(0), CLASS, w!("Piri"), WS_OVERLAPPEDWINDOW, (sw - w) / 2, (sh - h) / 2, w, h, None, None, Some(instance.into()), None)?;
         let flag = windows::core::BOOL::from(windows_dark());
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, (&raw const flag).cast(), std::mem::size_of_val(&flag) as u32);
         hwnd
@@ -763,7 +763,7 @@ fn tray(hwnd: HWND, icon: Option<HICON>, op: windows::Win32::UI::Shell::NOTIFY_I
     if let Some(i) = icon {
         nid.hIcon = i;
     }
-    for (d, s) in nid.szTip.iter_mut().zip("Kiri".encode_utf16()) {
+    for (d, s) in nid.szTip.iter_mut().zip("Piri".encode_utf16()) {
         *d = s;
     }
     // SAFETY: a filled-in NOTIFYICONDATAW for our window.
@@ -785,9 +785,9 @@ fn tray_menu(hwnd: HWND) {
         };
         let l = crate::lang::resolve(prefs["lang"].as_str());
         let tr = |en: &str| crate::lang::tr(l, en);
-        item(MF_STRING, ID_OPEN, &tr("Open Kiri"));
+        item(MF_STRING, ID_OPEN, &tr("Open Piri"));
         item(MF_SEPARATOR, 0, "");
-        item(MF_STRING | MF_GRAYED, 0, &tr("Kiri: {state}").replace("{state}", &if menu.vm.is_empty() { "…".to_owned() } else { tr(&menu.vm) }));
+        item(MF_STRING | MF_GRAYED, 0, &tr("Piri: {state}").replace("{state}", &if menu.vm.is_empty() { "…".to_owned() } else { tr(&menu.vm) }));
         for (i, (_, name)) in menu.running.iter().enumerate().take(20) {
             item(MF_STRING, ID_CONTAINER + i, &format!("    {name}"));
         }
@@ -796,7 +796,7 @@ fn tray_menu(hwnd: HWND) {
         item(MF_STRING, ID_STOP, &tr("Stop"));
         item(MF_SEPARATOR, 0, "");
         item(MF_STRING, ID_UPDATE, &tr("Check for Updates…"));
-        item(MF_STRING, ID_QUIT, &tr("Quit Kiri"));
+        item(MF_STRING, ID_QUIT, &tr("Quit Piri"));
         let mut p = POINT::default();
         let _ = GetCursorPos(&mut p);
         // The menu closes when clicking elsewhere only if we are foreground.
@@ -1294,7 +1294,7 @@ mod tests {
         // SAFETY: plain Win32 and WebView2 calls on this thread, which pumps
         // their callbacks; LOCALAPPDATA is set before anything reads it.
         unsafe {
-            // The log (serve::log) goes to the test's folder, not Kiri's.
+            // The log (serve::log) goes to the test's folder, not Piri's.
             std::env::set_var("LOCALAPPDATA", local());
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             let hwnd = CreateWindowExW(WINDOW_EX_STYLE::default(), w!("STATIC"), w!("kiri-win test"), WS_OVERLAPPEDWINDOW, 0, 0, 900, 700, None, None, None, None).unwrap();
@@ -1456,7 +1456,7 @@ mod tests {
             CreateWindowExW(
                 WINDOW_EX_STYLE(0),
                 class_name,
-                w!("Kiri 1009 Stress"),
+                w!("Piri 1009 Stress"),
                 WS_OVERLAPPEDWINDOW,
                 0,
                 0,

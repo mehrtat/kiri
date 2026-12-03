@@ -1,6 +1,6 @@
 // parity: macos windows linux
-// #368, #703: Settings → Appearance offers "Start Kiri at sign-in" and "Stop
-// the engine when Kiri quits" on macOS, Windows and Linux, with per-system
+// #368, #703: Settings → Appearance offers "Start Piri at sign-in" and "Stop
+// the engine when Piri quits" on macOS, Windows and Linux, with per-system
 // defaults before prefs arrive, setpref messages on click, and host updates.
 const R = [];
 const t = (name, fn) => { try { fn(); R.push("PASS " + name); } catch (e) { R.push("FAIL " + name + ": " + e.message); } };
@@ -35,11 +35,11 @@ t("defaults match the system before prefs arrive", () => {
     quitOn: "false",
   }, "defaults");
   const text = document.querySelector("#content .settings")?.textContent || "";
-  if (!text.includes("Start Kiri at sign-in")) throw new Error("missing Start Kiri at sign-in label");
-  if (!text.includes("Stop the engine when Kiri quits")) throw new Error("missing Stop the engine when Kiri quits label");
+  if (!text.includes("Start Piri at sign-in")) throw new Error("missing Start Piri at sign-in label");
+  if (!text.includes("Stop the engine when Piri quits")) throw new Error("missing Stop the engine when Piri quits label");
 });
 
-t("toggling Start Kiri at sign-in updates aria-pressed and sends setpref", () => {
+t("toggling Start Piri at sign-in updates aria-pressed and sends setpref", () => {
   sent.length = 0;
   document.querySelector('#content [data-startlogin="0"]').click();
   eq([state().loginOff, state().loginOn], ["true", "false"], "startAtLogin off");
@@ -57,7 +57,7 @@ t("host prefs event updates or reverts both toggles", () => {
   eq(state(), { loginOff: "true", loginOn: "false", quitOff: "false", quitOn: "true" }, "host prefs applied");
 });
 
-t("toggling Stop the engine when Kiri quits updates aria-pressed and sends setpref", () => {
+t("toggling Stop the engine when Piri quits updates aria-pressed and sends setpref", () => {
   sent.length = 0;
   document.querySelector('#content [data-stopquit="0"]').click();
   eq([state().quitOff, state().quitOn], ["true", "false"], "stopOnQuit off");

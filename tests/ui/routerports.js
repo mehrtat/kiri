@@ -80,10 +80,10 @@ t("localUrl hides dead domain links when the router is off or paused, keeping pu
   if (!document.querySelector(".sub-addr")) throw new Error("domain link not restored");
   kiri.on({ type: "lists", containers: [], images: [], volumes: [], networks: [] });
 });
-t("with no engine, the row says to start Kiri", () => {
+t("with no engine, the row says to start Piri", () => {
   kiri.on({ type: "routerports", error: "connection refused" });
   domains();
   if (document.getElementById("rp-http")) throw new Error("boxes shown");
-  if (!/Start Kiri/.test(document.querySelector("#content .settings").textContent)) throw new Error("no hint");
+  if (!/Start Piri/.test(document.querySelector("#content .settings").textContent)) throw new Error("no hint");
 });
 report([...R, ...items.map((x) => "ITEM " + x)]);

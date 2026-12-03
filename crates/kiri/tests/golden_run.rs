@@ -1,5 +1,5 @@
 //! The golden RUN vectors (`golden/vectors/run.json`, `xattr.json`,
-//! recorded from BuildKit v0.33.1) against Kiri's engine: each case's
+//! recorded from BuildKit v0.33.1) against Piri's engine: each case's
 //! Dockerfile is built by the builder core on the engine's plug-in points
 //! (`POST /kiri/build/golden`, an engine built with `--features
 //! build-test-routes` and started with `KIRI_BUILD_PORTS_TEST=1`), so every RUN goes through the engine's step
@@ -347,7 +347,7 @@ fn split_probe(stdout: &str) -> (Vec<Value>, String) {
     (probes, rest)
 }
 
-/// BuildKit's own sandbox additions, which the vectors record and Kiri
+/// BuildKit's own sandbox additions, which the vectors record and Piri
 /// must not copy.
 fn sandbox_env(e: &str) -> bool {
     e.starts_with("OTEL_") || e.starts_with("TRACEPARENT=")
@@ -390,7 +390,7 @@ fn probe_diffs(ours: &Value, want: &Value) -> Vec<String> {
     d
 }
 
-/// Cases whose `correct` the parity rule supersedes ("Kiri must not
+/// Cases whose `correct` the parity rule supersedes ("Piri must not
 /// behave in ways Docker does not"): BuildKit's own answer is compared.
 /// `layer/mtime-dir`: a folder whose mtime alone changed is left out, as
 /// BuildKit's sameDirent leaves it out.

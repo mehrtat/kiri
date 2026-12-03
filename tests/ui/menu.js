@@ -1,7 +1,7 @@
 // Right-click: never opens the browser's menu (Search with Google, Look Up,
-// Translate, Reload…); Kiri draws its own app menu (#app-ctx) with only editing
+// Translate, Reload…); Piri draws its own app menu (#app-ctx) with only editing
 // actions (Copy on selected text, Cut / Copy / Paste / Select All in fields).
-kiri.on({ type: "status", version: "0.1.4", dev: true, app: "Kiri Dev", ours: "kiri-dev", context: "kiri-dev" });
+kiri.on({ type: "status", version: "0.1.4", dev: true, app: "Piri Dev", ours: "kiri-dev", context: "kiri-dev" });
 const R = [];
 const t = (name, fn) => { try { fn(); R.push("PASS " + name); } catch (e) { R.push("FAIL " + name + ": " + e.message); } };
 const eq = (a, b, m) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(m + ": got " + JSON.stringify(a) + " want " + JSON.stringify(b)); };
@@ -15,7 +15,7 @@ t("no browser or app menu on unselected UI", () => {
   eq($("app-ctx").hidden, true, "app menu stays hidden");
 });
 
-t("selected log text opens Kiri's Copy-only menu (no browser Search with Google)", () => {
+t("selected log text opens Piri's Copy-only menu (no browser Search with Google)", () => {
   sent.length = 0;
   const p = document.createElement("p");
   p.textContent = "2026-11-20 10:14:34.716 UTC starting: time";
@@ -33,7 +33,7 @@ t("selected log text opens Kiri's Copy-only menu (no browser Search with Google)
   p.remove();
 });
 
-t("a text field gets Kiri's Cut, Copy, Paste and Select All menu", () => {
+t("a text field gets Piri's Cut, Copy, Paste and Select All menu", () => {
   sent.length = 0;
   const i = document.createElement("input");
   i.value = "hello world";

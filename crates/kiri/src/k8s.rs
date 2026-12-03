@@ -1,5 +1,5 @@
 //! `kiri k8s`: a single-node Kubernetes cluster (k3s) in one privileged
-//! Kiri container, as OrbStack and Docker Desktop offer. Its API server is
+//! Piri container, as OrbStack and Docker Desktop offer. Its API server is
 //! on `127.0.0.1:6443` (or the next free port), its state in the `kiri-k8s` volume, and `kubectl`
 //! gets a `kiri` context in its own file (src/kubeconfig.rs), at each start, at the engine's
 //! start while the node runs, and by `kiri k8s status`; `delete` takes it out.
@@ -29,6 +29,11 @@ pub(crate) const DEFAULT_VERSION: &str = IMAGE.1;
 /// The node container; the window reads the cluster through it.
 pub(crate) const NAME: &str = "kiri-k8s";
 const VOLUME: &str = "kiri-k8s";
+/// Removes `kiri-k8s` along with the three anonymous volumes `rancher/k3s`
+/// declares (`/var/lib/cni`, `/var/lib/kubelet`, `/var/log`), while leaving the
+/// named `kiri-k8s` state volume intact (#1103).
+pub(crate) const DELETE_NODE_PATH: &str = "/containers/kiri-k8s?force=1&v=1";
+const DELETE_VOLUME_PATH: &str = "/volumes/kiri-k8s?force=1";
 
 fn home() -> io::Result<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| io::Error::other("HOME is not set"))
@@ -70,8 +75,8 @@ const MAX_K3S_ARGS: usize = 64;
 /// Maximum size in bytes of an auto-deployed manifest in `~/.kiri/k8s-manifests`.
 const MAX_MANIFEST_BYTES: u64 = 4 << 20;
 
-const USAGE_SET: &str = "usage: kiri k8s set [--lan on|off] [--tls-san NAME,…] [--port N] [--version TAG|default] [--k3s-arg ARG]… [--clear-k3s-args]";
-const USAGE_K8S: &str = "usage: kiri k8s start [--use] | stop | status [--json] | delete | set [--lan on|off] [--tls-san NAME,…] [--port N] [--version TAG|default] [--k3s-arg ARG]… [--clear-k3s-args]";
+const USAGE_SET: &str = "usage: piri k8s set [--lan on|off] [--tls-san NAME,…] [--port N] [--version TAG|default] [--k3s-arg ARG]… [--clear-k3s-args]";
+const USAGE_K8S: &str = "usage: piri k8s start [--use] | stop | status [--json] | delete | set [--lan on|off] [--tls-san NAME,…] [--port N] [--version TAG|default] [--k3s-arg ARG]… [--clear-k3s-args]";
 
 impl Config {
     pub(crate) fn api_port(&self) -> u16 {
@@ -98,7 +103,7 @@ pub(crate) fn bound_port(info: &serde_json::Value) -> Option<u16> {
     live.as_str().or(made.as_str()).and_then(|p| p.parse().ok())
 }
 
-/// A port no program on the Mac holds (another Kiri's cluster, Docker
+/// A port no program on the Mac holds (another Piri's cluster, Docker
 /// Desktop's, a tunnel): nothing answers on it and it can be bound.
 fn port_free(port: u16, lan: bool) -> bool {
     let local = std::net::SocketAddr::from(([127, 0, 0, 1], port));
@@ -114,7 +119,7 @@ fn pick_port(want: u16, lan: bool) -> io::Result<u16> {
     let last = want.saturating_add(PORT_TRIES);
     (want..=last).find(|&p| port_free(p, lan)).ok_or_else(|| {
         io::Error::other(format!(
-            "ports {want}–{last} are all in use on this Mac, so the cluster's API server has none to take. Choose another in Settings → Kubernetes (or `kiri k8s set --port N`), or stop what holds them, such as another Kiri's Kubernetes"
+            "ports {want}–{last} are all in use on this Mac, so the cluster's API server has none to take. Choose another in Settings → Kubernetes (or `kiri k8s set --port N`), or stop what holds them, such as another Piri's Kubernetes"
         ))
     })
 }
@@ -434,7 +439,7 @@ fn set(args: &[String]) -> io::Result<()> {
         return Ok(());
     }
     println!("recreating the node with them (the cluster's state is kept)…");
-    ok(client::request("DELETE", &format!("/containers/{NAME}?force=1"), None))?;
+    ok(client::request("DELETE", DELETE_NODE_PATH, None))?;
     start(false)
 }
 
@@ -709,7 +714,7 @@ fn start(use_context: bool) -> io::Result<()> {
         let image = cfg.image();
         if image == DEFAULT_IMAGE && !is_pinned_config(info["Image"].as_str()) {
             println!("recreating the node from the verified {DEFAULT_IMAGE} image…");
-            ok(client::request("DELETE", &format!("/containers/{NAME}?force=1"), None))?;
+            ok(client::request("DELETE", DELETE_NODE_PATH, None))?;
         } else {
             let made_label = info["Config"]["Labels"][CONFIG_LABEL].as_str();
             let want_made = made_with_for(&cfg, zfs);
@@ -722,13 +727,13 @@ fn start(use_context: bool) -> io::Result<()> {
                 };
                 if stale {
                     println!("applying the changed settings (the cluster's state is kept)…");
-                    ok(client::request("DELETE", &format!("/containers/{NAME}?force=1"), None))?;
+                    ok(client::request("DELETE", DELETE_NODE_PATH, None))?;
                 } else if info["State"]["Running"] != true
                     && let Some(held) = bound_port(&info).filter(|&p| !port_free(p, cfg.lan))
                 {
                     let port = pick_port(want, cfg.lan)?;
                     println!("port {held} is in use now; moving the API server to {port}…");
-                    ok(client::request("DELETE", &format!("/containers/{NAME}?force=1"), None))?;
+                    ok(client::request("DELETE", DELETE_NODE_PATH, None))?;
                     moved_to = Some(port);
                 }
             }
@@ -766,7 +771,7 @@ fn start(use_context: bool) -> io::Result<()> {
         if image == DEFAULT_IMAGE {
             let created = client::get(&format!("/containers/{NAME}/json"))?;
             if !is_pinned_config(created["Image"].as_str()) {
-                let _ = client::request("DELETE", &format!("/containers/{NAME}?force=1"), None);
+                let _ = client::request("DELETE", DELETE_NODE_PATH, None);
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     format!("refusing to start privileged {NAME}: container image digest {:?} does not match pinned {DEFAULT_IMAGE}", created["Image"].as_str()),
@@ -980,7 +985,7 @@ fn host_manifest() -> String {
     };
     let zones: Vec<String> = HOST_NAMES.iter().map(|n| format!("{n}:53")).collect();
     format!(
-        "# Written by Kiri at each `kiri k8s start`: pods resolve the host's names, as containers do.\n\
+        "# Written by Piri at each `kiri k8s start`: pods resolve the host's names, as containers do.\n\
 apiVersion: v1\n\
 kind: ConfigMap\n\
 metadata:\n\
@@ -1001,7 +1006,7 @@ data:\n\
 /// A CoreDNS that was running before the manifest was there doesn't see it
 /// (its `reload` watches the Corefile, not what it imports), so once k3s
 /// has applied the ConfigMap, CoreDNS is restarted: only when the manifest
-/// was just written, so a cluster's first start with it, or a Kiri that
+/// was just written, so a cluster's first start with it, or a Piri that
 /// changes it.
 fn restart_coredns() -> io::Result<()> {
     let script = "k='kubectl -n kube-system'; for i in $(seq 90); do \
@@ -1068,7 +1073,7 @@ pub(crate) fn sync(wait: Duration) -> io::Result<bool> {
         return Ok(false);
     }
     let initial_restarts = initial["RestartCount"].as_u64();
-    // A cluster made by an older Kiri gets it here too, at the engine's start.
+    // A cluster made by an older Piri gets it here too, at the engine's start.
     let host_names_written = host_names().unwrap_or_else(|e| {
         crate::diag::warn!("host names manifest not written", error = e);
         false
@@ -1147,7 +1152,7 @@ fn status(json: bool) -> io::Result<()> {
     }
     println!("{}", format_status(Some(&info), &cfg));
     if state == "running" {
-        // A context missing or out of date (written by an older Kiri, or not at all) is put right.
+        // A context missing or out of date (written by an older Piri, or not at all) is put right.
         if let Err(e) = sync(Duration::ZERO) {
             println!("kubectl context `{CONTEXT}` not written: {e}");
         }
@@ -1158,16 +1163,23 @@ fn status(json: bool) -> io::Result<()> {
     Ok(())
 }
 
-fn delete() -> io::Result<()> {
-    ensure_daemon()?;
-    let _ = client::request("DELETE", &format!("/containers/{NAME}?force=1"), None)?;
+pub(crate) fn delete_engine_state_with(
+    mut request: impl FnMut(&str, &str) -> io::Result<client::Response>,
+) -> io::Result<()> {
+    let _ = request("DELETE", DELETE_NODE_PATH)?;
     // An explicit delete: forced, so a damaged container list (which makes
     // the engine refuse removals it can't vouch for) doesn't keep it; any
     // other refusal is said, not reported as deleted.
-    let r = client::request("DELETE", &format!("/volumes/{VOLUME}?force=1"), None)?;
+    let r = request("DELETE", DELETE_VOLUME_PATH)?;
     if !r.ok() && r.status != 404 {
         return Err(io::Error::other(format!("Kubernetes' state (volume {VOLUME}) was not deleted: {}", r.error())));
     }
+    Ok(())
+}
+
+fn delete() -> io::Result<()> {
+    ensure_daemon()?;
+    delete_engine_state_with(|method, path| client::request(method, path, None))?;
     let _ = std::fs::remove_file(home()?.join(crate::flavor::STATE.get()).join("kubeconfig"));
     forget();
     println!("Kubernetes deleted, with its state");
@@ -1664,5 +1676,43 @@ mod tests {
         assert!(!super::is_pinned_config(None));
         assert!(!super::is_pinned_config(Some("")));
         assert!(!super::is_pinned_config(Some("sha256:0000000000000000000000000000000000000000000000000000000000000000")));
+    }
+
+    #[test]
+    fn delete_cluster_removes_node_with_anonymous_volumes_then_named_volume() {
+        assert_eq!(super::DELETE_NODE_PATH, format!("/containers/{}?force=1&v=1", super::NAME));
+        assert_eq!(super::DELETE_VOLUME_PATH, format!("/volumes/{}?force=1", super::VOLUME));
+
+        let mut calls = Vec::new();
+        super::delete_engine_state_with(|method, path| {
+            calls.push((method.to_owned(), path.to_owned()));
+            Ok(crate::client::Response { status: 204, body: Vec::new() })
+        })
+        .unwrap();
+        assert_eq!(
+            calls,
+            vec![
+                ("DELETE".into(), "/containers/kiri-k8s?force=1&v=1".into()),
+                ("DELETE".into(), "/volumes/kiri-k8s?force=1".into()),
+            ]
+        );
+
+        // Missing volume (404) is accepted on idempotent delete.
+        super::delete_engine_state_with(|_, path| {
+            let status = if path.starts_with("/volumes/") { 404 } else { 204 };
+            Ok(crate::client::Response { status, body: Vec::new() })
+        })
+        .unwrap();
+
+        // Refused volume removal (409) surfaces an error instead of claiming state was deleted.
+        let err = super::delete_engine_state_with(|_, path| {
+            if path.starts_with("/volumes/") {
+                Ok(crate::client::Response { status: 409, body: br#"{"message":"volume is in use"}"#.to_vec() })
+            } else {
+                Ok(crate::client::Response { status: 204, body: Vec::new() })
+            }
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("volume is in use"), "{err}");
     }
 }

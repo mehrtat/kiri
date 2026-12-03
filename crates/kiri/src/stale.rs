@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-/// The first `kiri` on the user's PATH, when it isn't this Kiri's: an older
+/// The first `kiri` on the user's PATH, when it isn't this Piri's: an older
 /// copy (a manual build in ~/.local/bin, Homebrew, a file in /usr/local/bin)
 /// that runs instead of this one in every terminal. Reported, never deleted.
 /// The PATH is the login shell's: a window opened from Finder or the app
@@ -29,7 +29,7 @@ pub fn stale_kiri() -> Option<PathBuf> {
     }
 }
 
-/// This Kiri's `kiri`: the running binary on the Mac (the window is the same
+/// This Piri's `kiri`: the running binary on the Mac (the window is the same
 /// binary), the package's /usr/bin/kiri beside Linux's separate window.
 fn our_kiri() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
@@ -37,5 +37,12 @@ fn our_kiri() -> Option<PathBuf> {
         return Some(exe);
     }
     let snap = std::env::var_os("SNAP").map(|s| PathBuf::from(s).join("usr/bin/kiri"));
-    [snap, Some(PathBuf::from("/usr/bin/kiri"))].into_iter().flatten().find(|p| p.is_file())
+    [
+        snap,
+        Some(PathBuf::from("/run/current-system/sw/bin/kiri")),
+        Some(PathBuf::from("/usr/bin/kiri")),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|p| p.is_file())
 }
