@@ -2062,7 +2062,7 @@
   "Oldest first": "الأقدم أولًا",
   "This distro runs the engine.": "تُشغِّل هذه التوزيعة المحرّك.",
   "MCP server": "خادم MCP",
-  "Lets a coding agent list, run, inspect and stop containers here, and read their logs, over the Model Context Protocol.": "يتيح لوكيل برمجة أن يسرد الحاويات ويشغّلها ويفحصها ويوقفها هنا ويقرأ سجلاتها عبر Model Context Protocol.",
+  "Lets a coding agent list, run, inspect and stop containers here, and read their logs, over the Model Context Protocol.": "يتيح لوكيل برمجة أن يسرد الحاويات ويشغّلها ويفحصها ويوقفها هنا ويقرأ سجلاتها عبر بروتوكول سياق النموذج.",
   "From another computer": "من حاسوب آخر",
   "Turn on": "تشغيل",
   "Read-only": "للقراءة فقط",

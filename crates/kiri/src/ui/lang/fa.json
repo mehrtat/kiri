@@ -2062,7 +2062,7 @@
   "Oldest first": "قدیمی‌ترین اول",
   "This distro runs the engine.": "این توزیع موتور را اجرا می‌کند.",
   "MCP server": "سرور MCP",
-  "Lets a coding agent list, run, inspect and stop containers here, and read their logs, over the Model Context Protocol.": "به یک عامل کدنویسی اجازه می‌دهد کانتینرها را اینجا فهرست کند، اجرا کند، بررسی کند و متوقف کند و لاگ‌هایشان را از طریق Model Context Protocol بخواند.",
+  "Lets a coding agent list, run, inspect and stop containers here, and read their logs, over the Model Context Protocol.": "به یک عامل کدنویسی اجازه می‌دهد کانتینرها را اینجا فهرست کند، اجرا کند، بررسی کند و متوقف کند و لاگ‌هایشان را از طریق پروتکل زمینه مدل بخواند.",
   "From another computer": "از رایانه‌ی دیگر",
   "Turn on": "روشن کردن",
   "Read-only": "فقط‌خواندنی",
