@@ -2064,7 +2064,7 @@
   "Oldest first": "最舊的在前",
   "This distro runs the engine.": "此發行版執行引擎。",
   "MCP server": "MCP 伺服器",
-  "Lets a coding agent list, run, inspect and stop containers here, and read their logs, over the Model Context Protocol.": "讓程式碼代理透過 Model Context Protocol 在此列出、執行、檢查與停止容器，並讀取其記錄。",
+  "Lets a coding agent list, run, inspect and stop containers here, and read their logs, over the Model Context Protocol.": "讓程式碼代理透過 模型上下文協定 在此列出、執行、檢查與停止容器，並讀取其記錄。",
   "From another computer": "從另一台電腦",
   "Turn on": "開啟",
   "Read-only": "唯讀",

@@ -4985,7 +4985,7 @@ const rpChanged = () => ui.rports && !ui.rports.error && ["http", "https"].some(
 function mcpPane() {
   const m = ui.mcp;
   const head = `<div class="pref"><span class="t">${tr("MCP server")}</span><span class="d">${tr("Lets a coding agent list, run, inspect and stop containers here, and read their logs, over the Model Context Protocol.")}</span>`;
-  if (!m) return `${head}</div><p class="muted">${tr("Loading…")}</p>`;
+  if (!m) return `<div class="pane"><h3>MCP</h3>${head}</div><p class="muted">${tr("Loading…")}</p></div>`;
   const mono = (t) => `<span class="mono">${esc(String(t))}</span>`;
   const host = m.network ? "THIS-COMPUTER" : "127.0.0.1";
   const url = `http://${host}:${m.port}/mcp`;
@@ -4998,7 +4998,7 @@ function mcpPane() {
     ...(m.network ? [] : [[tr("From another computer"), `ssh -N -L ${m.port}:127.0.0.1:${m.port} you@this-computer`]]),
   ] : [];
   const sw = (k, label, hint) => `<label class="toggle"><input type="checkbox" data-mcpset="${k}"${m[k] ? " checked" : ""}> <span>${label}</span></label><span class="d">${hint}</span>`;
-  return `${head}
+  return `<div class="pane"><h3>MCP</h3>${head}
       <span class="pact">${sw("enabled", tr("Turn on"), "")}</span></div>
     ${m.error ? `<p class="muted" role="alert" style="color:var(--red-text)">${esc(m.error)}</p>` : ""}
     <div class="pref"><span class="t">${tr("Read-only")}</span><span class="d">${tr("The agent can look (lists, inspect, logs) but not run, stop, remove or pull anything.")}</span>
@@ -5010,7 +5010,7 @@ function mcpPane() {
     <div class="pref"><span class="t">${tr("Token")}</span><span class="d">${tr("Every request must carry it as a bearer token. Anyone who has it can control your containers: keep it private.")}</span>
       <span class="pact"><span class="mono">${esc(shown)}</span> <button class="btn" data-mcpshow>${ui.mcpShow ? tr("Hide") : tr("Show")}</button>${token ? copyBtn(token, "token") : ""}<button class="btn" data-mcpreset>${tr("New token")}</button></span></div>
     ${snippets.map(([label, text]) => `<div class="pref"><span class="t">${esc(label)}</span><pre class="mono" style="white-space:pre-wrap;word-break:break-all;margin:6px 0;user-select:all">${esc(ui.mcpShow ? text : text.split(token).join("•••"))}</pre>${copyBtn(text, "command")}</div>`).join("")}
-    <p class="muted">${m.enabled ? (m.running ? tr("Running while this window is open.") : tr("Not running.")) : tr("Off.")}</p>`;
+    <p class="muted">${m.enabled ? (m.running ? tr("Running while this window is open.") : tr("Not running.")) : tr("Off.")}</p></div>`;
 }
 
 function routerPortsPref() {
