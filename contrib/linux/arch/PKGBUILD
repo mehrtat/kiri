@@ -1,4 +1,4 @@
-# Piri (mehrtat/kiri fork) for Arch Linux: the fork's released .deb, laid
+# Piri (mehrtat/piri fork) for Arch Linux: the fork's released .deb, laid
 # out as on Arch. It replaces the AUR's kiri-bin (upstream's Piri) and keeps
 # that package's paths for `docker` (/usr/lib/kiri/docker, /usr/lib/kiri/path
 # on PATH through /etc/profile.d/kiri.sh), so links made to them keep working.
@@ -8,9 +8,9 @@
 pkgname=kiri-fork-bin
 pkgver=0.5.2
 pkgrel=1
-pkgdesc="Tiny, fast container runtime with the Docker API (mehrtat/kiri fork: Docker Hub mirrors, self-healing)"
+pkgdesc="Tiny, fast container runtime with the Docker API (mehrtat/piri fork: Docker Hub mirrors, self-healing)"
 arch=('x86_64')
-url="https://github.com/mehrtat/kiri"
+url="https://github.com/mehrtat/piri"
 license=('Apache-2.0')
 depends=('glibc' 'gcc-libs' 'gtk3' 'webkit2gtk-4.1' 'polkit')
 optdepends=('docker-buildx: docker buildx' 'docker-compose: docker compose')
@@ -18,7 +18,7 @@ provides=('kiri')
 conflicts=('kiri' 'kiri-bin' 'kiri-lite-bin' 'kiri-git')
 replaces=('kiri-bin')
 options=('!strip' '!debug')
-source=("https://github.com/mehrtat/kiri/releases/download/v${pkgver}/kiri_${pkgver}_amd64.deb")
+source=("https://github.com/mehrtat/piri/releases/download/v${pkgver}/kiri_${pkgver}_amd64.deb")
 sha256sums=('fb61452aa8662daa42ed539b352111467fed083d11d9ba9ff336d6ee333a98e9')
 noextract=("kiri_${pkgver}_amd64.deb")
 
