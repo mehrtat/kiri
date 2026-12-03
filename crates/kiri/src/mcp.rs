@@ -60,6 +60,11 @@ struct Server {
     read_only: bool,
     /// Tools Settings → MCP turned off: left out of the list, so a call to one is refused as unknown.
     disabled: Vec<String>,
+    /// Whether Read-only comes from Settings → MCP as well as from the flag (`--settings`).
+    use_settings: bool,
+    /// Where Settings → MCP is kept, read again at every request so an agent that is already running follows the switches.
+    /// None: `read_only` and `disabled` are as given (the hosted server is restarted when they change).
+    live: Option<std::path::PathBuf>,
 }
 
 pub fn run(args: &[String]) -> io::Result<()> {
@@ -92,8 +97,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
         println!("{}", token_in(&token_path)?);
         return Ok(());
     }
-    let saved = settings_path().map(|p| load_settings(&p)).unwrap_or_default();
-    let server = Server { backend: Box::new(Live), read_only: read_only || (use_settings && saved.read_only), disabled: saved.disabled_tools };
+    let server = Server { backend: Box::new(Live), read_only, disabled: Vec::new(), use_settings, live: settings_path().ok() };
     match http {
         None => serve_stdio(&server),
         Some(addr) => {
@@ -164,8 +168,20 @@ impl Server {
         }
     }
 
+    /// Whether the tools that change something are left out, and the tools turned off, now.
+    fn policy(&self) -> (bool, Vec<String>) {
+        match &self.live {
+            Some(path) => {
+                let saved = load_settings(path);
+                (self.read_only || (self.use_settings && saved.read_only), saved.disabled_tools)
+            }
+            None => (self.read_only, self.disabled.clone()),
+        }
+    }
+
     fn tools(&self) -> Vec<Value> {
-        TOOLS.iter().filter(|t| !(self.read_only && t.writes) && !self.disabled.iter().any(|d| d == t.name)).map(Tool::describe).collect()
+        let (read_only, disabled) = self.policy();
+        TOOLS.iter().filter(|t| !(read_only && t.writes) && !disabled.iter().any(|d| d == t.name)).map(Tool::describe).collect()
     }
 
     fn call(&self, name: &str, args: &Value) -> Result<String, String> {
@@ -854,7 +870,8 @@ fn load_settings(path: &std::path::Path) -> Settings {
 }
 
 fn save_settings(path: &std::path::Path, s: &Settings) -> io::Result<()> {
-    let tmp = path.with_extension("json.tmp");
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let tmp = path.with_extension(format!("json.tmp{}", N.fetch_add(1, Ordering::Relaxed)));
     std::fs::write(&tmp, serde_json::to_vec_pretty(s).map_err(io::Error::other)?)?;
     std::fs::rename(tmp, path)
 }
@@ -893,7 +910,7 @@ fn host(s: &Settings, token_path: &std::path::Path) -> io::Result<()> {
         }
     };
     let stop = Arc::new(AtomicBool::new(false));
-    let server = Arc::new(Server { backend: Box::new(Live), read_only: s.read_only, disabled: s.disabled_tools.clone() });
+    let server = Arc::new(Server { backend: Box::new(Live), read_only: s.read_only, disabled: s.disabled_tools.clone(), use_settings: false, live: None });
     let (cfg, flag) = (Arc::new(cfg), stop.clone());
     std::thread::Builder::new().name("kiri-mcp".into()).spawn(move || accept_loop(&listener, &server, &cfg, &flag))?;
     *HOSTED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Hosted { stop, settings: s.clone() });
@@ -941,6 +958,9 @@ pub fn apply(change: &Value) -> Value {
 }
 
 fn apply_at(change: &Value, sp: &io::Result<std::path::PathBuf>, tp: &io::Result<std::path::PathBuf>) -> Value {
+    // Two quick switches are two threads: each reads, changes and saves, so they take turns or one change is lost.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let (Ok(spath), Ok(tpath)) = (sp, tp) else {
         return status_at(sp, tp, Some("no home folder to keep the settings in".into()));
     };
@@ -1127,7 +1147,7 @@ mod tests {
                 self.0.doctor()
             }
         }
-        (Server { backend: Box::new(Shared(fake.clone())), read_only, disabled: Vec::new() }, fake)
+        (Server { backend: Box::new(Shared(fake.clone())), read_only, disabled: Vec::new(), use_settings: false, live: None }, fake)
     }
 
     fn ask(s: &Server, msg: Value) -> Value {
@@ -1507,6 +1527,32 @@ mod tests {
         let refused = ask(&s, json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "container_rm", "arguments": {"container": "a"}}}));
         assert!(refused["error"]["message"].as_str().unwrap().contains("unknown tool"), "{refused}");
         assert!(fake.calls.lock().unwrap().is_empty(), "nothing ran");
+    }
+
+    /// A running stdio server reads Settings → MCP at every request: a switch turned after it started applies at once.
+    #[test]
+    fn a_running_server_follows_the_switches_without_restarting() {
+        let dir = std::env::temp_dir().join(format!("kiri-mcp-live-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("mcp.json");
+        let (mut s, _) = server(false, Ok((0, String::new())));
+        s.live = Some(file.clone());
+        s.use_settings = true;
+        let names = |s: &Server| -> Vec<String> { ask(s, json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}))["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect() };
+        // No file: the defaults, Read-only on, so nothing that changes anything.
+        assert!(!names(&s).contains(&"container_stop".to_owned()));
+        std::fs::write(&file, r#"{"read_only": false, "disabled_tools": ["container_rm"]}"#).unwrap();
+        let now = names(&s);
+        assert!(now.contains(&"container_stop".to_owned()) && !now.contains(&"container_rm".to_owned()), "{now:?}");
+        std::fs::write(&file, r#"{"read_only": true}"#).unwrap();
+        assert!(!names(&s).contains(&"container_stop".to_owned()), "read-only turned on later applies at once");
+        // Without --settings only the flag decides Read-only, but the tools turned off still apply.
+        s.use_settings = false;
+        std::fs::write(&file, r#"{"read_only": true, "disabled_tools": ["image_rm"]}"#).unwrap();
+        let plain = names(&s);
+        assert!(plain.contains(&"container_stop".to_owned()) && !plain.contains(&"image_rm".to_owned()), "{plain:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The window's switch for one tool is kept in mcp.json, shows in the status, and a name that is no tool is refused.

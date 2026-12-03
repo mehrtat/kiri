@@ -14,9 +14,11 @@
 //!   files are rewritten by the running agent and a second writer would race it. Their files are only read, to say
 //!   whether Piri is there.
 
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
 
@@ -106,6 +108,19 @@ fn read_json(path: &Path) -> Result<Value, String> {
     }
 }
 
+/// One connect or disconnect at a time: two writers of the same file, or two runs of an agent's own command, would race.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+static TEMP: AtomicUsize = AtomicUsize::new(0);
+
+/// The file a path stands for: a link (a dotfiles manager's) is followed, so what is written is the file it points to and
+/// the link stays; one that points nowhere is not replaced by a plain file.
+fn resolve(path: &Path) -> Result<PathBuf, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => std::fs::canonicalize(path).map_err(|_| format!("{} is a link to a file that is not there, so it was left alone", path.display())),
+        _ => Ok(path.to_owned()),
+    }
+}
+
 fn write_json(path: &Path, doc: &Value) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -119,16 +134,32 @@ fn write_json(path: &Path, doc: &Value) -> io::Result<()> {
     if path.exists() && !backup.exists() {
         std::fs::copy(path, &backup)?;
     }
-    let tmp = sibling(&format!(".piri-tmp-{}", std::process::id()));
+    let tmp = sibling(&format!(".piri-tmp-{}-{}", std::process::id(), TEMP.fetch_add(1, Ordering::Relaxed)));
     let mut text = serde_json::to_vec_pretty(doc).map_err(io::Error::other)?;
     text.push(b'\n');
-    std::fs::write(&tmp, text)?;
-    if let Ok(meta) = std::fs::metadata(path) {
-        let _ = std::fs::set_permissions(&tmp, meta.permissions());
-    }
-    std::fs::rename(&tmp, path).inspect_err(|_| {
+    let meta = std::fs::metadata(path).ok();
+    let result = (|| {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        // The new file has the old one's mode from its first byte: a 0600 file with other servers' tokens is never open to others.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            opts.mode(meta.as_ref().map_or(0o600, |m| m.permissions().mode() & 0o777));
+        }
+        let mut f = opts.open(&tmp)?;
+        f.write_all(&text)?;
+        if let Some(m) = &meta {
+            let _ = f.set_permissions(m.permissions());
+        }
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
-    })
+    }
+    result
 }
 
 fn has_entry(doc: &Value, key: &str) -> bool {
@@ -143,6 +174,9 @@ fn json_connected(path: &Path, key: &str) -> bool {
 /// Adds (`on`) or removes Piri in the file at `path`. Whether the file changed: connecting twice, or
 /// disconnecting what is not there, writes nothing.
 fn json_set(path: &Path, key: &str, typed: bool, on: bool) -> Result<bool, String> {
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let resolved = resolve(path)?;
+    let path = resolved.as_path();
     let mut doc = read_json(path)?;
     let obj = doc.as_object_mut().ok_or("not a JSON object")?;
     if on {
@@ -218,6 +252,7 @@ pub fn set(id: &str, on: bool) -> Result<(), String> {
             json_set(path, key, *typed, on).map(drop)
         }
         How::Cli { bin, .. } => {
+            let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
             if !on_path(bin) {
                 return Err(format!("{} is not installed: {bin} is not on the PATH", c.name));
             }
@@ -316,6 +351,28 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.join("mcp.json.piri-backup")).unwrap(), original, "the backup is the first original, not the latest");
         let names: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         assert!(names.iter().all(|n| !n.contains("piri-tmp")), "{names:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_config_is_written_through_and_a_dangling_link_is_left_alone() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = scratch("link");
+        let real = dir.join("dotfiles-settings.json");
+        std::fs::write(&real, r#"{"keep": 1}"#).unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let link = dir.join("settings.json");
+        symlink(&real, &link).unwrap();
+        assert_eq!(json_set(&link, "mcpServers", false, true), Ok(true));
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "the link stays a link");
+        assert_eq!(doc(&real)["keep"], 1);
+        assert!(has_entry(&doc(&real), "mcpServers"));
+        assert_eq!(std::fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o600, "the mode is kept");
+        let dangling = dir.join("gone.json");
+        symlink(dir.join("nowhere.json"), &dangling).unwrap();
+        assert!(json_set(&dangling, "mcpServers", false, true).is_err());
+        assert!(std::fs::symlink_metadata(&dangling).unwrap().file_type().is_symlink());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -9607,7 +9607,8 @@ window.kiri = {
       case "importdone": if (ctx.card?.total) { ctx.card.finished = true; drawCtxCard(); } ui.imp.running = false; ui.imp.summary = e.failed ? tr("Imported {done}; {failed} failed (hover “Failed” for why).", { done: e.done, failed: e.failed }) : trn(e.done, "Imported {n} item.", "Imported {n} items."); send("inventory", { name: ui.imp.source }); toast(e.failed ? "error" : "ok", ui.imp.summary); drawImportModal(); break;
       case "routerports": ui.rports = e; ui.rpDraft = {}; render(); break;
       case "mcp": ui.mcp = e; ui.mcpPort = undefined; render(); break;
-      case "mcpclients": ui.mcpClients = e.clients; ui.mcpClientErr = e.error || ""; ui.mcpBusy = null; render(); break;
+      /* Only the answer to a connect carries an id: a refresh must not free the buttons while one is still running. */
+      case "mcpclients": ui.mcpClients = e.clients; if (e.id) { ui.mcpClientErr = e.error || ""; ui.mcpBusy = null; } render(); break;
       case "proxy": ui.proxy = e; ui.pxDraft = { ...(e.settings || {}) }; if (ui.view === "settings") render(); break;
       case "registryconfig": {
         // A list with edits not yet saved keeps them: saving the other list,
