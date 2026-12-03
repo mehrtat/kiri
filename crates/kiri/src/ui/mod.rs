@@ -3120,6 +3120,20 @@ fn handle_with(
             std::thread::spawn(|| emit(crate::mcp::reset_token().to_string()));
             Ok(())
         }
+        // Settings → MCP → Clients: which coding agents here use Piri, and one click to connect or disconnect.
+        "mcpclients" => {
+            std::thread::spawn(|| emit(serde_json::json!({"type": "mcpclients", "clients": crate::mcp_clients::list()}).to_string()));
+            Ok(())
+        }
+        "mcpconnect" => {
+            let body = msg.value;
+            std::thread::spawn(move || {
+                let id = body["id"].as_str().unwrap_or_default().to_owned();
+                let error = crate::mcp_clients::set(&id, body["on"].as_bool().unwrap_or(true)).err();
+                emit(serde_json::json!({"type": "mcpclients", "clients": crate::mcp_clients::list(), "id": id, "error": error}).to_string());
+            });
+            Ok(())
+        }
         // Settings → Domains: the routers' ports.
         "routerports" => {
             std::thread::spawn(|| router_ports(None));

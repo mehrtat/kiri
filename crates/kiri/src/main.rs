@@ -71,6 +71,9 @@ mod doctor;
 // `piri mcp`: Piri as an MCP server for coding agents, on stdio or HTTP.
 #[cfg(any(unix, windows))]
 mod mcp;
+// Settings → MCP → Clients: pointing the coding agents on this computer at it.
+#[cfg(any(unix, windows))]
+mod mcp_clients;
 // `kiri engine`: start, stop, restart and inspect Piri's engine (#983).
 #[cfg(any(unix, windows))]
 mod engine_cli;
