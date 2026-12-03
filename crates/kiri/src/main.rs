@@ -477,7 +477,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Some(Command::Version) => {
-            println!("kiri {}", env!("CARGO_PKG_VERSION"));
+            println!("piri {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
         _ => {}
@@ -968,7 +968,7 @@ mod tests {
             let out = run_kiri(&[flag]);
             assert!(out.status.success(), "`kiri {flag}` failed");
             assert!(out.stderr.is_empty());
-            assert_eq!(String::from_utf8_lossy(&out.stdout), format!("kiri {}\n", env!("CARGO_PKG_VERSION")));
+            assert_eq!(String::from_utf8_lossy(&out.stdout), format!("piri {}\n", env!("CARGO_PKG_VERSION")));
         }
 
         // Every Piri subcommand prints usage to stdout and exits 0 on `--help` and `-h` with zero side effects.
