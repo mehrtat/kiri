@@ -1,0 +1,11 @@
+[Unit]
+Description=Take upstream's new commits into the Piri fork (PR, CI, merge when green)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# The clone whose root stays on develop; change this path to yours.
+WorkingDirectory=%h/repo/temp/kiri
+ExecStart=%h/repo/temp/kiri/scripts/sync-upstream.sh
+Nice=10
