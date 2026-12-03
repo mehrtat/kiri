@@ -2062,5 +2062,21 @@
   "Updates in place — no container or Kiri restart needed.": "Joyida yangilanadi — konteynerlarni yoki Kiri-ni qayta ishga tushirish shart emas.",
   "Newest first": "Eng yangilari avval",
   "Oldest first": "Eng eskilari avval",
-  "This distro runs the engine.": "Ushbu distributiv dvijokni ishga tushiradi."
+  "This distro runs the engine.": "Ushbu distributiv dvijokni ishga tushiradi.",
+  "MCP server": "MCP serveri",
+  "Lets a coding agent list, run, inspect and stop containers here, and read their logs, over the Model Context Protocol.": "Kodlash agentiga Model Context Protocol orqali bu yerda konteynerlarni sanash, ishga tushirish, tekshirish va to‘xtatish hamda ularning jurnallarini o‘qish imkonini beradi.",
+  "From another computer": "Boshqa kompyuterdan",
+  "Turn on": "Yoqish",
+  "Read-only": "Faqat o‘qish",
+  "The agent can look (lists, inspect, logs) but not run, stop, remove or pull anything.": "Agent ko‘ra oladi (ro‘yxatlar, tekshiruv, jurnallar), lekin hech narsani ishga tushira, to‘xtata, o‘chira yoki yuklay olmaydi.",
+  "The server answers on {url}.": "Server {url} manzilida javob beradi.",
+  "Change port": "Portni o‘zgartirish",
+  "Other computers": "Boshqa kompyuterlar",
+  "Listen on every network interface so an agent on another computer can connect. There is no encryption: the token and every answer cross the network in the clear. Prefer an SSH tunnel.": "Boshqa kompyuterdagi agent ulana olishi uchun barcha tarmoq interfeyslarida tinglaydi. Shifrlash yo‘q: token va har bir javob tarmoqda ochiq matn sifatida o‘tadi. SSH tunneli yaxshiroq.",
+  "Allow other computers": "Boshqa kompyuterlarga ruxsat berish",
+  "Every request must carry it as a bearer token. Anyone who has it can control your containers: keep it private.": "Har bir so‘rov uni bearer token sifatida olib yurishi kerak. Unga ega kishi konteynerlaringizni boshqara oladi: sir saqlang.",
+  "New token": "Yangi token",
+  "Running while this window is open.": "Bu oyna ochiq turganda ishlaydi.",
+  "Not running.": "Ishlamayapti.",
+  "Off.": "O‘chiq."
 }

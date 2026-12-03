@@ -1015,6 +1015,7 @@ fn run_capped(mut cmd: Command, timeout: Duration) -> Result<(i32, String), Stri
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     let mut child = cmd.spawn().map_err(|e| format!("could not run docker: {e}"))?;
     let tail = |mut pipe: Box<dyn Read + Send>| {
+        let (done, got) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut keep: Vec<u8> = Vec::new();
             let mut buf = [0u8; 8192];
@@ -1027,8 +1028,9 @@ fn run_capped(mut cmd: Command, timeout: Duration) -> Result<(i32, String), Stri
                     keep.drain(..keep.len() - MAX_OUTPUT);
                 }
             }
-            String::from_utf8_lossy(&keep).into_owned()
-        })
+            let _ = done.send(String::from_utf8_lossy(&keep).into_owned());
+        });
+        got
     };
     let out = tail(Box::new(child.stdout.take().expect("piped")));
     let err = tail(Box::new(child.stderr.take().expect("piped")));
@@ -1050,7 +1052,8 @@ fn run_capped(mut cmd: Command, timeout: Duration) -> Result<(i32, String), Stri
             Err(e) => break Err(e.to_string()),
         }
     };
-    let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
+    // A grandchild that outlives the child (no process group to kill on Windows) keeps the pipes open: the ends are waited for a moment, not for ever.
+    let (out, err) = (out.recv_timeout(Duration::from_secs(2)).unwrap_or_default(), err.recv_timeout(Duration::from_secs(2)).unwrap_or_default());
     let mut text = out;
     if !err.trim().is_empty() {
         if !text.is_empty() && !text.ends_with('\n') {

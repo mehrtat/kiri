@@ -2062,5 +2062,21 @@
   "Updates in place — no container or Kiri restart needed.": "Helyben frissül — sem a konténerek, sem a Kiri újraindítása nem szükséges.",
   "Newest first": "Legújabb elöl",
   "Oldest first": "Legrégebbi elöl",
-  "This distro runs the engine.": "Ez a disztribúció futtatja a motort."
+  "This distro runs the engine.": "Ez a disztribúció futtatja a motort.",
+  "MCP server": "MCP-kiszolgáló",
+  "Lets a coding agent list, run, inspect and stop containers here, and read their logs, over the Model Context Protocol.": "Lehetővé teszi, hogy egy kódoló ügynök itt konténereket listázzon, indítson, vizsgáljon és leállítson, valamint olvassa a naplóikat a Model Context Protocolon át.",
+  "From another computer": "Másik számítógépről",
+  "Turn on": "Bekapcsolás",
+  "Read-only": "Csak olvasható",
+  "The agent can look (lists, inspect, logs) but not run, stop, remove or pull anything.": "Az ügynök nézelődhet (listák, vizsgálat, naplók), de semmit sem indíthat, állíthat le, távolíthat el vagy tölthet le.",
+  "The server answers on {url}.": "A kiszolgáló itt válaszol: {url}.",
+  "Change port": "Port módosítása",
+  "Other computers": "Más számítógépek",
+  "Listen on every network interface so an agent on another computer can connect. There is no encryption: the token and every answer cross the network in the clear. Prefer an SSH tunnel.": "Minden hálózati felületen figyel, hogy egy másik számítógép ügynöke csatlakozhasson. Nincs titkosítás: a token és minden válasz egyszerű szövegként halad a hálózaton. Jobb az SSH-alagút.",
+  "Allow other computers": "Más számítógépek engedélyezése",
+  "Every request must carry it as a bearer token. Anyone who has it can control your containers: keep it private.": "Minden kérésnek bearer tokenként kell hordoznia. Akinél ez van, vezérelheti a konténereit: tartsa titokban.",
+  "New token": "Új token",
+  "Running while this window is open.": "Fut, amíg ez az ablak nyitva van.",
+  "Not running.": "Nem fut.",
+  "Off.": "Kikapcsolva."
 }

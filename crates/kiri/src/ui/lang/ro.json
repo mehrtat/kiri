@@ -2062,5 +2062,21 @@
   "Updates in place — no container or Kiri restart needed.": "Se actualizează pe loc — nu necesită repornirea containerelor sau a Kiri.",
   "Newest first": "Cele mai noi primele",
   "Oldest first": "Cele mai vechi primele",
-  "This distro runs the engine.": "Această distribuție rulează motorul."
+  "This distro runs the engine.": "Această distribuție rulează motorul.",
+  "MCP server": "Server MCP",
+  "Lets a coding agent list, run, inspect and stop containers here, and read their logs, over the Model Context Protocol.": "Permite unui agent de cod să listeze, pornească, inspecteze și oprească containere aici și să le citească jurnalele, prin Model Context Protocol.",
+  "From another computer": "De pe alt calculator",
+  "Turn on": "Pornește",
+  "Read-only": "Doar citire",
+  "The agent can look (lists, inspect, logs) but not run, stop, remove or pull anything.": "Agentul poate privi (liste, inspecție, jurnale), dar nu poate porni, opri, șterge sau descărca nimic.",
+  "The server answers on {url}.": "Serverul răspunde la {url}.",
+  "Change port": "Schimbă portul",
+  "Other computers": "Alte calculatoare",
+  "Listen on every network interface so an agent on another computer can connect. There is no encryption: the token and every answer cross the network in the clear. Prefer an SSH tunnel.": "Ascultă pe toate interfețele de rețea ca un agent de pe alt calculator să se poată conecta. Nu există criptare: tokenul și fiecare răspuns circulă în clar prin rețea. Preferă un tunel SSH.",
+  "Allow other computers": "Permite alte calculatoare",
+  "Every request must carry it as a bearer token. Anyone who has it can control your containers: keep it private.": "Fiecare cerere trebuie să îl poarte ca token bearer. Cine îl are poate controla containerele tale: ține-l privat.",
+  "New token": "Token nou",
+  "Running while this window is open.": "Rulează cât timp această fereastră este deschisă.",
+  "Not running.": "Nu rulează.",
+  "Off.": "Oprit."
 }

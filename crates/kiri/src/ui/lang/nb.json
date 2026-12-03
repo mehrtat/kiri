@@ -2062,5 +2062,21 @@
   "Updates in place — no container or Kiri restart needed.": "Oppdaterer på stedet — verken containere eller Kiri må startes på nytt.",
   "Newest first": "Nyeste først",
   "Oldest first": "Eldste først",
-  "This distro runs the engine.": "Denne distribusjonen kjører motoren."
+  "This distro runs the engine.": "Denne distribusjonen kjører motoren.",
+  "MCP server": "MCP-server",
+  "Lets a coding agent list, run, inspect and stop containers here, and read their logs, over the Model Context Protocol.": "Lar en kodeagent liste, starte, inspisere og stoppe containere her og lese loggene deres, via Model Context Protocol.",
+  "From another computer": "Fra en annen datamaskin",
+  "Turn on": "Slå på",
+  "Read-only": "Skrivebeskyttet",
+  "The agent can look (lists, inspect, logs) but not run, stop, remove or pull anything.": "Agenten kan se (lister, inspeksjon, logger), men ikke starte, stoppe, fjerne eller hente noe.",
+  "The server answers on {url}.": "Serveren svarer på {url}.",
+  "Change port": "Endre port",
+  "Other computers": "Andre datamaskiner",
+  "Listen on every network interface so an agent on another computer can connect. There is no encryption: the token and every answer cross the network in the clear. Prefer an SSH tunnel.": "Lytter på alle nettverksgrensesnitt slik at en agent på en annen datamaskin kan koble til. Det er ingen kryptering: token og hvert svar går i klartekst over nettet. Bruk helst en SSH-tunnel.",
+  "Allow other computers": "Tillat andre datamaskiner",
+  "Every request must carry it as a bearer token. Anyone who has it can control your containers: keep it private.": "Hver forespørsel må ha den som bearer-token. Den som har den, kan styre containerne dine: hold den privat.",
+  "New token": "Nytt token",
+  "Running while this window is open.": "Kjører så lenge dette vinduet er åpent.",
+  "Not running.": "Kjører ikke.",
+  "Off.": "Av."
 }

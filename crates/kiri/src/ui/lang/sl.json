@@ -2062,5 +2062,21 @@
   "Updates in place — no container or Kiri restart needed.": "Posodobi se na mestu — ponovni zagon kontejnerjev ali Kiri ni potreben.",
   "Newest first": "Najnovejši najprej",
   "Oldest first": "Najstarejši najprej",
-  "This distro runs the engine.": "Ta distribucija poganja pogon."
+  "This distro runs the engine.": "Ta distribucija poganja pogon.",
+  "MCP server": "Strežnik MCP",
+  "Lets a coding agent list, run, inspect and stop containers here, and read their logs, over the Model Context Protocol.": "Programerskemu agentu omogoča, da tu našteva, zaganja, pregleduje in ustavlja vsebnike ter bere njihove dnevnike prek Model Context Protocol.",
+  "From another computer": "Iz drugega računalnika",
+  "Turn on": "Vklopi",
+  "Read-only": "Samo za branje",
+  "The agent can look (lists, inspect, logs) but not run, stop, remove or pull anything.": "Agent lahko gleda (seznami, pregled, dnevniki), ne more pa ničesar zagnati, ustaviti, odstraniti ali prenesti.",
+  "The server answers on {url}.": "Strežnik odgovarja na {url}.",
+  "Change port": "Spremeni vrata",
+  "Other computers": "Drugi računalniki",
+  "Listen on every network interface so an agent on another computer can connect. There is no encryption: the token and every answer cross the network in the clear. Prefer an SSH tunnel.": "Posluša na vseh omrežnih vmesnikih, da se lahko poveže agent v drugem računalniku. Šifriranja ni: žeton in vsak odgovor potujeta po omrežju v čistem besedilu. Raje uporabite SSH-tunel.",
+  "Allow other computers": "Dovoli druge računalnike",
+  "Every request must carry it as a bearer token. Anyone who has it can control your containers: keep it private.": "Vsaka zahteva ga mora nositi kot žeton bearer. Kdor ga ima, lahko upravlja vaše vsebnike: hranite ga zasebno.",
+  "New token": "Nov žeton",
+  "Running while this window is open.": "Deluje, dokler je to okno odprto.",
+  "Not running.": "Ne deluje.",
+  "Off.": "Izklopljeno."
 }

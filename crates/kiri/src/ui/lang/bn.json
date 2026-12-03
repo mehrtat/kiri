@@ -2062,5 +2062,21 @@
   "Updates in place — no container or Kiri restart needed.": "সরাসরি আপডেট হয় — কন্টেইনার বা Kiri রিস্টার্টের দরকার নেই।",
   "Newest first": "নতুনগুলো আগে",
   "Oldest first": "পুরোনোগুলো আগে",
-  "This distro runs the engine.": "এই ডিস্ট্রোটি ইঞ্জিন চালায়।"
+  "This distro runs the engine.": "এই ডিস্ট্রোটি ইঞ্জিন চালায়।",
+  "MCP server": "MCP সার্ভার",
+  "Lets a coding agent list, run, inspect and stop containers here, and read their logs, over the Model Context Protocol.": "একটি কোডিং এজেন্টকে এখানে কনটেইনার তালিকাভুক্ত করতে, চালাতে, পরীক্ষা করতে ও থামাতে এবং Model Context Protocol দিয়ে তাদের লগ পড়তে দেয়।",
+  "From another computer": "অন্য কম্পিউটার থেকে",
+  "Turn on": "চালু করুন",
+  "Read-only": "শুধু পড়া",
+  "The agent can look (lists, inspect, logs) but not run, stop, remove or pull anything.": "এজেন্ট দেখতে পারে (তালিকা, পরিদর্শন, লগ) কিন্তু কিছু চালাতে, থামাতে, সরাতে বা টেনে আনতে পারে না।",
+  "The server answers on {url}.": "সার্ভার {url}-এ উত্তর দেয়।",
+  "Change port": "পোর্ট বদলান",
+  "Other computers": "অন্য কম্পিউটার",
+  "Listen on every network interface so an agent on another computer can connect. There is no encryption: the token and every answer cross the network in the clear. Prefer an SSH tunnel.": "সব নেটওয়ার্ক ইন্টারফেসে শোনে, যাতে অন্য কম্পিউটারের এজেন্ট সংযোগ করতে পারে। কোনো এনক্রিপশন নেই: টোকেন ও প্রতিটি উত্তর নেটওয়ার্কে সাদা লেখায় যায়। SSH টানেল ভালো।",
+  "Allow other computers": "অন্য কম্পিউটার অনুমোদন করুন",
+  "Every request must carry it as a bearer token. Anyone who has it can control your containers: keep it private.": "প্রতিটি অনুরোধকে এটি bearer টোকেন হিসেবে বহন করতে হবে। যার কাছে এটি আছে সে আপনার কনটেইনার নিয়ন্ত্রণ করতে পারে: এটি গোপন রাখুন।",
+  "New token": "নতুন টোকেন",
+  "Running while this window is open.": "এই উইন্ডো খোলা থাকা পর্যন্ত চলছে।",
+  "Not running.": "চলছে না।",
+  "Off.": "বন্ধ।"
 }

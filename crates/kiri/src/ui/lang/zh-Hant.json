@@ -2062,5 +2062,21 @@
   "Updates in place — no container or Kiri restart needed.": "原地即時更新 — 無需重新啟動容器或 Kiri。",
   "Newest first": "最新的在前",
   "Oldest first": "最舊的在前",
-  "This distro runs the engine.": "此發行版執行引擎。"
+  "This distro runs the engine.": "此發行版執行引擎。",
+  "MCP server": "MCP 伺服器",
+  "Lets a coding agent list, run, inspect and stop containers here, and read their logs, over the Model Context Protocol.": "讓程式碼代理透過 Model Context Protocol 在此列出、執行、檢查與停止容器，並讀取其記錄。",
+  "From another computer": "從另一台電腦",
+  "Turn on": "開啟",
+  "Read-only": "唯讀",
+  "The agent can look (lists, inspect, logs) but not run, stop, remove or pull anything.": "代理可以查看（清單、檢查、記錄），但不能執行、停止、移除或拉取任何內容。",
+  "The server answers on {url}.": "伺服器在 {url} 回應。",
+  "Change port": "變更連接埠",
+  "Other computers": "其他電腦",
+  "Listen on every network interface so an agent on another computer can connect. There is no encryption: the token and every answer cross the network in the clear. Prefer an SSH tunnel.": "監聽所有網路介面，讓其他電腦上的代理可以連線。沒有加密：權杖與每個回應都以明文經過網路。建議使用 SSH 通道。",
+  "Allow other computers": "允許其他電腦",
+  "Every request must carry it as a bearer token. Anyone who has it can control your containers: keep it private.": "每個請求都必須以 bearer 權杖的形式攜帶它。擁有它的人可以控制你的容器：請保密。",
+  "New token": "新權杖",
+  "Running while this window is open.": "此視窗開啟期間執行。",
+  "Not running.": "未執行。",
+  "Off.": "已關閉。"
 }

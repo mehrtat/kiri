@@ -2062,5 +2062,21 @@
   "Updates in place — no container or Kiri restart needed.": "Përditësohet në vend — nuk ka nevojë të rinisen kontejnerët apo Kiri.",
   "Newest first": "Më të rejat në krye",
   "Oldest first": "Më të vjetrat në krye",
-  "This distro runs the engine.": "Kjo shpërndarje ekzekuton motorin."
+  "This distro runs the engine.": "Kjo shpërndarje ekzekuton motorin.",
+  "MCP server": "Serveri MCP",
+  "Lets a coding agent list, run, inspect and stop containers here, and read their logs, over the Model Context Protocol.": "I lejon një agjenti kodimi të listojë, nisë, inspektojë dhe ndalojë kontejnerë këtu dhe të lexojë regjistrat e tyre, përmes Model Context Protocol.",
+  "From another computer": "Nga një kompjuter tjetër",
+  "Turn on": "Aktivizo",
+  "Read-only": "Vetëm lexim",
+  "The agent can look (lists, inspect, logs) but not run, stop, remove or pull anything.": "Agjenti mund të shikojë (lista, inspektim, regjistra) por nuk mund të nisë, ndalojë, heqë apo shkarkojë asgjë.",
+  "The server answers on {url}.": "Serveri përgjigjet te {url}.",
+  "Change port": "Ndrysho portën",
+  "Other computers": "Kompjuterë të tjerë",
+  "Listen on every network interface so an agent on another computer can connect. There is no encryption: the token and every answer cross the network in the clear. Prefer an SSH tunnel.": "Dëgjon në të gjitha ndërfaqet e rrjetit që një agjent në kompjuter tjetër të lidhet. Nuk ka enkriptim: shenja dhe çdo përgjigje kalojnë në rrjet si tekst i hapur. Më mirë një tunel SSH.",
+  "Allow other computers": "Lejo kompjuterë të tjerë",
+  "Every request must carry it as a bearer token. Anyone who has it can control your containers: keep it private.": "Çdo kërkesë duhet ta bartë si shenjë bearer. Kush e ka mund të kontrollojë kontejnerët tuaj: mbajeni private.",
+  "New token": "Shenjë e re",
+  "Running while this window is open.": "Punon për sa kohë ky dritare është e hapur.",
+  "Not running.": "Nuk punon.",
+  "Off.": "Joaktiv."
 }

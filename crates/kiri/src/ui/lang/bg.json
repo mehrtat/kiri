@@ -2062,5 +2062,21 @@
   "Updates in place — no container or Kiri restart needed.": "Обновява се на място — не е нужен рестарт на контейнери или Kiri.",
   "Newest first": "Най-новите първи",
   "Oldest first": "Най-старите първи",
-  "This distro runs the engine.": "Тази дистрибуция изпълнява двигателя."
+  "This distro runs the engine.": "Тази дистрибуция изпълнява двигателя.",
+  "MCP server": "MCP сървър",
+  "Lets a coding agent list, run, inspect and stop containers here, and read their logs, over the Model Context Protocol.": "Позволява на агент за код да изброява, стартира, проверява и спира контейнери тук и да чете журналите им чрез Model Context Protocol.",
+  "From another computer": "От друг компютър",
+  "Turn on": "Включване",
+  "Read-only": "Само за четене",
+  "The agent can look (lists, inspect, logs) but not run, stop, remove or pull anything.": "Агентът може да гледа (списъци, проверка, журнали), но не може да стартира, спира, премахва или изтегля нищо.",
+  "The server answers on {url}.": "Сървърът отговаря на {url}.",
+  "Change port": "Смяна на порта",
+  "Other computers": "Други компютри",
+  "Listen on every network interface so an agent on another computer can connect. There is no encryption: the token and every answer cross the network in the clear. Prefer an SSH tunnel.": "Слуша на всички мрежови интерфейси, за да се свърже агент от друг компютър. Няма шифроване: токенът и всеки отговор минават по мрежата като чист текст. По-добре SSH тунел.",
+  "Allow other computers": "Разрешаване на други компютри",
+  "Every request must carry it as a bearer token. Anyone who has it can control your containers: keep it private.": "Всяка заявка трябва да го носи като bearer токен. Който го има, управлява контейнерите ви: пазете го в тайна.",
+  "New token": "Нов токен",
+  "Running while this window is open.": "Работи, докато този прозорец е отворен.",
+  "Not running.": "Не работи.",
+  "Off.": "Изключено."
 }

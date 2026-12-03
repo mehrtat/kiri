@@ -2062,5 +2062,21 @@
   "Updates in place — no container or Kiri restart needed.": "Mise à jour sur place — aucun redémarrage de conteneur ou de Kiri requis.",
   "Newest first": "Plus récentes d’abord",
   "Oldest first": "Plus anciennes d’abord",
-  "This distro runs the engine.": "Cette distribution exécute le moteur."
+  "This distro runs the engine.": "Cette distribution exécute le moteur.",
+  "MCP server": "Serveur MCP",
+  "Lets a coding agent list, run, inspect and stop containers here, and read their logs, over the Model Context Protocol.": "Permet à un agent de code de lister, lancer, inspecter et arrêter des conteneurs ici, et de lire leurs journaux, via le Model Context Protocol.",
+  "From another computer": "Depuis un autre ordinateur",
+  "Turn on": "Activer",
+  "Read-only": "Lecture seule",
+  "The agent can look (lists, inspect, logs) but not run, stop, remove or pull anything.": "L’agent peut consulter (listes, inspection, journaux) mais ne peut rien lancer, arrêter, supprimer ni télécharger.",
+  "The server answers on {url}.": "Le serveur répond sur {url}.",
+  "Change port": "Changer le port",
+  "Other computers": "Autres ordinateurs",
+  "Listen on every network interface so an agent on another computer can connect. There is no encryption: the token and every answer cross the network in the clear. Prefer an SSH tunnel.": "Écoute sur toutes les interfaces réseau pour qu’un agent sur un autre ordinateur puisse se connecter. Il n’y a pas de chiffrement : le jeton et chaque réponse circulent en clair. Préférez un tunnel SSH.",
+  "Allow other computers": "Autoriser les autres ordinateurs",
+  "Every request must carry it as a bearer token. Anyone who has it can control your containers: keep it private.": "Chaque requête doit le porter comme jeton bearer. Qui le possède peut contrôler vos conteneurs : gardez-le privé.",
+  "New token": "Nouveau jeton",
+  "Running while this window is open.": "Actif tant que cette fenêtre est ouverte.",
+  "Not running.": "Inactif.",
+  "Off.": "Désactivé."
 }

@@ -2062,5 +2062,21 @@
   "Updates in place — no container or Kiri restart needed.": "Pembaruan langsung di tempat — tidak perlu me-restart kontainer atau Kiri.",
   "Newest first": "Terbaru dulu",
   "Oldest first": "Terlama dulu",
-  "This distro runs the engine.": "Distro ini menjalankan engine."
+  "This distro runs the engine.": "Distro ini menjalankan engine.",
+  "MCP server": "Server MCP",
+  "Lets a coding agent list, run, inspect and stop containers here, and read their logs, over the Model Context Protocol.": "Memungkinkan agen pengodean mendaftar, menjalankan, memeriksa, dan menghentikan kontainer di sini serta membaca lognya, lewat Model Context Protocol.",
+  "From another computer": "Dari komputer lain",
+  "Turn on": "Aktifkan",
+  "Read-only": "Hanya baca",
+  "The agent can look (lists, inspect, logs) but not run, stop, remove or pull anything.": "Agen dapat melihat (daftar, inspeksi, log) tetapi tidak dapat menjalankan, menghentikan, menghapus, atau menarik apa pun.",
+  "The server answers on {url}.": "Server menjawab di {url}.",
+  "Change port": "Ubah port",
+  "Other computers": "Komputer lain",
+  "Listen on every network interface so an agent on another computer can connect. There is no encryption: the token and every answer cross the network in the clear. Prefer an SSH tunnel.": "Mendengarkan di semua antarmuka jaringan agar agen di komputer lain bisa terhubung. Tidak ada enkripsi: token dan setiap jawaban lewat jaringan sebagai teks biasa. Sebaiknya gunakan terowongan SSH.",
+  "Allow other computers": "Izinkan komputer lain",
+  "Every request must carry it as a bearer token. Anyone who has it can control your containers: keep it private.": "Setiap permintaan harus membawanya sebagai token bearer. Siapa pun yang memilikinya dapat mengendalikan kontainer Anda: jaga kerahasiaannya.",
+  "New token": "Token baru",
+  "Running while this window is open.": "Berjalan selama jendela ini terbuka.",
+  "Not running.": "Tidak berjalan.",
+  "Off.": "Mati."
 }

@@ -2062,5 +2062,21 @@
   "Updates in place — no container or Kiri restart needed.": "S'actualitza al lloc — no cal reiniciar cap contenidor ni Kiri.",
   "Newest first": "Més recents primer",
   "Oldest first": "Més antics primer",
-  "This distro runs the engine.": "Aquesta distribució executa el motor."
+  "This distro runs the engine.": "Aquesta distribució executa el motor.",
+  "MCP server": "Servidor MCP",
+  "Lets a coding agent list, run, inspect and stop containers here, and read their logs, over the Model Context Protocol.": "Permet que un agent de codi llisti, executi, inspeccioni i aturi contenidors aquí, i llegeixi’n els registres, mitjançant el Model Context Protocol.",
+  "From another computer": "Des d’un altre ordinador",
+  "Turn on": "Activa",
+  "Read-only": "Només lectura",
+  "The agent can look (lists, inspect, logs) but not run, stop, remove or pull anything.": "L’agent pot mirar (llistes, inspecció, registres) però no pot executar, aturar, eliminar ni baixar res.",
+  "The server answers on {url}.": "El servidor respon a {url}.",
+  "Change port": "Canvia el port",
+  "Other computers": "Altres ordinadors",
+  "Listen on every network interface so an agent on another computer can connect. There is no encryption: the token and every answer cross the network in the clear. Prefer an SSH tunnel.": "Escolta a totes les interfícies de xarxa perquè un agent d’un altre ordinador es pugui connectar. No hi ha xifratge: el testimoni i cada resposta viatgen en clar. Millor un túnel SSH.",
+  "Allow other computers": "Permet altres ordinadors",
+  "Every request must carry it as a bearer token. Anyone who has it can control your containers: keep it private.": "Cada sol·licitud l’ha de dur com a testimoni bearer. Qui el tingui pot controlar els teus contenidors: mantén-lo privat.",
+  "New token": "Testimoni nou",
+  "Running while this window is open.": "S’executa mentre aquesta finestra és oberta.",
+  "Not running.": "No s’està executant.",
+  "Off.": "Desactivat."
 }
