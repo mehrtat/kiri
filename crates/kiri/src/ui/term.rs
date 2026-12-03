@@ -601,8 +601,17 @@ mod tests {
         assert!(out.contains("T=xterm-256color") && out.contains("IS-A-TTY"), "{out}");
 
         handle("resize", "t1", &serde_json::json!({"cols": 120, "rows": 30}), record);
-        typed("stty size; echo AGAIN$((1+1))\n");
-        let (out, _) = output_until(&rx, "t1", "AGAIN2");
+        // The resize reaches the terminal a moment after the call returns (longer on a busy
+        // machine): ask again until the shell reports the new size.
+        let mut out = String::new();
+        for n in 0..20 {
+            typed(&format!("stty size; echo AGAIN$(({n}+1))\n"));
+            out = output_until(&rx, "t1", &format!("AGAIN{}", n + 1)).0;
+            if out.contains("30 120") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
         assert!(out.contains("30 120"), "{out}");
 
         typed("exit 7\n");
