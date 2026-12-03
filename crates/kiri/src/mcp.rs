@@ -20,8 +20,8 @@
 use std::io::{self, BufRead, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -499,6 +499,8 @@ struct HttpConfig {
     addr: SocketAddr,
     /// Host names a request may name: the loopback names, the bound address, `--allow-host`.
     hosts: Vec<String>,
+    /// Any Host name: the window's network mode, where the machine is reached by names this process cannot list. The token still decides.
+    any_host: bool,
     token: String,
 }
 
@@ -517,10 +519,13 @@ impl HttpConfig {
         let mut hosts: Vec<String> = ["localhost", "127.0.0.1", "[::1]", "::1"].iter().map(|s| (*s).to_owned()).collect();
         hosts.push(if addr.ip().is_ipv6() { format!("[{}]", addr.ip()) } else { addr.ip().to_string() }.to_ascii_lowercase());
         hosts.extend(extra_hosts.into_iter().map(|h| h.to_ascii_lowercase()));
-        Ok(HttpConfig { addr, hosts, token })
+        Ok(HttpConfig { addr, hosts, any_host: false, token })
     }
 
     fn host_ok(&self, authority: &str) -> bool {
+        if self.any_host {
+            return true;
+        }
         let a = authority.to_ascii_lowercase();
         let host = if a.starts_with('[') { a.split_once(']').map_or(a.as_str(), |(h, _)| &a[..=h.len()]) } else { a.split(':').next().unwrap_or("") };
         self.hosts.iter().any(|h| h == host)
@@ -585,10 +590,25 @@ fn serve_http(server: Arc<Server>, cfg: HttpConfig, token_path: &std::path::Path
     if !cfg.addr.ip().is_loopback() {
         eprintln!("kiri mcp: this address is not loopback and there is no TLS: the token and every answer cross the network in the clear");
     }
-    let cfg = Arc::new(cfg);
+    accept_loop(&listener, &server, &Arc::new(cfg), &AtomicBool::new(false));
+    Ok(())
+}
+
+/// Serves `listener` until `stop` is set (checked every 50 ms).
+fn accept_loop(listener: &TcpListener, server: &Arc<Server>, cfg: &Arc<HttpConfig>, stop: &AtomicBool) {
+    let _ = listener.set_nonblocking(true);
     let active = Arc::new(AtomicUsize::new(0));
-    for conn in listener.incoming() {
-        let Ok(conn) = conn else { continue };
+    while !stop.load(Ordering::SeqCst) {
+        let conn = match listener.accept() {
+            Ok((conn, _)) => conn,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+            Err(_) => continue,
+        };
+        // Some systems hand on the listener's non-blocking mode.
+        let _ = conn.set_nonblocking(false);
         if active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
             active.fetch_sub(1, Ordering::SeqCst);
             let _ = reply(&conn, 503, &[], "");
@@ -600,7 +620,6 @@ fn serve_http(server: Arc<Server>, cfg: HttpConfig, token_path: &std::path::Path
             active.fetch_sub(1, Ordering::SeqCst);
         });
     }
-    Ok(())
 }
 
 /// A connection's reads, which together may take no longer than the deadline
@@ -790,6 +809,170 @@ fn read_token(path: &std::path::Path) -> io::Result<Option<String>> {
 }
 
 // ---- the live engine -------------------------------------------------------------------------------
+
+// ---- hosted by the window (Settings → MCP) ------------------------------------------------------
+
+/// What Settings → MCP keeps, in `<config>/kiri/mcp.json`.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub enabled: bool,
+    /// Tools that change nothing only.
+    pub read_only: bool,
+    pub port: u16,
+    /// Listen on every interface, not only this computer's loopback: for agents on other machines. No TLS.
+    pub network: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings { enabled: false, read_only: true, port: 8765, network: false }
+    }
+}
+
+struct Hosted {
+    stop: Arc<AtomicBool>,
+    settings: Settings,
+}
+
+static HOSTED: Mutex<Option<Hosted>> = Mutex::new(None);
+
+fn settings_path() -> io::Result<std::path::PathBuf> {
+    Ok(default_token_path()?.with_file_name("mcp.json"))
+}
+
+fn load_settings(path: &std::path::Path) -> Settings {
+    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn save_settings(path: &std::path::Path, s: &Settings) -> io::Result<()> {
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(s).map_err(io::Error::other)?)?;
+    std::fs::rename(tmp, path)
+}
+
+fn stop_hosted() {
+    if let Some(h) = HOSTED.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        h.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Makes the listener match `s`: stopped when disabled, else started (or restarted when something changed).
+fn host(s: &Settings, token_path: &std::path::Path) -> io::Result<()> {
+    {
+        let cur = HOSTED.lock().unwrap_or_else(|e| e.into_inner());
+        if cur.as_ref().is_some_and(|h| h.settings == *s) && s.enabled {
+            return Ok(());
+        }
+    }
+    stop_hosted();
+    if !s.enabled {
+        return Ok(());
+    }
+    let ip = if s.network { "0.0.0.0" } else { "127.0.0.1" };
+    let mut cfg = HttpConfig::new(&format!("{ip}:{}", s.port), s.network, Vec::new(), token_in(token_path)?)?;
+    cfg.any_host = s.network;
+    // The old listener leaves within 50 ms; a port still held at that moment is retried for a second.
+    let mut tries = 0;
+    let listener = loop {
+        match TcpListener::bind(cfg.addr) {
+            Ok(l) => break l,
+            Err(e) if e.kind() == io::ErrorKind::AddrInUse && tries < 20 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let server = Arc::new(Server { backend: Box::new(Live), read_only: s.read_only });
+    let (cfg, flag) = (Arc::new(cfg), stop.clone());
+    std::thread::Builder::new().name("kiri-mcp".into()).spawn(move || accept_loop(&listener, &server, &cfg, &flag))?;
+    *HOSTED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Hosted { stop, settings: s.clone() });
+    Ok(())
+}
+
+/// The window's start: serve again when Settings left MCP on.
+pub fn autostart() {
+    let Ok(path) = settings_path() else { return };
+    let s = load_settings(&path);
+    if s.enabled {
+        if let Ok(tp) = default_token_path() {
+            let _ = host(&s, &tp);
+        }
+    }
+}
+
+/// What Settings → MCP shows: the settings, whether the server is up, where, and the token.
+pub fn status() -> Value {
+    status_at(&settings_path(), &default_token_path(), None)
+}
+
+fn status_at(settings: &io::Result<std::path::PathBuf>, token_path: &io::Result<std::path::PathBuf>, error: Option<String>) -> Value {
+    let (s, token) = match (settings, token_path) {
+        (Ok(sp), Ok(tp)) => (load_settings(sp), token_in(tp).ok()),
+        _ => (Settings::default(), None),
+    };
+    let running = HOSTED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|h| h.settings == s);
+    json!({
+        "type": "mcp",
+        "enabled": s.enabled, "read_only": s.read_only, "port": s.port, "network": s.network,
+        "running": running,
+        "url": format!("http://127.0.0.1:{}/mcp", s.port),
+        "token": token,
+        "token_file": token_path.as_ref().ok().map(|p| p.display().to_string()),
+        "error": error,
+    })
+}
+
+/// Settings → MCP changed `change` (any of enabled, read_only, port, network): kept, applied, and the new state returned.
+pub fn apply(change: &Value) -> Value {
+    let (sp, tp) = (settings_path(), default_token_path());
+    apply_at(change, &sp, &tp)
+}
+
+fn apply_at(change: &Value, sp: &io::Result<std::path::PathBuf>, tp: &io::Result<std::path::PathBuf>) -> Value {
+    let (Ok(spath), Ok(tpath)) = (sp, tp) else {
+        return status_at(sp, tp, Some("no home folder to keep the settings in".into()));
+    };
+    let mut s = load_settings(spath);
+    if let Some(b) = change["enabled"].as_bool() {
+        s.enabled = b;
+    }
+    if let Some(b) = change["read_only"].as_bool() {
+        s.read_only = b;
+    }
+    if let Some(b) = change["network"].as_bool() {
+        s.network = b;
+    }
+    if let Some(p) = change["port"].as_u64() {
+        match u16::try_from(p).ok().filter(|p| *p >= 1024) {
+            Some(p) => s.port = p,
+            None => return status_at(sp, tp, Some("the port must be between 1024 and 65535".into())),
+        }
+    }
+    let mut error = None;
+    if let Some(dir) = spath.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Err(e) = save_settings(spath, &s) {
+        error = Some(format!("could not save the settings: {e}"));
+    } else if let Err(e) = host(&s, tpath) {
+        error = Some(if e.kind() == io::ErrorKind::AddrInUse { format!("port {} is in use: pick another", s.port) } else { e.to_string() });
+    }
+    status_at(sp, tp, error)
+}
+
+/// A new token: the old one stops working at once (the file is replaced, the listener restarted).
+pub fn reset_token() -> Value {
+    let (sp, tp) = (settings_path(), default_token_path());
+    if let Ok(t) = &tp {
+        let _ = std::fs::remove_file(t);
+    }
+    // The running server holds the old token: restart it.
+    stop_hosted();
+    apply_at(&json!({}), &sp, &tp)
+}
 
 struct Live;
 
@@ -1276,5 +1459,71 @@ mod tests {
         let t = Instant::now();
         let e = run_capped(slow, Duration::from_millis(300)).unwrap_err();
         assert!(e.contains("timed out") && t.elapsed() < Duration::from_secs(10), "{e}");
+    }
+
+    fn post(port: u16, token: &str, body: &str) -> String {
+        let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(c, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        let mut out = String::new();
+        c.read_to_string(&mut out).unwrap();
+        out
+    }
+
+    /// Settings → MCP: on serves with the token, a new token ends the old one, off closes the port, and the settings survive.
+    #[test]
+    fn settings_start_and_stop_the_hosted_server() {
+        let dir = std::env::temp_dir().join(format!("kiri-mcp-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (sp, tp) = (Ok(dir.join("mcp.json")), Ok(dir.join("mcp-token")));
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#;
+
+        let off = status_at(&sp, &tp, None);
+        assert_eq!((off["enabled"].as_bool(), off["running"].as_bool()), (Some(false), Some(false)));
+        assert_eq!(off["read_only"], true, "read-only is the default");
+
+        let on = apply_at(&json!({"enabled": true, "port": port}), &sp, &tp);
+        assert_eq!(on["error"], Value::Null, "{on}");
+        assert_eq!(on["running"], true);
+        let token = on["token"].as_str().unwrap().to_owned();
+        assert!(post(port, &token, init).starts_with("HTTP/1.1 200"));
+        assert!(post(port, "wrong", init).starts_with("HTTP/1.1 401"));
+        assert_eq!(load_settings(dir.join("mcp.json").as_path()), Settings { enabled: true, read_only: true, port, network: false });
+
+        let bad = apply_at(&json!({"port": 80}), &sp, &tp);
+        assert!(bad["error"].as_str().unwrap().contains("1024"), "{bad}");
+
+        let fresh = {
+            std::fs::remove_file(dir.join("mcp-token")).unwrap();
+            stop_hosted();
+            apply_at(&json!({}), &sp, &tp)
+        };
+        let new_token = fresh["token"].as_str().unwrap().to_owned();
+        assert_ne!(new_token, token);
+        assert!(post(port, &token, init).starts_with("HTTP/1.1 401"), "the old token must stop working");
+        assert!(post(port, &new_token, init).starts_with("HTTP/1.1 200"));
+
+        let down = apply_at(&json!({"enabled": false}), &sp, &tp);
+        assert_eq!(down["running"], false);
+        let mut closed = false;
+        for _ in 0..40 {
+            if TcpStream::connect(("127.0.0.1", port)).is_err() {
+                closed = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(closed, "the port must close when MCP is turned off");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn network_mode_takes_any_host_but_still_needs_the_token() {
+        let mut cfg = HttpConfig::new("0.0.0.0:8765", true, vec![], "t".into()).unwrap();
+        assert!(!cfg.host_ok("box.lan:8765"));
+        cfg.any_host = true;
+        assert!(cfg.host_ok("box.lan:8765"));
     }
 }
