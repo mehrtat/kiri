@@ -726,7 +726,7 @@ mod tests {
 
     fn advertised_subcommands(help: &str) -> Vec<&str> {
         help.lines()
-            .filter_map(|line| line.strip_prefix("usage: ").unwrap_or(line).trim_start().strip_prefix("kiri "))
+            .filter_map(|line| line.strip_prefix("usage: ").unwrap_or(line).trim_start().strip_prefix("piri "))
             .filter_map(|rest| rest.split_whitespace().next())
             .collect()
     }

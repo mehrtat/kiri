@@ -1163,7 +1163,7 @@ mod tests {
             .encode_utf16()
             .flat_map(u16::to_le_bytes)
             .collect();
-        assert_eq!(running_distros(&utf16), ["Piri", "Ubuntu"]);
+        assert_eq!(running_distros(&utf16), ["Kiri", "Ubuntu"]);
         assert!(!FORWARD_SCRIPT.contains("kiri-start"));
     }
 

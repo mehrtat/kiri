@@ -1286,7 +1286,7 @@ mod tests {
             let text = help_for(&s(cmd)).unwrap_or_else(|| panic!("expected help for {cmd:?}"));
             assert!(text.starts_with("usage: piri "), "{cmd:?}: {text}");
         }
-        assert!(help_for(&s(&["k8s", "set", "--help"])).unwrap().contains("kiri k8s set"));
+        assert!(help_for(&s(&["k8s", "set", "--help"])).unwrap().contains("piri k8s set"));
 
         // Must NOT intercept container commands after `--` or non-help invocations.
         for pass_through in [
