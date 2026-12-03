@@ -69,7 +69,7 @@
                   Schedule="afterInstallInitialize" />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
-    <Icon Id="KiriIcon" SourceFile="..\..\brand\icon\windows\kiri.ico" />
+    <Icon Id="KiriIcon" SourceFile="..\..\brand\icon\windows\piri.ico" />
     <Property Id="ARPPRODUCTICON" Value="KiriIcon" />
     <Property Id="ARPURLINFOABOUT" Value="$(Url)" />
     <Property Id="ARPURLUPDATEINFO" Value="$(Url)" />
