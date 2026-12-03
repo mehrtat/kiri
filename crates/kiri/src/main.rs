@@ -813,11 +813,11 @@ mod tests {
         let help = usage();
         let mut count = 0;
         for line in help.lines() {
-            let Some(rest) = line.strip_prefix("usage: ").unwrap_or(line).trim_start().strip_prefix("kiri ") else {
+            let Some(rest) = line.strip_prefix("usage: ").unwrap_or(line).trim_start().strip_prefix("piri ") else {
                 continue;
             };
             let mut words = rest.split_whitespace();
-            let subcmd = words.next().expect("subcommand after `kiri `");
+            let subcmd = words.next().expect("subcommand after `piri `");
             count += 1;
             match subcmd {
                 "COMMAND" => {

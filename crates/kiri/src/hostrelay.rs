@@ -1213,6 +1213,25 @@ mod tests {
         );
     }
 
+    /// Writes to `conn` until the relay, whose frame pipe is broken, closes
+    /// it. One write is not enough: a test thread that forks at that moment
+    /// holds the pipe's read end for an instant, so the first write can go
+    /// into the pipe and the relay sees the break only on the next one.
+    fn poke_until_closed(conn: &mut TcpStream) {
+        conn.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+        let mut buf = [0u8; 1];
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let _ = conn.write_all(b"p");
+            match conn.read(&mut buf) {
+                Ok(0) => return,
+                Err(ref e) if !matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => return,
+                _ => {}
+            }
+            assert!(std::time::Instant::now() < deadline, "the relay never closed the connection");
+        }
+    }
+
     #[test]
     fn ending_the_relay_closes_its_open_connections() {
         // dial_side: open proxy socket closes when the frame stream hits EOF.
@@ -1347,8 +1366,7 @@ mod tests {
 
         // Break the output pipe while the input stream stays open.
         drop(out_rx);
-        let _ = conn.write_all(b"y");
-        assert_closed(&mut conn);
+        poke_until_closed(&mut conn);
 
         drop(in_out);
         h.join().unwrap().unwrap();
@@ -1363,8 +1381,7 @@ mod tests {
         let (mut peer, _) = proxy.accept().unwrap();
         attach(&conns, &out, 1, rx, client);
         assert!(conns.state().entries.contains_key(&1));
-        peer.write_all(b"z").unwrap();
-        assert_closed(&mut peer);
+        poke_until_closed(&mut peer);
         assert!(conns.state().entries.is_empty());
     }
 
