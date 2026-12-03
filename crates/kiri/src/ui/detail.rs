@@ -283,7 +283,7 @@ fn shown_path(name: &str, path: &str) -> io::Result<PathBuf> {
 
 fn host_path(name: &str, path: &str) -> io::Result<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| io::Error::other("HOME is not set"))?;
-    let root = home.join(crate::flavor::APP.get()).join(name);
+    let root = home.join(crate::flavor::APP_DIR.get()).join(name);
     if name.is_empty() || name.contains('/') || name.starts_with('.') {
         return Err(io::Error::other("not a container name"));
     }

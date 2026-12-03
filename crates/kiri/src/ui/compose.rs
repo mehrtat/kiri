@@ -6534,6 +6534,9 @@ mod tests {
         assert_eq!(lines.next().unwrap().unwrap(), " Container celtree-web-1 Creating ");
         assert!(cancel("celtree"));
         assert!(cancel("celtree"));
+        // The signal reaches the group a moment after kill returns, longer on a busy Mac:
+        // let it land before asking the plugin to answer.
+        std::thread::sleep(std::time::Duration::from_millis(300));
         let _ = conn.write_all(b"P");
         let _ = conn.flush();
         let mut ack = [0u8; 1];

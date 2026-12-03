@@ -1,5 +1,5 @@
 //! Piri Dev: a second Piri beside the installed one, for trying changes
-//! without touching it (`cargo xtask app-dev` builds `Piri Dev.app`).
+//! without touching it (`cargo xtask app-dev` builds `Kiri Dev.app`).
 //!
 //! It is the same binary; running from a bundle whose identifier is
 //! `dev.kiri.app.dev` makes it Dev. Everything two Kiris would share gets
@@ -22,7 +22,7 @@
 use std::fmt;
 use std::sync::OnceLock;
 
-/// Piri Dev.app's bundle identifier.
+/// Kiri Dev.app's bundle identifier.
 pub const DEV_APP_ID: &str = "dev.kiri.app.dev";
 
 /// Whether this binary is Piri Dev (or a feature app): it runs from a
@@ -89,6 +89,10 @@ impl fmt::Display for Name {
 
 /// The app's name, as the window and Finder show it.
 pub const APP: Name = Name("Piri", "Piri Dev");
+/// The app's folders on disk: its data under Application Support and the
+/// folder of container files in HOME. They keep the name the app had, so
+/// an installed copy finds its images and volumes after the rename.
+pub const APP_DIR: Name = Name("Kiri", "Kiri Dev");
 /// Under HOME: the daemon's socket and state, the window's settings.
 pub const STATE: Name = Name(".kiri", ".kiri-dev");
 /// The docker context, and the kubectl one.
@@ -102,7 +106,7 @@ pub fn init() {
     if dev() && std::env::var_os("KIRI_DATA_DIR").is_none() {
         if let Some(home) = std::env::var_os("HOME") {
             // SAFETY: called first thing in main, before any other thread.
-            unsafe { std::env::set_var("KIRI_DATA_DIR", std::path::Path::new(&home).join("Library/Application Support").join(APP.get())) };
+            unsafe { std::env::set_var("KIRI_DATA_DIR", std::path::Path::new(&home).join("Library/Application Support").join(APP_DIR.get())) };
         }
     }
 }

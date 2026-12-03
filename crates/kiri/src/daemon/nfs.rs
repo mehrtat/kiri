@@ -96,7 +96,7 @@ fn allowed(conn: &UnixStream) -> bool {
 /// Where Finder shows the files.
 pub fn mount_point() -> io::Result<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| io::Error::other("HOME is not set"))?;
-    Ok(home.join(crate::flavor::APP.get()))
+    Ok(home.join(crate::flavor::APP_DIR.get()))
 }
 
 /// Mounts the server at `~/Kiri`, as the user (no admin rights needed).

@@ -635,7 +635,7 @@ fn is_kiri_forge_target(target: &Path, state_dir: Option<&Path>) -> bool {
     let s = target.to_string_lossy();
     s.ends_with("/MacOS/kiri")
         || s.contains("Kiri.app")
-        || s.contains("Piri Dev.app")
+        || s.contains("Kiri Dev.app")
         || state_dir.is_some_and(|st| target.starts_with(st))
 }
 
@@ -1706,7 +1706,7 @@ fn uninstall() -> io::Result<()> {
         println!("could not remove the USB helper ({e})");
     }
     if dev() {
-        println!("{0}'s data stays in ~/Library/Application Support/{0}; delete it to remove images and volumes too", crate::flavor::APP);
+        println!("{}'s data stays in ~/Library/Application Support/{}; delete it to remove images and volumes too", crate::flavor::APP, crate::flavor::APP_DIR);
         return Ok(());
     }
     match home().and_then(|h| remove_shell_path(&h, &zdotdir(&h))) {
