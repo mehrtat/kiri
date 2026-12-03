@@ -19,13 +19,13 @@ use sha2::{Digest as _, Sha256, Sha512};
 use crate::forge_rpc::{self, PROTOCOL_VERSION, b64};
 
 #[cfg(all(target_os = "macos", not(target_arch = "x86_64")))]
-const DEFAULT_FEED: &str = "https://download.runkiri.com/latest-forge-darwin-arm64.json";
+const DEFAULT_FEED: &str = "https://github.com/mehrtat/kiri/releases/latest/download/latest-forge-darwin-arm64.json";
 #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-const DEFAULT_FEED: &str = "https://download.runkiri.com/latest-forge-darwin-x86_64.json";
+const DEFAULT_FEED: &str = "https://github.com/mehrtat/kiri/releases/latest/download/latest-forge-darwin-x86_64.json";
 #[cfg(all(target_os = "linux", not(target_arch = "aarch64")))]
-const DEFAULT_FEED: &str = "https://download.runkiri.com/latest-forge-linux-x86_64.json";
+const DEFAULT_FEED: &str = "https://github.com/mehrtat/kiri/releases/latest/download/latest-forge-linux-x86_64.json";
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-const DEFAULT_FEED: &str = "https://download.runkiri.com/latest-forge-linux-aarch64.json";
+const DEFAULT_FEED: &str = "https://github.com/mehrtat/kiri/releases/latest/download/latest-forge-linux-aarch64.json";
 
 /// Largest `kiri-forge` release archive accepted (256 MiB).
 const MAX_FORGE_DOWNLOAD: u64 = 256 << 20;

@@ -8,13 +8,13 @@
 <style>
 /* Piri window. Hand-written, no framework: only the rules this page uses. */
 :root {
-  --blue: #0091BD; --blue-hover: #007DA3; --blue-active: #006E94; --blue-light: #5CD0EC;
-  --moss: #3FB68B; --sun: #FFC23D; --red: #DC3545;
+  --blue: #0A9BCB; --blue-hover: #0888B3; --blue-active: #0077A0; --blue-light: #6FDCF2;
+  --moss: #3FB68B; --sun: #F7B98A; --red: #DC3545;
   /* The same hues as small text, at 4.5:1 or better on the panels. */
-  --sun-text: #FFC23D; --red-text: #F87171;
+  --sun-text: #F7B98A; --red-text: #F87171;
   /* External: a share another computer on the account runs. */
   --ext: #A78BFA; --ext-text: #C4B5FD;
-  --bg: #0A1822; --side: #0D1D2A; --panel: #112433; --raised: #17303F; --line: #24404F;
+  --bg: #08202F; --side: #0A2837; --panel: #0E3146; --raised: #143E54; --line: #1F5069;
   --text: #F3F8FB; --muted: #9DB2C0; --faint: #6C8697;
   --row-hover: rgba(255, 255, 255, .035);
   --ui-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
@@ -32,14 +32,14 @@
   :root:not([data-theme="dark"]) {
     --bg: #F1F7FA; --side: #E6F0F5; --panel: #FFFFFF; --raised: #EEF5F9; --line: #D3E3EC;
     --text: #0B1E2D; --muted: #50687A; --faint: #7F98A9; --row-hover: rgba(11, 30, 45, .035);
-    --sun-text: #8A6100; --red-text: #B42318; --ext-text: #6941C6;
+    --sun-text: #9A4E12; --red-text: #B42318; --ext-text: #6941C6;
     color-scheme: light;
   }
 }
 :root[data-theme="light"] {
   --bg: #F1F7FA; --side: #E6F0F5; --panel: #FFFFFF; --raised: #EEF5F9; --line: #D3E3EC;
   --text: #0B1E2D; --muted: #50687A; --faint: #7F98A9; --row-hover: rgba(11, 30, 45, .035);
-  --sun-text: #8A6100; --red-text: #B42318; --ext-text: #6941C6;
+  --sun-text: #9A4E12; --red-text: #B42318; --ext-text: #6941C6;
   color-scheme: light;
 }
 /* Type: four sizes, and nothing else (tests/ui/type.js checks). Small print,
