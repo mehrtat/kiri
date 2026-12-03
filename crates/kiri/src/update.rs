@@ -41,16 +41,16 @@ const FEED: &str = "https://download.runkiri.com/latest-mac-x86_64.json";
 /// feeds, not upstream's (download.runkiri.com): an upstream package would
 /// replace the fork's Piri with one that lacks its changes.
 #[cfg(target_os = "linux")]
-const FEED: &str = "https://github.com/mehrtat/kiri/releases/latest/download/latest.json";
+const FEED: &str = "https://github.com/mehrtat/piri/releases/latest/download/latest.json";
 /// Windows CLI checks the architecture's Windows release feed (`kiri-win`
 /// performs background MSI updates from the window).
 #[cfg(all(windows, not(target_arch = "aarch64")))]
-const FEED: &str = "https://github.com/mehrtat/kiri/releases/latest/download/latest-windows-x86_64.json";
+const FEED: &str = "https://github.com/mehrtat/piri/releases/latest/download/latest-windows-x86_64.json";
 #[cfg(all(windows, target_arch = "aarch64"))]
-const FEED: &str = "https://github.com/mehrtat/kiri/releases/latest/download/latest-windows-arm64.json";
+const FEED: &str = "https://github.com/mehrtat/piri/releases/latest/download/latest-windows-arm64.json";
 /// Where the fork's .deb, .rpm and .msi are.
 #[cfg(any(target_os = "linux", windows))]
-const RELEASES_URL: &str = "https://github.com/mehrtat/kiri/releases/latest";
+const RELEASES_URL: &str = "https://github.com/mehrtat/piri/releases/latest";
 /// The biggest download accepted (the app is about 60 MB packed).
 #[cfg(target_os = "macos")]
 const MAX_DOWNLOAD: u64 = 2 << 30;
@@ -1132,14 +1132,14 @@ mod tests {
         let text = String::from_utf8(out).unwrap();
         assert!(text.starts_with(&format!("Piri 99.0.0 is available (this is {})\n", env!("CARGO_PKG_VERSION"))), "got {text:?}");
         if cfg!(target_os = "linux") {
-            assert!(text.contains("download the new .deb or .rpm from https://github.com/mehrtat/kiri/releases/latest and install it as before\n"), "got {text:?}");
+            assert!(text.contains("download the new .deb or .rpm from https://github.com/mehrtat/piri/releases/latest and install it as before\n"), "got {text:?}");
             let url = serve_feed("200 OK", r#"{"version":"99.0.0","url":"https://runkiri.com/download","sha256":""}"#);
             let mut bare_out = Vec::new();
             run_with(&[], &url, env!("CARGO_PKG_VERSION"), &mut bare_out).unwrap();
             assert_eq!(String::from_utf8(bare_out).unwrap(), text);
         }
         if cfg!(windows) {
-            assert!(text.contains("update from Piri's window, or download the new installer from https://github.com/mehrtat/kiri/releases/latest\n"), "got {text:?}");
+            assert!(text.contains("update from Piri's window, or download the new installer from https://github.com/mehrtat/piri/releases/latest\n"), "got {text:?}");
             let url = serve_feed("200 OK", r#"{"version":"99.0.0","url":"https://runkiri.com/download","sha256":""}"#);
             let mut bare_out = Vec::new();
             run_with(&[], &url, env!("CARGO_PKG_VERSION"), &mut bare_out).unwrap();
@@ -1152,7 +1152,7 @@ mod tests {
         assert_eq!(super::feed_url(None), super::FEED);
         // The fork's own releases, never upstream's download.runkiri.com.
         #[cfg(any(target_os = "linux", windows))]
-        assert!(super::FEED.starts_with("https://github.com/mehrtat/kiri/releases/latest/download/"), "{}", super::FEED);
+        assert!(super::FEED.starts_with("https://github.com/mehrtat/piri/releases/latest/download/"), "{}", super::FEED);
         assert_eq!(super::feed_url(Some("")), super::FEED);
         assert_eq!(super::feed_url(Some("   ")), super::FEED);
         assert_eq!(super::feed_url(Some("https://example.com/feed.json")), "https://example.com/feed.json");

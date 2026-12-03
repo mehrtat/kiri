@@ -4,10 +4,10 @@
 //! The release feed is a small JSON file (`{"version", "url", "sha256"}` plus
 //! optional `"signature"`, `"notes"`, `"notes_url"`, `"size"`) at
 //! `KIRI_UPDATE_URL` (default: this fork's newest GitHub release,
-//! `https://github.com/mehrtat/kiri/releases/latest/download/latest-windows-{arch}.json`).
+//! `https://github.com/mehrtat/piri/releases/latest/download/latest-windows-{arch}.json`).
 //!
 //! Verification layers before any silent `msiexec /qn` install:
-//! 1. Strict HTTPS URL (`https://github.com/mehrtat/kiri/releases/...` unless
+//! 1. Strict HTTPS URL (`https://github.com/mehrtat/piri/releases/...` unless
 //!    `KIRI_UPDATE_URL` overrides in tests) + strict `.msi` filename + private
 //!    per-user staging directory (`%LOCALAPPDATA%\Kiri\updates`, never `%TEMP%`).
 //! 2. SHA-256 digest read from a write-locked file handle (`FILE_SHARE_READ`
@@ -49,15 +49,20 @@ use serde_json::json;
 use crate::engine::{emit, notice, trf};
 
 #[cfg(not(target_arch = "aarch64"))]
-const FEED: &str = "https://github.com/mehrtat/kiri/releases/latest/download/latest-windows-x86_64.json";
+const FEED: &str = "https://github.com/mehrtat/piri/releases/latest/download/latest-windows-x86_64.json";
 #[cfg(target_arch = "aarch64")]
-const FEED: &str = "https://github.com/mehrtat/kiri/releases/latest/download/latest-windows-arm64.json";
+const FEED: &str = "https://github.com/mehrtat/piri/releases/latest/download/latest-windows-arm64.json";
 // This fork's releases, not upstream's download.runkiri.com: an upstream
 // installer would replace the fork's Piri with one that lacks its changes.
-// The feed and the MSI must both be under RELEASE_PATH on DEFAULT_HOST.
+// The feed and the MSI must both be under one of RELEASE_PATHS on DEFAULT_HOST.
 const DEFAULT_HOST: &str = "github.com";
-const RELEASE_PATH: &str = "mehrtat/kiri/releases/";
-const RELEASES_URL: &str = "https://github.com/mehrtat/kiri/releases/latest";
+// The repository was renamed from mehrtat/kiri: its old path still redirects, and the
+// feeds that clients already installed read name it, so both are accepted.
+const RELEASE_PATHS: [&str; 2] = ["mehrtat/piri/releases/", "mehrtat/kiri/releases/"];
+fn in_releases(path: &str) -> bool {
+    RELEASE_PATHS.iter().any(|r| path.starts_with(r))
+}
+const RELEASES_URL: &str = "https://github.com/mehrtat/piri/releases/latest";
 /// The biggest download accepted (the MSI is about 55 MB).
 #[cfg(windows)]
 const MAX_DOWNLOAD: u64 = 2 << 30;
@@ -141,7 +146,7 @@ fn valid_msi_filename(name: &str) -> bool {
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-/// Validates an update feed URL (`https://github.com/mehrtat/kiri/releases/...` unless
+/// Validates an update feed URL (`https://github.com/mehrtat/piri/releases/...` unless
 /// `custom_feed` is true for `KIRI_UPDATE_URL`, or `file:///` in debug builds).
 fn allowed_feed_url(url: &str, custom_feed: bool) -> io::Result<()> {
     if url.is_empty() || !url.bytes().all(|b| b.is_ascii_graphic()) {
@@ -167,7 +172,7 @@ fn allowed_feed_url(url: &str, custom_feed: bool) -> io::Result<()> {
             format!("unexpected update feed host {host:?}"),
         ));
     }
-    if !custom_feed && !rest[authority.len()..].strip_prefix('/').is_some_and(|p| p.starts_with(RELEASE_PATH)) {
+    if !custom_feed && !rest[authority.len()..].strip_prefix('/').is_some_and(in_releases) {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("the update feed {url} is not this fork's release")));
     }
     Ok(())
@@ -179,7 +184,7 @@ fn allowed_url(url: &str) -> io::Result<()> {
     allowed_feed_url(url, true)
 }
 
-/// Validates the MSI download URL from a feed: strict `https://github.com/mehrtat/kiri/releases/...`
+/// Validates the MSI download URL from a feed: strict `https://github.com/mehrtat/piri/releases/...`
 /// (unless `custom_feed` is active via `KIRI_UPDATE_URL`), no credentials or query/fragment
 /// tricks, and a clean `Kiri-*.msi` filename.
 fn allowed_msi_url(url: &str, custom_feed: bool) -> io::Result<String> {
@@ -208,7 +213,7 @@ fn allowed_msi_url(url: &str, custom_feed: bool) -> io::Result<String> {
                 format!("refusing update MSI outside {DEFAULT_HOST}: {host}"),
             ));
         }
-        if !custom_feed && !p.starts_with(RELEASE_PATH) {
+        if !custom_feed && !in_releases(p) {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("refusing update MSI outside this fork's releases: {url}")));
         }
         p
@@ -1385,6 +1390,8 @@ mod tests {
 
     #[test]
     fn only_https_feeds_and_strict_msi_urls() {
+        assert!(super::allowed_url("https://github.com/mehrtat/piri/releases/latest/download/latest-windows-x86_64.json").is_ok());
+        // The old repository path: the feeds that earlier clients read still name it.
         assert!(super::allowed_url("https://github.com/mehrtat/kiri/releases/latest/download/latest-windows-x86_64.json").is_ok());
         assert_eq!(super::allowed_url("file:///C:/t/latest.json").is_ok(), cfg!(debug_assertions));
         assert!(super::allowed_url("http://github.com/mehrtat/kiri/releases/latest/download/latest-windows-x86_64.json").is_err());
@@ -1396,8 +1403,10 @@ mod tests {
         for bad in [
             "https://download.runkiri.com/latest-windows-x86_64.json",
             "https://github.com/libracoder/kiri/releases/latest/download/latest-windows-x86_64.json",
-            "https://github.com/mehrtat/kiri-evil/releases/latest/download/latest-windows-x86_64.json",
+            "https://github.com/mehrtat/piri-evil/releases/latest/download/latest-windows-x86_64.json",
             "https://github.com/mehrtat/kiri/raw/main/latest-windows-x86_64.json",
+            "https://github.com/mehrtat/piri/raw/main/latest-windows-x86_64.json",
+            "https://github.com/mehrtat/piri-evil/releases/latest/download/latest-windows-x86_64.json",
             "https://github.com",
         ] {
             assert!(super::allowed_feed_url(bad, false).is_err(), "{bad}");
@@ -1405,6 +1414,10 @@ mod tests {
 
         assert_eq!(
             super::allowed_msi_url("https://github.com/mehrtat/kiri/releases/download/v0.9.5/Kiri-0.9.5-x86_64.msi", false).unwrap(),
+            "Kiri-0.9.5-x86_64.msi"
+        );
+        assert_eq!(
+            super::allowed_msi_url("https://github.com/mehrtat/piri/releases/download/v0.9.5/Kiri-0.9.5-x86_64.msi", false).unwrap(),
             "Kiri-0.9.5-x86_64.msi"
         );
         for bad in [
