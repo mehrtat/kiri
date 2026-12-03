@@ -2076,5 +2076,17 @@
   "New token": "Новый токен",
   "Running while this window is open.": "Работает, пока это окно открыто.",
   "Not running.": "Не запущен.",
-  "Off.": "Выключено."
+  "Off.": "Выключено.",
+  "Clients": "Клиенты",
+  "Tools": "Инструменты",
+  "Connection": "Подключение",
+  "Connect": "Подключить",
+  "Connected": "Подключено",
+  "Not connected": "Не подключено",
+  "Not installed": "Не установлено",
+  "Only reads": "Только читает",
+  "Changes things": "Меняет данные",
+  "Deletes things": "Удаляет данные",
+  "Connecting adds Piri to the agent's own settings. The agent starts Piri itself, so nothing has to stay open, and it follows the switches under Tools and Connection.": "При подключении Piri добавляется в собственные настройки агента. Агент сам запускает Piri, поэтому ничего не нужно держать открытым, и он следует переключателям во вкладках «Инструменты» и «Подключение».",
+  "Choose the tools an agent can use. Read-only hides every tool that changes something, whatever is chosen here.": "Выберите инструменты, которыми может пользоваться агент. «Только чтение» скрывает все инструменты, что-то меняющие, независимо от выбора здесь."
 }

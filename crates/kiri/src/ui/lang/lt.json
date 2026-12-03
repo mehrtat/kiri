@@ -2076,5 +2076,17 @@
   "New token": "Naujas raktas",
   "Running while this window is open.": "Veikia, kol šis langas atidarytas.",
   "Not running.": "Neveikia.",
-  "Off.": "Išjungta."
+  "Off.": "Išjungta.",
+  "Clients": "Klientai",
+  "Tools": "Įrankiai",
+  "Connection": "Ryšys",
+  "Connect": "Prijungti",
+  "Connected": "Prijungta",
+  "Not connected": "Neprijungta",
+  "Not installed": "Neįdiegta",
+  "Only reads": "Tik skaito",
+  "Changes things": "Keičia daiktus",
+  "Deletes things": "Trina daiktus",
+  "Connecting adds Piri to the agent's own settings. The agent starts Piri itself, so nothing has to stay open, and it follows the switches under Tools and Connection.": "Prijungiant Piri įtraukiamas į paties agento nustatymus. Agentas pats paleidžia Piri, todėl nieko nereikia laikyti atidaryto, ir jis laikosi jungiklių skiltyse Įrankiai ir Ryšys.",
+  "Choose the tools an agent can use. Read-only hides every tool that changes something, whatever is chosen here.": "Pasirinkite įrankius, kuriuos agentas gali naudoti. Tik skaitymas paslepia kiekvieną įrankį, kuris ką nors keičia, ką bepasirinktumėte čia."
 }

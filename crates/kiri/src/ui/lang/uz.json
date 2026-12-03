@@ -2076,5 +2076,17 @@
   "New token": "Yangi token",
   "Running while this window is open.": "Bu oyna ochiq turganda ishlaydi.",
   "Not running.": "Ishlamayapti.",
-  "Off.": "O‘chiq."
+  "Off.": "O‘chiq.",
+  "Clients": "Mijozlar",
+  "Tools": "Vositalar",
+  "Connection": "Ulanish",
+  "Connect": "Ulash",
+  "Connected": "Ulangan",
+  "Not connected": "Ulanmagan",
+  "Not installed": "O‘rnatilmagan",
+  "Only reads": "Faqat o‘qiydi",
+  "Changes things": "Nimanidir o‘zgartiradi",
+  "Deletes things": "Nimanidir o‘chiradi",
+  "Connecting adds Piri to the agent's own settings. The agent starts Piri itself, so nothing has to stay open, and it follows the switches under Tools and Connection.": "Ulash Piri’ni agentning o‘z sozlamalariga qo‘shadi. Agent Piri’ni o‘zi ishga tushiradi, shuning uchun hech narsa ochiq turishi shart emas va u Vositalar hamda Ulanishdagi tugmalarga amal qiladi.",
+  "Choose the tools an agent can use. Read-only hides every tool that changes something, whatever is chosen here.": "Agent foydalana oladigan vositalarni tanlang. Faqat o‘qish bu yerda nima tanlangan bo‘lishidan qat’i nazar, nimanidir o‘zgartiradigan har bir vositani yashiradi."
 }

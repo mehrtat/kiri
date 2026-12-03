@@ -2076,5 +2076,17 @@
   "New token": "Nový token",
   "Running while this window is open.": "Běží, dokud je toto okno otevřené.",
   "Not running.": "Neběží.",
-  "Off.": "Vypnuto."
+  "Off.": "Vypnuto.",
+  "Clients": "Klienti",
+  "Tools": "Nástroje",
+  "Connection": "Připojení",
+  "Connect": "Připojit",
+  "Connected": "Připojeno",
+  "Not connected": "Nepřipojeno",
+  "Not installed": "Nenainstalováno",
+  "Only reads": "Jen čte",
+  "Changes things": "Mění věci",
+  "Deletes things": "Maže věci",
+  "Connecting adds Piri to the agent's own settings. The agent starts Piri itself, so nothing has to stay open, and it follows the switches under Tools and Connection.": "Připojením se Piri přidá do vlastního nastavení agenta. Agent Piri spouští sám, takže nic nemusí zůstat otevřené, a řídí se přepínači v Nástrojích a Připojení.",
+  "Choose the tools an agent can use. Read-only hides every tool that changes something, whatever is chosen here.": "Vyberte nástroje, které smí agent používat. Jen pro čtení skryje každý nástroj, který něco mění, ať je zde vybráno cokoli."
 }

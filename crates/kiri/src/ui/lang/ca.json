@@ -2076,5 +2076,17 @@
   "New token": "Testimoni nou",
   "Running while this window is open.": "S’executa mentre aquesta finestra és oberta.",
   "Not running.": "No s’està executant.",
-  "Off.": "Desactivat."
+  "Off.": "Desactivat.",
+  "Clients": "Clients",
+  "Tools": "Eines",
+  "Connection": "Connexió",
+  "Connect": "Connecta",
+  "Connected": "Connectat",
+  "Not connected": "No connectat",
+  "Not installed": "No instal·lat",
+  "Only reads": "Només llegeix",
+  "Changes things": "Canvia coses",
+  "Deletes things": "Elimina coses",
+  "Connecting adds Piri to the agent's own settings. The agent starts Piri itself, so nothing has to stay open, and it follows the switches under Tools and Connection.": "Connectar afegeix Piri a la configuració de l'agent. L'agent inicia Piri per ell mateix, així que res no ha de quedar obert, i segueix els interruptors d'Eines i Connexió.",
+  "Choose the tools an agent can use. Read-only hides every tool that changes something, whatever is chosen here.": "Tria les eines que un agent pot utilitzar. Només lectura amaga qualsevol eina que canviï alguna cosa, sigui el que sigui que triïs aquí."
 }

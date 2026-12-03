@@ -2076,5 +2076,17 @@
   "New token": "కొత్త టోకెన్",
   "Running while this window is open.": "ఈ విండో తెరిచి ఉన్నంత వరకు నడుస్తుంది.",
   "Not running.": "నడవడం లేదు.",
-  "Off.": "ఆఫ్."
+  "Off.": "ఆఫ్.",
+  "Clients": "క్లయింట్లు",
+  "Tools": "సాధనాలు",
+  "Connection": "కనెక్షన్",
+  "Connect": "కనెక్ట్ చేయి",
+  "Connected": "కనెక్ట్ అయింది",
+  "Not connected": "కనెక్ట్ కాలేదు",
+  "Not installed": "ఇన్‌స్టాల్ కాలేదు",
+  "Only reads": "చదవడం మాత్రమే",
+  "Changes things": "ఏదైనా మారుస్తుంది",
+  "Deletes things": "ఏదైనా తొలగిస్తుంది",
+  "Connecting adds Piri to the agent's own settings. The agent starts Piri itself, so nothing has to stay open, and it follows the switches under Tools and Connection.": "కనెక్ట్ చేస్తే Piri ఏజెంట్ సొంత సెట్టింగ్‌లలో చేరుతుంది. ఏజెంట్ Piriని తానే ప్రారంభిస్తుంది కాబట్టి ఏదీ తెరిచి ఉంచాల్సిన అవసరం లేదు, మరియు సాధనాలు, కనెక్షన్‌లోని స్విచ్‌లను అనుసరిస్తుంది.",
+  "Choose the tools an agent can use. Read-only hides every tool that changes something, whatever is chosen here.": "ఏజెంట్ ఉపయోగించగల సాధనాలను ఎంచుకోండి. ఇక్కడ ఏది ఎంచుకున్నా, చదవడం మాత్రమే మోడ్ ఏదైనా మార్చే ప్రతి సాధనాన్ని దాచేస్తుంది."
 }

@@ -2076,5 +2076,17 @@
   "New token": "โทเคนใหม่",
   "Running while this window is open.": "ทำงานตราบที่หน้าต่างนี้ยังเปิดอยู่",
   "Not running.": "ไม่ได้ทำงาน",
-  "Off.": "ปิด"
+  "Off.": "ปิด",
+  "Clients": "ไคลเอนต์",
+  "Tools": "เครื่องมือ",
+  "Connection": "การเชื่อมต่อ",
+  "Connect": "เชื่อมต่อ",
+  "Connected": "เชื่อมต่อแล้ว",
+  "Not connected": "ยังไม่เชื่อมต่อ",
+  "Not installed": "ยังไม่ได้ติดตั้ง",
+  "Only reads": "อ่านอย่างเดียว",
+  "Changes things": "เปลี่ยนแปลงข้อมูล",
+  "Deletes things": "ลบข้อมูล",
+  "Connecting adds Piri to the agent's own settings. The agent starts Piri itself, so nothing has to stay open, and it follows the switches under Tools and Connection.": "การเชื่อมต่อจะเพิ่ม Piri ลงในการตั้งค่าของเอเจนต์เอง เอเจนต์เริ่ม Piri เองจึงไม่ต้องเปิดอะไรค้างไว้ และทำตามสวิตช์ใน เครื่องมือ และ การเชื่อมต่อ",
+  "Choose the tools an agent can use. Read-only hides every tool that changes something, whatever is chosen here.": "เลือกเครื่องมือที่เอเจนต์ใช้ได้ โหมดอ่านอย่างเดียวจะซ่อนทุกเครื่องมือที่เปลี่ยนแปลงอะไรบางอย่าง ไม่ว่าจะเลือกอะไรไว้ที่นี่"
 }

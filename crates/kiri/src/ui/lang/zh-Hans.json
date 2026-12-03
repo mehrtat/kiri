@@ -2076,5 +2076,17 @@
   "New token": "新令牌",
   "Running while this window is open.": "此窗口打开期间运行。",
   "Not running.": "未运行。",
-  "Off.": "已关闭。"
+  "Off.": "已关闭。",
+  "Clients": "客户端",
+  "Tools": "工具",
+  "Connection": "连接",
+  "Connect": "连接",
+  "Connected": "已连接",
+  "Not connected": "未连接",
+  "Not installed": "未安装",
+  "Only reads": "只读取",
+  "Changes things": "会更改内容",
+  "Deletes things": "会删除内容",
+  "Connecting adds Piri to the agent's own settings. The agent starts Piri itself, so nothing has to stay open, and it follows the switches under Tools and Connection.": "连接会把 Piri 添加到代理自己的设置中。代理会自行启动 Piri，因此无需保持任何窗口打开，并遵循“工具”和“连接”中的开关。",
+  "Choose the tools an agent can use. Read-only hides every tool that changes something, whatever is chosen here.": "选择代理可以使用的工具。无论这里如何选择，“只读”都会隐藏所有会更改内容的工具。"
 }

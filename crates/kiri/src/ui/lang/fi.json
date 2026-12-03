@@ -2076,5 +2076,17 @@
   "New token": "Uusi tunnus",
   "Running while this window is open.": "Käynnissä, kun tämä ikkuna on auki.",
   "Not running.": "Ei käynnissä.",
-  "Off.": "Pois."
+  "Off.": "Pois.",
+  "Clients": "Asiakkaat",
+  "Tools": "Työkalut",
+  "Connection": "Yhteys",
+  "Connect": "Yhdistä",
+  "Connected": "Yhdistetty",
+  "Not connected": "Ei yhdistetty",
+  "Not installed": "Ei asennettu",
+  "Only reads": "Vain lukee",
+  "Changes things": "Muuttaa asioita",
+  "Deletes things": "Poistaa asioita",
+  "Connecting adds Piri to the agent's own settings. The agent starts Piri itself, so nothing has to stay open, and it follows the switches under Tools and Connection.": "Yhdistäminen lisää Pirin agentin omiin asetuksiin. Agentti käynnistää Pirin itse, joten mitään ei tarvitse pitää auki, ja se noudattaa Työkalut- ja Yhteys-kohtien kytkimiä.",
+  "Choose the tools an agent can use. Read-only hides every tool that changes something, whatever is chosen here.": "Valitse työkalut, joita agentti saa käyttää. Vain luku piilottaa kaikki työkalut, jotka muuttavat jotain, riippumatta tässä tehdyistä valinnoista."
 }

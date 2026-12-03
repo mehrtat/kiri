@@ -2076,5 +2076,17 @@
   "New token": "تۆکنی نوێ",
   "Running while this window is open.": "تا ئەو کاتەی ئەم پەنجەرەیە کراوەیە کار دەکات.",
   "Not running.": "کار ناکات.",
-  "Off.": "ناچالاک."
+  "Off.": "ناچالاک.",
+  "Clients": "کلاینتەکان",
+  "Tools": "ئامرازەکان",
+  "Connection": "پەیوەندی",
+  "Connect": "بیبەستەوە",
+  "Connected": "بەستراوە",
+  "Not connected": "نەبەستراوە",
+  "Not installed": "دامەزراو نییە",
+  "Only reads": "تەنها دەخوێنێتەوە",
+  "Changes things": "شتێک دەگۆڕێت",
+  "Deletes things": "شتێک دەسڕێتەوە",
+  "Connecting adds Piri to the agent's own settings. The agent starts Piri itself, so nothing has to stay open, and it follows the switches under Tools and Connection.": "بەستنەوە Piri دەخاتە ناو ڕێکخستنەکانی خودی ئەجێنتەکە. ئەجێنتەکە خۆی Piri دەست پێدەکات، بۆیە پێویست ناکات هیچ شتێک بکراوە بمێنێتەوە، و شوێن گۆڕەکانی ئامرازەکان و پەیوەندی دەکەوێت.",
+  "Choose the tools an agent can use. Read-only hides every tool that changes something, whatever is chosen here.": "ئەو ئامرازانە هەڵبژێرە کە ئەجێنتێک دەتوانێت بەکاریان بهێنێت. تەنها-خوێندنەوە هەموو ئامرازێک دەشارێتەوە کە شتێک دەگۆڕێت، هەرچییەک لێرە هەڵبژێردرابێت."
 }

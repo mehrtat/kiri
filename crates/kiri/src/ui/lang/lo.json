@@ -2076,5 +2076,17 @@
   "New token": "ໂທເຄັນໃໝ່",
   "Running while this window is open.": "ເຮັດວຽກຕາບໃດທີ່ປ່ອງຢ້ຽມນີ້ຍັງເປີດຢູ່.",
   "Not running.": "ບໍ່ໄດ້ເຮັດວຽກ.",
-  "Off.": "ປິດ."
+  "Off.": "ປິດ.",
+  "Clients": "ລູກຂ່າຍ",
+  "Tools": "ເຄື່ອງມື",
+  "Connection": "ການເຊື່ອມຕໍ່",
+  "Connect": "ເຊື່ອມຕໍ່",
+  "Connected": "ເຊື່ອມຕໍ່ແລ້ວ",
+  "Not connected": "ຍັງບໍ່ເຊື່ອມຕໍ່",
+  "Not installed": "ຍັງບໍ່ໄດ້ຕິດຕັ້ງ",
+  "Only reads": "ອ່ານຢ່າງດຽວ",
+  "Changes things": "ປ່ຽນແປງຂໍ້ມູນ",
+  "Deletes things": "ລຶບຂໍ້ມູນ",
+  "Connecting adds Piri to the agent's own settings. The agent starts Piri itself, so nothing has to stay open, and it follows the switches under Tools and Connection.": "ການເຊື່ອມຕໍ່ຈະເພີ່ມ Piri ໃສ່ການຕັ້ງຄ່າຂອງເອເຈັນເອງ. ເອເຈັນເລີ່ມ Piri ເອງ ຈຶ່ງບໍ່ຕ້ອງເປີດຫຍັງຄ້າງໄວ້ ແລະ ເຮັດຕາມສະວິດໃນ ເຄື່ອງມື ແລະ ການເຊື່ອມຕໍ່.",
+  "Choose the tools an agent can use. Read-only hides every tool that changes something, whatever is chosen here.": "ເລືອກເຄື່ອງມືທີ່ເອເຈັນໃຊ້ໄດ້. ໂໝດອ່ານຢ່າງດຽວຈະເຊື່ອງທຸກເຄື່ອງມືທີ່ປ່ຽນແປງຫຍັງບາງຢ່າງ ບໍ່ວ່າຈະເລືອກຫຍັງໄວ້ບ່ອນນີ້."
 }

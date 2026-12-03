@@ -2076,5 +2076,17 @@
   "New token": "Token baru",
   "Running while this window is open.": "Berjalan selama jendela ini terbuka.",
   "Not running.": "Tidak berjalan.",
-  "Off.": "Mati."
+  "Off.": "Mati.",
+  "Clients": "Klien",
+  "Tools": "Alat",
+  "Connection": "Koneksi",
+  "Connect": "Hubungkan",
+  "Connected": "Terhubung",
+  "Not connected": "Tidak terhubung",
+  "Not installed": "Belum terpasang",
+  "Only reads": "Hanya membaca",
+  "Changes things": "Mengubah sesuatu",
+  "Deletes things": "Menghapus sesuatu",
+  "Connecting adds Piri to the agent's own settings. The agent starts Piri itself, so nothing has to stay open, and it follows the switches under Tools and Connection.": "Menghubungkan menambahkan Piri ke pengaturan agen itu sendiri. Agen menjalankan Piri sendiri, jadi tidak ada yang perlu tetap terbuka, dan ia mengikuti sakelar di Alat dan Koneksi.",
+  "Choose the tools an agent can use. Read-only hides every tool that changes something, whatever is chosen here.": "Pilih alat yang boleh dipakai agen. Hanya-baca menyembunyikan setiap alat yang mengubah sesuatu, apa pun yang dipilih di sini."
 }

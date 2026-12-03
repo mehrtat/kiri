@@ -2076,5 +2076,17 @@
   "New token": "Új token",
   "Running while this window is open.": "Fut, amíg ez az ablak nyitva van.",
   "Not running.": "Nem fut.",
-  "Off.": "Kikapcsolva."
+  "Off.": "Kikapcsolva.",
+  "Clients": "Kliensek",
+  "Tools": "Eszközök",
+  "Connection": "Kapcsolat",
+  "Connect": "Csatlakoztatás",
+  "Connected": "Csatlakoztatva",
+  "Not connected": "Nincs csatlakoztatva",
+  "Not installed": "Nincs telepítve",
+  "Only reads": "Csak olvas",
+  "Changes things": "Módosít dolgokat",
+  "Deletes things": "Töröl dolgokat",
+  "Connecting adds Piri to the agent's own settings. The agent starts Piri itself, so nothing has to stay open, and it follows the switches under Tools and Connection.": "A csatlakoztatás felveszi a Pirit az ügynök saját beállításai közé. Az ügynök maga indítja a Pirit, így semminek sem kell nyitva maradnia, és követi az Eszközök és a Kapcsolat kapcsolóit.",
+  "Choose the tools an agent can use. Read-only hides every tool that changes something, whatever is chosen here.": "Válassza ki, mely eszközöket használhatja egy ügynök. A Csak olvasható minden olyan eszközt elrejt, amely módosít valamit, bármit is választ itt."
 }

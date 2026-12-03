@@ -2076,5 +2076,17 @@
   "New token": "Νέο διακριτικό",
   "Running while this window is open.": "Εκτελείται όσο αυτό το παράθυρο είναι ανοιχτό.",
   "Not running.": "Δεν εκτελείται.",
-  "Off.": "Ανενεργό."
+  "Off.": "Ανενεργό.",
+  "Clients": "Πελάτες",
+  "Tools": "Εργαλεία",
+  "Connection": "Σύνδεση",
+  "Connect": "Σύνδεση",
+  "Connected": "Συνδεδεμένο",
+  "Not connected": "Μη συνδεδεμένο",
+  "Not installed": "Δεν είναι εγκατεστημένο",
+  "Only reads": "Μόνο διαβάζει",
+  "Changes things": "Αλλάζει πράγματα",
+  "Deletes things": "Διαγράφει πράγματα",
+  "Connecting adds Piri to the agent's own settings. The agent starts Piri itself, so nothing has to stay open, and it follows the switches under Tools and Connection.": "Η σύνδεση προσθέτει το Piri στις ρυθμίσεις του πράκτορα. Ο πράκτορας ξεκινά μόνος του το Piri, οπότε τίποτα δεν χρειάζεται να μένει ανοιχτό, και ακολουθεί τους διακόπτες στα Εργαλεία και τη Σύνδεση.",
+  "Choose the tools an agent can use. Read-only hides every tool that changes something, whatever is chosen here.": "Επιλέξτε τα εργαλεία που μπορεί να χρησιμοποιεί ένας πράκτορας. Η Μόνο ανάγνωση κρύβει κάθε εργαλείο που αλλάζει κάτι, ό,τι κι αν επιλεγεί εδώ."
 }

@@ -2076,5 +2076,17 @@
   "New token": "Token nuevo",
   "Running while this window is open.": "Activo mientras esta ventana esté abierta.",
   "Not running.": "No está en marcha.",
-  "Off.": "Desactivado."
+  "Off.": "Desactivado.",
+  "Clients": "Clientes",
+  "Tools": "Herramientas",
+  "Connection": "Conexión",
+  "Connect": "Conectar",
+  "Connected": "Conectado",
+  "Not connected": "Sin conectar",
+  "Not installed": "No instalado",
+  "Only reads": "Solo lee",
+  "Changes things": "Cambia cosas",
+  "Deletes things": "Elimina cosas",
+  "Connecting adds Piri to the agent's own settings. The agent starts Piri itself, so nothing has to stay open, and it follows the switches under Tools and Connection.": "Al conectar, Piri se añade a los ajustes del agente. El agente inicia Piri por sí mismo, así que nada tiene que quedar abierto, y sigue los interruptores de Herramientas y Conexión.",
+  "Choose the tools an agent can use. Read-only hides every tool that changes something, whatever is chosen here.": "Elige las herramientas que un agente puede usar. Solo lectura oculta toda herramienta que cambie algo, sea lo que sea que elijas aquí."
 }

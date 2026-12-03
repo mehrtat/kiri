@@ -2076,5 +2076,17 @@
   "New token": "নতুন টোকেন",
   "Running while this window is open.": "এই উইন্ডো খোলা থাকা পর্যন্ত চলছে।",
   "Not running.": "চলছে না।",
-  "Off.": "বন্ধ।"
+  "Off.": "বন্ধ।",
+  "Clients": "ক্লায়েন্ট",
+  "Tools": "টুল",
+  "Connection": "সংযোগ",
+  "Connect": "সংযুক্ত করুন",
+  "Connected": "সংযুক্ত",
+  "Not connected": "সংযুক্ত নয়",
+  "Not installed": "ইনস্টল করা নেই",
+  "Only reads": "শুধু পড়ে",
+  "Changes things": "কিছু বদলায়",
+  "Deletes things": "কিছু মুছে",
+  "Connecting adds Piri to the agent's own settings. The agent starts Piri itself, so nothing has to stay open, and it follows the switches under Tools and Connection.": "সংযুক্ত করলে Piri এজেন্টের নিজস্ব সেটিংসে যুক্ত হয়। এজেন্ট নিজেই Piri চালু করে, তাই কিছু খুলে রাখতে হয় না, এবং এটি টুল ও সংযোগের সুইচ মেনে চলে।",
+  "Choose the tools an agent can use. Read-only hides every tool that changes something, whatever is chosen here.": "এজেন্ট কোন টুল ব্যবহার করতে পারবে তা বেছে নিন। শুধু-পঠনযোগ্য মোড এখানে যা-ই বাছাই করা হোক, যে টুল কিছু বদলায় সেগুলো লুকিয়ে দেয়।"
 }
