@@ -2062,5 +2062,21 @@
   "Updates in place — no container or Kiri restart needed.": "ອັບເດດຢູ່ກັບທີ່ — ບໍ່ຈຳເປັນຕ້ອງເລີ່ມຄອນເທນເນີ ຫຼື Kiri ໃໝ່.",
   "Newest first": "ໃໝ່ສຸດກ່ອນ",
   "Oldest first": "ເກົ່າສຸດກ່ອນ",
-  "This distro runs the engine.": "WSL distro ນີ້ແລ່ນເອນຈິນ."
+  "This distro runs the engine.": "WSL distro ນີ້ແລ່ນເອນຈິນ.",
+  "MCP server": "ເຊີບເວີ MCP",
+  "Lets a coding agent list, run, inspect and stop containers here, and read their logs, over the Model Context Protocol.": "ໃຫ້ເອເຈັນຂຽນໂຄດລະບຸລາຍການ ແລ່ນ ກວດ ແລະ ຢຸດຄອນເທນເນີທີ່ນີ້ ແລະ ອ່ານບັນທຶກຂອງມັນ ຜ່ານ Model Context Protocol.",
+  "From another computer": "ຈາກຄອມພິວເຕີເຄື່ອງອື່ນ",
+  "Turn on": "ເປີດ",
+  "Read-only": "ອ່ານຢ່າງດຽວ",
+  "The agent can look (lists, inspect, logs) but not run, stop, remove or pull anything.": "ເອເຈັນເບິ່ງໄດ້ (ລາຍການ ການກວດ ບັນທຶກ) ແຕ່ແລ່ນ ຢຸດ ລຶບ ຫຼື ດຶງຫຍັງບໍ່ໄດ້.",
+  "The server answers on {url}.": "ເຊີບເວີຕອບທີ່ {url}.",
+  "Change port": "ປ່ຽນພອດ",
+  "Other computers": "ຄອມພິວເຕີເຄື່ອງອື່ນ",
+  "Listen on every network interface so an agent on another computer can connect. There is no encryption: the token and every answer cross the network in the clear. Prefer an SSH tunnel.": "ຮັບຟັງທຸກອິນເຕີເຟສເຄືອຂ່າຍ ເພື່ອໃຫ້ເອເຈັນຢູ່ຄອມພິວເຕີເຄື່ອງອື່ນເຊື່ອມຕໍ່ໄດ້. ບໍ່ມີການເຂົ້າລະຫັດ: ໂທເຄັນ ແລະ ທຸກຄຳຕອບຜ່ານເຄືອຂ່າຍເປັນຂໍ້ຄວາມທຳມະດາ. ແນະນຳອຸໂມງ SSH.",
+  "Allow other computers": "ອະນຸຍາດຄອມພິວເຕີເຄື່ອງອື່ນ",
+  "Every request must carry it as a bearer token. Anyone who has it can control your containers: keep it private.": "ທຸກຄຳຂໍຕ້ອງແນບໂທເຄັນນີ້ແບບ bearer. ຜູ້ທີ່ມີມັນຄວບຄຸມຄອນເທນເນີຂອງທ່ານໄດ້: ເກັບເປັນຄວາມລັບ.",
+  "New token": "ໂທເຄັນໃໝ່",
+  "Running while this window is open.": "ເຮັດວຽກຕາບໃດທີ່ປ່ອງຢ້ຽມນີ້ຍັງເປີດຢູ່.",
+  "Not running.": "ບໍ່ໄດ້ເຮັດວຽກ.",
+  "Off.": "ປິດ."
 }

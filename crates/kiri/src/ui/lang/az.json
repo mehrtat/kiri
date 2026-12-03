@@ -2062,5 +2062,21 @@
   "Updates in place — no container or Kiri restart needed.": "Yerində yenilənir — konteyneri və ya Kiri-ni yenidən başlatmaq lazım deyil.",
   "Newest first": "Ən yenisi əvvəl",
   "Oldest first": "Ən köhnəsi əvvəl",
-  "This distro runs the engine.": "Bu distributiv mühərriki işlədir."
+  "This distro runs the engine.": "Bu distributiv mühərriki işlədir.",
+  "MCP server": "MCP serveri",
+  "Lets a coding agent list, run, inspect and stop containers here, and read their logs, over the Model Context Protocol.": "Kodlaşdırma agentinə burada konteynerləri siyahıya almağa, işə salmağa, yoxlamağa və dayandırmağa, jurnallarını Model Context Protocol ilə oxumağa imkan verir.",
+  "From another computer": "Başqa kompüterdən",
+  "Turn on": "Aç",
+  "Read-only": "Yalnız oxumaq",
+  "The agent can look (lists, inspect, logs) but not run, stop, remove or pull anything.": "Agent baxa bilər (siyahılar, yoxlama, jurnallar), amma heç nəyi işə sala, dayandıra, silə və ya endirə bilməz.",
+  "The server answers on {url}.": "Server {url} ünvanında cavab verir.",
+  "Change port": "Portu dəyiş",
+  "Other computers": "Digər kompüterlər",
+  "Listen on every network interface so an agent on another computer can connect. There is no encryption: the token and every answer cross the network in the clear. Prefer an SSH tunnel.": "Başqa kompüterdəki agentin qoşulması üçün bütün şəbəkə interfeyslərini dinləyir. Şifrələmə yoxdur: token və hər cavab şəbəkədə açıq mətn kimi keçir. SSH tuneli daha yaxşıdır.",
+  "Allow other computers": "Digər kompüterlərə icazə ver",
+  "Every request must carry it as a bearer token. Anyone who has it can control your containers: keep it private.": "Hər sorğu onu bearer tokeni kimi daşımalıdır. Ona sahib olan konteynerlərinizi idarə edə bilər: gizli saxlayın.",
+  "New token": "Yeni token",
+  "Running while this window is open.": "Bu pəncərə açıq olduqca işləyir.",
+  "Not running.": "İşləmir.",
+  "Off.": "Söndürülüb."
 }

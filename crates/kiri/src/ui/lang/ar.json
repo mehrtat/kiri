@@ -2062,5 +2062,21 @@
   "Updates in place — no container or Kiri restart needed.": "يتحدّث في مكانه — لا حاجة لإعادة تشغيل الحاويات أو Kiri.",
   "Newest first": "الأحدث أولًا",
   "Oldest first": "الأقدم أولًا",
-  "This distro runs the engine.": "تُشغِّل هذه التوزيعة المحرّك."
+  "This distro runs the engine.": "تُشغِّل هذه التوزيعة المحرّك.",
+  "MCP server": "خادم MCP",
+  "Lets a coding agent list, run, inspect and stop containers here, and read their logs, over the Model Context Protocol.": "يتيح لوكيل برمجة أن يسرد الحاويات ويشغّلها ويفحصها ويوقفها هنا ويقرأ سجلاتها عبر Model Context Protocol.",
+  "From another computer": "من حاسوب آخر",
+  "Turn on": "تشغيل",
+  "Read-only": "للقراءة فقط",
+  "The agent can look (lists, inspect, logs) but not run, stop, remove or pull anything.": "يستطيع الوكيل أن ينظر (القوائم والفحص والسجلات) لكنه لا يشغّل شيئًا ولا يوقفه ولا يزيله ولا ينزّله.",
+  "The server answers on {url}.": "يستجيب الخادم على {url}.",
+  "Change port": "تغيير المنفذ",
+  "Other computers": "حواسيب أخرى",
+  "Listen on every network interface so an agent on another computer can connect. There is no encryption: the token and every answer cross the network in the clear. Prefer an SSH tunnel.": "يستمع على كل واجهات الشبكة ليتصل وكيل من حاسوب آخر. لا يوجد تشفير: يمر الرمز وكل ردّ عبر الشبكة نصًا واضحًا. يُفضَّل نفق SSH.",
+  "Allow other computers": "السماح لحواسيب أخرى",
+  "Every request must carry it as a bearer token. Anyone who has it can control your containers: keep it private.": "يجب أن يحمله كل طلب كرمز bearer. من يملكه يستطيع التحكم في حاوياتك: أبقه سريًا.",
+  "New token": "رمز جديد",
+  "Running while this window is open.": "يعمل ما دامت هذه النافذة مفتوحة.",
+  "Not running.": "لا يعمل.",
+  "Off.": "متوقف."
 }

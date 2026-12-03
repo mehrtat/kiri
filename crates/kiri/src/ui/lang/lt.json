@@ -2062,5 +2062,21 @@
   "Updates in place — no container or Kiri restart needed.": "Atnaujinama vietoje — nereikia iš naujo paleisti nei konteinerių, nei Kiri.",
   "Newest first": "Naujausi pirmiau",
   "Oldest first": "Seniausi pirmiau",
-  "This distro runs the engine.": "Ši distribucija vykdo variklį."
+  "This distro runs the engine.": "Ši distribucija vykdo variklį.",
+  "MCP server": "MCP serveris",
+  "Lets a coding agent list, run, inspect and stop containers here, and read their logs, over the Model Context Protocol.": "Leidžia programavimo agentui čia išvardyti, paleisti, tikrinti ir sustabdyti konteinerius bei skaityti jų žurnalus per Model Context Protocol.",
+  "From another computer": "Iš kito kompiuterio",
+  "Turn on": "Įjungti",
+  "Read-only": "Tik skaitymui",
+  "The agent can look (lists, inspect, logs) but not run, stop, remove or pull anything.": "Agentas gali žiūrėti (sąrašai, tikrinimas, žurnalai), bet negali nieko paleisti, sustabdyti, pašalinti ar atsisiųsti.",
+  "The server answers on {url}.": "Serveris atsako adresu {url}.",
+  "Change port": "Keisti prievadą",
+  "Other computers": "Kiti kompiuteriai",
+  "Listen on every network interface so an agent on another computer can connect. There is no encryption: the token and every answer cross the network in the clear. Prefer an SSH tunnel.": "Klausosi visose tinklo sąsajose, kad galėtų prisijungti agentas kitame kompiuteryje. Šifravimo nėra: raktas ir kiekvienas atsakymas tinklu eina aiškiu tekstu. Geriau naudoti SSH tunelį.",
+  "Allow other computers": "Leisti kitus kompiuterius",
+  "Every request must carry it as a bearer token. Anyone who has it can control your containers: keep it private.": "Kiekviena užklausa turi jį nešti kaip bearer raktą. Kas jį turi, gali valdyti jūsų konteinerius: laikykite jį paslaptyje.",
+  "New token": "Naujas raktas",
+  "Running while this window is open.": "Veikia, kol šis langas atidarytas.",
+  "Not running.": "Neveikia.",
+  "Off.": "Išjungta."
 }

@@ -2062,5 +2062,21 @@
   "Updates in place — no container or Kiri restart needed.": "Cập nhật tại chỗ — không cần khởi động lại container hay Kiri.",
   "Newest first": "Mới nhất trước",
   "Oldest first": "Cũ nhất trước",
-  "This distro runs the engine.": "Bản phân phối này chạy engine."
+  "This distro runs the engine.": "Bản phân phối này chạy engine.",
+  "MCP server": "Máy chủ MCP",
+  "Lets a coding agent list, run, inspect and stop containers here, and read their logs, over the Model Context Protocol.": "Cho phép một tác tử lập trình liệt kê, chạy, kiểm tra và dừng container tại đây, cùng đọc nhật ký của chúng, qua Model Context Protocol.",
+  "From another computer": "Từ máy tính khác",
+  "Turn on": "Bật",
+  "Read-only": "Chỉ đọc",
+  "The agent can look (lists, inspect, logs) but not run, stop, remove or pull anything.": "Tác tử có thể xem (danh sách, kiểm tra, nhật ký) nhưng không thể chạy, dừng, xóa hay tải gì.",
+  "The server answers on {url}.": "Máy chủ trả lời tại {url}.",
+  "Change port": "Đổi cổng",
+  "Other computers": "Máy tính khác",
+  "Listen on every network interface so an agent on another computer can connect. There is no encryption: the token and every answer cross the network in the clear. Prefer an SSH tunnel.": "Lắng nghe trên mọi giao diện mạng để tác tử ở máy tính khác kết nối được. Không có mã hóa: token và mọi phản hồi đi qua mạng dưới dạng văn bản thường. Nên dùng đường hầm SSH.",
+  "Allow other computers": "Cho phép máy tính khác",
+  "Every request must carry it as a bearer token. Anyone who has it can control your containers: keep it private.": "Mỗi yêu cầu phải mang nó dưới dạng token bearer. Ai có nó đều điều khiển được container của bạn: hãy giữ kín.",
+  "New token": "Token mới",
+  "Running while this window is open.": "Chạy khi cửa sổ này còn mở.",
+  "Not running.": "Không chạy.",
+  "Off.": "Tắt."
 }
