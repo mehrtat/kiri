@@ -2062,5 +2062,21 @@
   "Updates in place — no container or Piri restart needed.": "در جا به‌روزرسانی می‌شود — نیازی به راه‌اندازی مجدد کانتینرها یا Piri نیست.",
   "Newest first": "جدیدترین اول",
   "Oldest first": "قدیمی‌ترین اول",
-  "This distro runs the engine.": "این توزیع موتور را اجرا می‌کند."
+  "This distro runs the engine.": "این توزیع موتور را اجرا می‌کند.",
+  "MCP server": "سرور MCP",
+  "Lets a coding agent list, run, inspect and stop containers here, and read their logs, over the Model Context Protocol.": "به یک عامل کدنویسی اجازه می‌دهد کانتینرها را اینجا فهرست کند، اجرا کند، بررسی کند و متوقف کند و لاگ‌هایشان را از طریق Model Context Protocol بخواند.",
+  "From another computer": "از رایانه‌ی دیگر",
+  "Turn on": "روشن کردن",
+  "Read-only": "فقط‌خواندنی",
+  "The agent can look (lists, inspect, logs) but not run, stop, remove or pull anything.": "عامل می‌تواند ببیند (فهرست‌ها، بررسی، لاگ‌ها) ولی چیزی را اجرا، متوقف، حذف یا دریافت نمی‌کند.",
+  "The server answers on {url}.": "سرور در {url} پاسخ می‌دهد.",
+  "Change port": "تغییر پورت",
+  "Other computers": "رایانه‌های دیگر",
+  "Listen on every network interface so an agent on another computer can connect. There is no encryption: the token and every answer cross the network in the clear. Prefer an SSH tunnel.": "روی همه‌ی رابط‌های شبکه گوش می‌دهد تا عامل روی رایانه‌ی دیگر بتواند وصل شود. رمزنگاری وجود ندارد: توکن و هر پاسخ در شبکه به‌صورت متن ساده می‌گذرد. تونل SSH بهتر است.",
+  "Allow other computers": "اجازه به رایانه‌های دیگر",
+  "Every request must carry it as a bearer token. Anyone who has it can control your containers: keep it private.": "هر درخواست باید آن را به‌عنوان توکن bearer همراه داشته باشد. هر کس آن را داشته باشد می‌تواند کانتینرهای شما را کنترل کند: آن را محرمانه نگه دارید.",
+  "New token": "توکن جدید",
+  "Running while this window is open.": "تا وقتی این پنجره باز است در حال اجراست.",
+  "Not running.": "در حال اجرا نیست.",
+  "Off.": "خاموش."
 }

@@ -2062,5 +2062,21 @@
   "Updates in place — no container or Piri restart needed.": "อัปเดตในที่เดิม — ไม่ต้องรีสตาร์ทคอนเทนเนอร์หรือ Piri",
   "Newest first": "ใหม่สุดก่อน",
   "Oldest first": "เก่าสุดก่อน",
-  "This distro runs the engine.": "ดิสโทรนี้รันเอนจิน"
+  "This distro runs the engine.": "ดิสโทรนี้รันเอนจิน",
+  "MCP server": "เซิร์ฟเวอร์ MCP",
+  "Lets a coding agent list, run, inspect and stop containers here, and read their logs, over the Model Context Protocol.": "ให้เอเจนต์เขียนโค้ดแสดงรายการ รัน ตรวจสอบ และหยุดคอนเทนเนอร์ที่นี่ รวมถึงอ่านล็อกของคอนเทนเนอร์ ผ่าน Model Context Protocol",
+  "From another computer": "จากคอมพิวเตอร์เครื่องอื่น",
+  "Turn on": "เปิด",
+  "Read-only": "อ่านอย่างเดียว",
+  "The agent can look (lists, inspect, logs) but not run, stop, remove or pull anything.": "เอเจนต์ดูได้ (รายการ การตรวจสอบ ล็อก) แต่รัน หยุด ลบ หรือดึงอะไรไม่ได้",
+  "The server answers on {url}.": "เซิร์ฟเวอร์ตอบที่ {url}",
+  "Change port": "เปลี่ยนพอร์ต",
+  "Other computers": "คอมพิวเตอร์เครื่องอื่น",
+  "Listen on every network interface so an agent on another computer can connect. There is no encryption: the token and every answer cross the network in the clear. Prefer an SSH tunnel.": "รับฟังทุกอินเทอร์เฟซเครือข่าย เพื่อให้เอเจนต์บนคอมพิวเตอร์เครื่องอื่นเชื่อมต่อได้ ไม่มีการเข้ารหัส: โทเคนและทุกคำตอบผ่านเครือข่ายเป็นข้อความธรรมดา ควรใช้อุโมงค์ SSH",
+  "Allow other computers": "อนุญาตคอมพิวเตอร์เครื่องอื่น",
+  "Every request must carry it as a bearer token. Anyone who has it can control your containers: keep it private.": "ทุกคำขอต้องแนบโทเคนนี้แบบ bearer ผู้ที่มีโทเคนควบคุมคอนเทนเนอร์ของคุณได้ โปรดเก็บเป็นความลับ",
+  "New token": "โทเคนใหม่",
+  "Running while this window is open.": "ทำงานตราบที่หน้าต่างนี้ยังเปิดอยู่",
+  "Not running.": "ไม่ได้ทำงาน",
+  "Off.": "ปิด"
 }

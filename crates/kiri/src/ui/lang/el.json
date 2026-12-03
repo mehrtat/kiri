@@ -2062,5 +2062,21 @@
   "Updates in place — no container or Piri restart needed.": "Ενημερώνεται επιτόπου — δεν απαιτείται επανεκκίνηση κοντέινερ ή Piri.",
   "Newest first": "Νεότερα πρώτα",
   "Oldest first": "Παλαιότερα πρώτα",
-  "This distro runs the engine.": "Αυτή η διανομή εκτελεί τη μηχανή."
+  "This distro runs the engine.": "Αυτή η διανομή εκτελεί τη μηχανή.",
+  "MCP server": "Διακομιστής MCP",
+  "Lets a coding agent list, run, inspect and stop containers here, and read their logs, over the Model Context Protocol.": "Επιτρέπει σε έναν πράκτορα κώδικα να απαριθμεί, να ξεκινά, να επιθεωρεί και να σταματά κοντέινερ εδώ και να διαβάζει τα αρχεία καταγραφής τους, μέσω του Model Context Protocol.",
+  "From another computer": "Από άλλον υπολογιστή",
+  "Turn on": "Ενεργοποίηση",
+  "Read-only": "Μόνο ανάγνωση",
+  "The agent can look (lists, inspect, logs) but not run, stop, remove or pull anything.": "Ο πράκτορας μπορεί να βλέπει (λίστες, επιθεώρηση, αρχεία καταγραφής) αλλά όχι να ξεκινά, να σταματά, να αφαιρεί ή να κατεβάζει τίποτα.",
+  "The server answers on {url}.": "Ο διακομιστής απαντά στο {url}.",
+  "Change port": "Αλλαγή θύρας",
+  "Other computers": "Άλλοι υπολογιστές",
+  "Listen on every network interface so an agent on another computer can connect. There is no encryption: the token and every answer cross the network in the clear. Prefer an SSH tunnel.": "Ακούει σε όλες τις διεπαφές δικτύου ώστε να συνδέεται πράκτορας από άλλον υπολογιστή. Δεν υπάρχει κρυπτογράφηση: το διακριτικό και κάθε απάντηση ταξιδεύουν ως απλό κείμενο. Προτιμήστε σήραγγα SSH.",
+  "Allow other computers": "Να επιτρέπονται άλλοι υπολογιστές",
+  "Every request must carry it as a bearer token. Anyone who has it can control your containers: keep it private.": "Κάθε αίτημα πρέπει να το φέρει ως διακριτικό bearer. Όποιος το έχει ελέγχει τα κοντέινερ σας: κρατήστε το ιδιωτικό.",
+  "New token": "Νέο διακριτικό",
+  "Running while this window is open.": "Εκτελείται όσο αυτό το παράθυρο είναι ανοιχτό.",
+  "Not running.": "Δεν εκτελείται.",
+  "Off.": "Ανενεργό."
 }

@@ -2062,5 +2062,21 @@
   "Updates in place — no container or Piri restart needed.": "Atualiza no local — sem reiniciar contêineres nem o Piri.",
   "Newest first": "Mais recentes primeiro",
   "Oldest first": "Mais antigos primeiro",
-  "This distro runs the engine.": "Esta distribuição executa a engine."
+  "This distro runs the engine.": "Esta distribuição executa a engine.",
+  "MCP server": "Servidor MCP",
+  "Lets a coding agent list, run, inspect and stop containers here, and read their logs, over the Model Context Protocol.": "Permite que um agente de código liste, execute, inspecione e pare contêineres aqui e leia seus logs, pelo Model Context Protocol.",
+  "From another computer": "De outro computador",
+  "Turn on": "Ativar",
+  "Read-only": "Somente leitura",
+  "The agent can look (lists, inspect, logs) but not run, stop, remove or pull anything.": "O agente pode olhar (listas, inspeção, logs), mas não executar, parar, remover nem baixar nada.",
+  "The server answers on {url}.": "O servidor responde em {url}.",
+  "Change port": "Alterar porta",
+  "Other computers": "Outros computadores",
+  "Listen on every network interface so an agent on another computer can connect. There is no encryption: the token and every answer cross the network in the clear. Prefer an SSH tunnel.": "Escuta em todas as interfaces de rede para que um agente em outro computador possa se conectar. Não há criptografia: o token e cada resposta trafegam em texto claro. Prefira um túnel SSH.",
+  "Allow other computers": "Permitir outros computadores",
+  "Every request must carry it as a bearer token. Anyone who has it can control your containers: keep it private.": "Toda requisição deve enviá-lo como token bearer. Quem o tiver pode controlar seus contêineres: mantenha-o privado.",
+  "New token": "Novo token",
+  "Running while this window is open.": "Ativo enquanto esta janela estiver aberta.",
+  "Not running.": "Não está em execução.",
+  "Off.": "Desativado."
 }

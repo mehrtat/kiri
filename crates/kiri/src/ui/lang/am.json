@@ -2062,5 +2062,21 @@
   "Updates in place — no container or Piri restart needed.": "በቦታው ይዘምናል — ኮንቴይነር ወይም Piri ዳግም ማስጀመር አያስፈልግም።",
   "Newest first": "አዲሱ መጀመሪያ",
   "Oldest first": "የቆየው መጀመሪያ",
-  "This distro runs the engine.": "ይህ ስርጭት ሞተሩን ያስኬዳል።"
+  "This distro runs the engine.": "ይህ ስርጭት ሞተሩን ያስኬዳል።",
+  "MCP server": "MCP አገልጋይ",
+  "Lets a coding agent list, run, inspect and stop containers here, and read their logs, over the Model Context Protocol.": "የኮዲንግ ወኪል እዚህ ኮንቴይነሮችን እንዲዘረዝር፣ እንዲያስኬድ፣ እንዲፈትሽ እና እንዲያቆም እንዲሁም ምዝግብ ማስታወሻዎቻቸውን በModel Context Protocol እንዲያነብ ያስችላል።",
+  "From another computer": "ከሌላ ኮምፒውተር",
+  "Turn on": "አብራ",
+  "Read-only": "ለማንበብ ብቻ",
+  "The agent can look (lists, inspect, logs) but not run, stop, remove or pull anything.": "ወኪሉ ማየት ይችላል (ዝርዝሮች፣ ምርመራ፣ ምዝግብ ማስታወሻዎች) ነገር ግን ምንም ማስኬድ፣ ማቆም፣ ማስወገድ ወይም ማውረድ አይችልም።",
+  "The server answers on {url}.": "አገልጋዩ በ{url} ይመልሳል።",
+  "Change port": "ወደብ ቀይር",
+  "Other computers": "ሌሎች ኮምፒውተሮች",
+  "Listen on every network interface so an agent on another computer can connect. There is no encryption: the token and every answer cross the network in the clear. Prefer an SSH tunnel.": "በሌላ ኮምፒውተር ያለ ወኪል እንዲገናኝ በሁሉም የኔትወርክ በይነገጾች ላይ ያዳምጣል። ምስጠራ የለም፦ ቶክኑ እና እያንዳንዱ መልስ በኔትወርኩ በግልጽ ጽሑፍ ይሄዳል። የSSH ዋሻ ይሻላል።",
+  "Allow other computers": "ሌሎች ኮምፒውተሮችን ፍቀድ",
+  "Every request must carry it as a bearer token. Anyone who has it can control your containers: keep it private.": "እያንዳንዱ ጥያቄ እንደ bearer ቶክን ሊሸከመው ይገባል። ያለው ሰው ኮንቴይነሮችዎን መቆጣጠር ይችላል፦ በሚስጥር ያቆዩት።",
+  "New token": "አዲስ ቶክን",
+  "Running while this window is open.": "ይህ መስኮት ክፍት እስከሆነ ድረስ ይሰራል።",
+  "Not running.": "እየሰራ አይደለም።",
+  "Off.": "ጠፍቷል።"
 }

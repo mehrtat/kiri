@@ -3106,6 +3106,20 @@ fn handle_with(
             std::thread::spawn(move || registry_config(Some(body)));
             Ok(())
         }
+        // Settings → MCP: the server for coding agents this window hosts.
+        "mcp" => {
+            std::thread::spawn(|| emit(crate::mcp::status().to_string()));
+            Ok(())
+        }
+        "setmcp" => {
+            let body = msg.value;
+            std::thread::spawn(move || emit(crate::mcp::apply(&body).to_string()));
+            Ok(())
+        }
+        "resetmcptoken" => {
+            std::thread::spawn(|| emit(crate::mcp::reset_token().to_string()));
+            Ok(())
+        }
         // Settings → Domains: the routers' ports.
         "routerports" => {
             std::thread::spawn(|| router_ports(None));

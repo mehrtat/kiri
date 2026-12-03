@@ -2062,5 +2062,21 @@
   "Updates in place — no container or Piri restart needed.": "Aktualizuje se na místě — není třeba restartovat kontejnery ani Piri.",
   "Newest first": "Od nejnovějších",
   "Oldest first": "Od nejstarších",
-  "This distro runs the engine.": "Tato distribuce provozuje engine."
+  "This distro runs the engine.": "Tato distribuce provozuje engine.",
+  "MCP server": "Server MCP",
+  "Lets a coding agent list, run, inspect and stop containers here, and read their logs, over the Model Context Protocol.": "Umožňuje programovacímu agentovi zde vypisovat, spouštět, kontrolovat a zastavovat kontejnery a číst jejich logy přes Model Context Protocol.",
+  "From another computer": "Z jiného počítače",
+  "Turn on": "Zapnout",
+  "Read-only": "Jen pro čtení",
+  "The agent can look (lists, inspect, logs) but not run, stop, remove or pull anything.": "Agent se může dívat (seznamy, inspekce, logy), ale nic nespustí, nezastaví, neodstraní ani nestáhne.",
+  "The server answers on {url}.": "Server odpovídá na {url}.",
+  "Change port": "Změnit port",
+  "Other computers": "Jiné počítače",
+  "Listen on every network interface so an agent on another computer can connect. There is no encryption: the token and every answer cross the network in the clear. Prefer an SSH tunnel.": "Naslouchá na všech síťových rozhraních, aby se mohl připojit agent z jiného počítače. Není tu šifrování: token i každá odpověď jdou sítí jako prostý text. Raději použijte SSH tunel.",
+  "Allow other computers": "Povolit jiné počítače",
+  "Every request must carry it as a bearer token. Anyone who has it can control your containers: keep it private.": "Každý požadavek ho musí nést jako token bearer. Kdo ho má, může ovládat vaše kontejnery: držte ho v tajnosti.",
+  "New token": "Nový token",
+  "Running while this window is open.": "Běží, dokud je toto okno otevřené.",
+  "Not running.": "Neběží.",
+  "Off.": "Vypnuto."
 }

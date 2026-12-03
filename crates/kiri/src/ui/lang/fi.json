@@ -2062,5 +2062,21 @@
   "Updates in place — no container or Piri restart needed.": "Päivittyy suoraan — kontteja tai Kiriä ei tarvitse käynnistää uudelleen.",
   "Newest first": "Uusin ensin",
   "Oldest first": "Vanhin ensin",
-  "This distro runs the engine.": "Tämä jakelu ajaa moottoria."
+  "This distro runs the engine.": "Tämä jakelu ajaa moottoria.",
+  "MCP server": "MCP-palvelin",
+  "Lets a coding agent list, run, inspect and stop containers here, and read their logs, over the Model Context Protocol.": "Antaa koodausagentin listata, käynnistää, tutkia ja pysäyttää konteja täällä sekä lukea niiden lokeja Model Context Protocolin kautta.",
+  "From another computer": "Toiselta tietokoneelta",
+  "Turn on": "Ota käyttöön",
+  "Read-only": "Vain luku",
+  "The agent can look (lists, inspect, logs) but not run, stop, remove or pull anything.": "Agentti voi katsoa (luettelot, tarkastus, lokit), mutta ei käynnistää, pysäyttää, poistaa tai noutaa mitään.",
+  "The server answers on {url}.": "Palvelin vastaa osoitteessa {url}.",
+  "Change port": "Vaihda portti",
+  "Other computers": "Muut tietokoneet",
+  "Listen on every network interface so an agent on another computer can connect. There is no encryption: the token and every answer cross the network in the clear. Prefer an SSH tunnel.": "Kuuntelee kaikissa verkkoliitännöissä, jotta toisen tietokoneen agentti voi yhdistää. Salausta ei ole: tunnus ja jokainen vastaus kulkevat verkossa selkotekstinä. SSH-tunneli on parempi.",
+  "Allow other computers": "Salli muut tietokoneet",
+  "Every request must carry it as a bearer token. Anyone who has it can control your containers: keep it private.": "Jokaisen pyynnön on kuljetettava se bearer-tunnuksena. Sen haltija voi hallita konttejasi: pidä se yksityisenä.",
+  "New token": "Uusi tunnus",
+  "Running while this window is open.": "Käynnissä, kun tämä ikkuna on auki.",
+  "Not running.": "Ei käynnissä.",
+  "Off.": "Pois."
 }

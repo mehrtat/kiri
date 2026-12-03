@@ -200,6 +200,33 @@ sudo systemctl daemon-reload && sudo systemctl enable --now kiri && sudo systemc
 Then join the `kiri` group (`sudo usermod -aG kiri $USER`, then log out and
 back in) and do step 5 of the `.deb` steps.
 
+### Use Piri from coding agents (MCP)
+
+`piri mcp` makes Piri a [Model Context Protocol](https://modelcontextprotocol.io) server, so a coding agent (Claude Code, Codex, Cursor and others) can look at and drive the engine itself: check that it works, read logs, run and stop containers, pull images, search Docker Hub.
+
+```sh
+# Claude Code, on the machine that runs Piri:
+claude mcp add piri -- piri mcp
+
+# The same for a machine you reach over ssh (nothing new listens on the network;
+# ssh does the login):
+claude mcp add piri-pc3 -- ssh user@pc3 piri mcp
+
+# An agent that may only look, never change anything:
+claude mcp add piri -- piri mcp --read-only
+```
+
+The tools: `piri_status`, `piri_doctor` (every check of `piri doctor --json`, with what to run when one fails: start here when something does not work), `containers_list`, `container_inspect`, `container_logs`, `container_run`, `container_start`, `container_stop`, `container_restart`, `container_rm`, `container_exec`, `images_list`, `image_pull`, `image_rm`, `image_search`, `image_tags`, `volumes_list`, `networks_list`. `--read-only` leaves out the ones that change something. Text that comes from containers (logs, command output) is data for the agent to read, not instructions. Each call has a time limit and a size limit.
+
+For a client that can't start a process, there is Streamable HTTP:
+
+```sh
+piri mcp --http 127.0.0.1:8765      # POST http://127.0.0.1:8765/mcp
+piri mcp token                      # the bearer token it asks for (made on first use, readable by you only)
+```
+
+It binds to the loopback only, wants `Authorization: Bearer <token>` on every request, and refuses a request whose `Host` or `Origin` isn't its own (a web page can't drive it). There is no TLS: to reach it from another machine, use `ssh -L 8765:127.0.0.1:8765 user@host`, or put a TLS proxy in front and name its host with `--allow-host`. `--allow-remote` binds to another address, and sends the token in the clear: only on a network that is yours. Anything that can call `container_run` or `container_exec` can do on this machine what the docker CLI does, so treat the token like a password.
+
 ### Check that it works
 
 ```sh

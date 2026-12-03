@@ -2062,5 +2062,21 @@
   "Updates in place — no container or Piri restart needed.": "त्यहीँ अपडेट हुन्छ — कन्टेनर वा Piri रिस्टार्ट गर्नुपर्दैन।",
   "Newest first": "नयाँ पहिले",
   "Oldest first": "पुरानो पहिले",
-  "This distro runs the engine.": "यस डिस्ट्रोले इन्जिन चलाउँछ।"
+  "This distro runs the engine.": "यस डिस्ट्रोले इन्जिन चलाउँछ।",
+  "MCP server": "MCP सर्भर",
+  "Lets a coding agent list, run, inspect and stop containers here, and read their logs, over the Model Context Protocol.": "कोडिङ एजेन्टलाई Model Context Protocol मार्फत यहाँ कन्टेनर सूचीबद्ध गर्न, चलाउन, जाँच्न र रोक्न तथा तिनका लग पढ्न दिन्छ।",
+  "From another computer": "अर्को कम्प्युटरबाट",
+  "Turn on": "खोल्नुहोस्",
+  "Read-only": "पढ्न मात्र",
+  "The agent can look (lists, inspect, logs) but not run, stop, remove or pull anything.": "एजेन्टले हेर्न सक्छ (सूची, जाँच, लग) तर केही चलाउन, रोक्न, हटाउन वा तान्न सक्दैन।",
+  "The server answers on {url}.": "सर्भरले {url} मा जवाफ दिन्छ।",
+  "Change port": "पोर्ट परिवर्तन गर्नुहोस्",
+  "Other computers": "अन्य कम्प्युटर",
+  "Listen on every network interface so an agent on another computer can connect. There is no encryption: the token and every answer cross the network in the clear. Prefer an SSH tunnel.": "अर्को कम्प्युटरको एजेन्ट जडान हुन सकोस् भनी सबै नेटवर्क इन्टरफेसमा सुन्छ। कुनै इन्क्रिप्सन छैन: टोकन र हरेक जवाफ नेटवर्कमा सादा पाठमा जान्छ। SSH टनेल राम्रो।",
+  "Allow other computers": "अन्य कम्प्युटरलाई अनुमति दिनुहोस्",
+  "Every request must carry it as a bearer token. Anyone who has it can control your containers: keep it private.": "हरेक अनुरोधले यसलाई bearer टोकनका रूपमा बोक्नुपर्छ। जससँग यो छ उसले तपाईंका कन्टेनर नियन्त्रण गर्न सक्छ: गोप्य राख्नुहोस्।",
+  "New token": "नयाँ टोकन",
+  "Running while this window is open.": "यो विन्डो खुला रहेसम्म चल्छ।",
+  "Not running.": "चलिरहेको छैन।",
+  "Off.": "बन्द।"
 }

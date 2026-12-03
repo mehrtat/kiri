@@ -2062,5 +2062,21 @@
   "Updates in place — no container or Piri restart needed.": "لە شوێنی خۆی نوێ دەبێتەوە — پێویست بە دەستپێکردنەوەی کۆنتەینەر یان Piri ناکات.",
   "Newest first": "نوێترین سەرەتا",
   "Oldest first": "کۆنترین سەرەتا",
-  "This distro runs the engine.": "ئەم دابەشکراوە بزوێنەرەکە بەڕێوەدەبات."
+  "This distro runs the engine.": "ئەم دابەشکراوە بزوێنەرەکە بەڕێوەدەبات.",
+  "MCP server": "سێرڤەری MCP",
+  "Lets a coding agent list, run, inspect and stop containers here, and read their logs, over the Model Context Protocol.": "ڕێگە دەدات بە ئەیجێنتی کۆدکردن لێرە کۆنتەینەرەکان لیست بکات، ڕایبگرێت، بپشکنێت و بیوەستێنێت و لۆگەکانیان بخوێنێتەوە لە ڕێگەی Model Context Protocol.",
+  "From another computer": "لە کۆمپیوتەرێکی تر",
+  "Turn on": "هەڵیبکە",
+  "Read-only": "تەنها خوێندنەوە",
+  "The agent can look (lists, inspect, logs) but not run, stop, remove or pull anything.": "ئەیجێنتەکە دەتوانێت ببینێت (لیستەکان، پشکنین، لۆگەکان) بەڵام ناتوانێت هیچ شتێک ڕابگرێت، بیوەستێنێت، بسڕێتەوە یان دابەزێنێت.",
+  "The server answers on {url}.": "سێرڤەر وەڵام دەداتەوە لە {url}.",
+  "Change port": "گۆڕینی پۆرت",
+  "Other computers": "کۆمپیوتەرەکانی تر",
+  "Listen on every network interface so an agent on another computer can connect. There is no encryption: the token and every answer cross the network in the clear. Prefer an SSH tunnel.": "لە هەموو ڕووکارەکانی تۆڕ گوێ دەگرێت بۆ ئەوەی ئەیجێنتێک لە کۆمپیوتەرێکی تر پەیوەندی بکات. ڕەمزکردن نییە: تۆکن و هەموو وەڵامێک وەک تێکستی ئاسایی بە تۆڕدا تێدەپەڕن. تونێلی SSH باشترە.",
+  "Allow other computers": "ڕێگە بە کۆمپیوتەرەکانی تر بدە",
+  "Every request must carry it as a bearer token. Anyone who has it can control your containers: keep it private.": "هەموو داواکارییەک دەبێت وەک تۆکنی bearer هەڵیبگرێت. هەرکەسێک هەیبێت دەتوانێت کۆنتەینەرەکانت کۆنتڕۆڵ بکات: نهێنی بیهێڵەرەوە.",
+  "New token": "تۆکنی نوێ",
+  "Running while this window is open.": "تا ئەو کاتەی ئەم پەنجەرەیە کراوەیە کار دەکات.",
+  "Not running.": "کار ناکات.",
+  "Off.": "ناچالاک."
 }

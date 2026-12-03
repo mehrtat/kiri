@@ -2062,5 +2062,21 @@
   "Updates in place — no container or Piri restart needed.": "その場で更新 — コンテナや Piri の再起動は不要です。",
   "Newest first": "新しい順",
   "Oldest first": "古い順",
-  "This distro runs the engine.": "このディストリビューションでエンジンが動作しています。"
+  "This distro runs the engine.": "このディストリビューションでエンジンが動作しています。",
+  "MCP server": "MCP サーバー",
+  "Lets a coding agent list, run, inspect and stop containers here, and read their logs, over the Model Context Protocol.": "コーディングエージェントが、Model Context Protocol を通じて、ここでコンテナーの一覧表示・実行・検査・停止とログの読み取りをできるようにします。",
+  "From another computer": "別のコンピューターから",
+  "Turn on": "オンにする",
+  "Read-only": "読み取り専用",
+  "The agent can look (lists, inspect, logs) but not run, stop, remove or pull anything.": "エージェントは見ること（一覧、検査、ログ）はできますが、実行・停止・削除・取得はできません。",
+  "The server answers on {url}.": "サーバーは {url} で応答します。",
+  "Change port": "ポートを変更",
+  "Other computers": "他のコンピューター",
+  "Listen on every network interface so an agent on another computer can connect. There is no encryption: the token and every answer cross the network in the clear. Prefer an SSH tunnel.": "別のコンピューター上のエージェントが接続できるよう、すべてのネットワークインターフェースで待ち受けます。暗号化はなく、トークンとすべての応答が平文でネットワークを流れます。SSH トンネルをお勧めします。",
+  "Allow other computers": "他のコンピューターを許可",
+  "Every request must carry it as a bearer token. Anyone who has it can control your containers: keep it private.": "すべてのリクエストは bearer トークンとしてこれを送る必要があります。持っている人はコンテナーを操作できます。公開しないでください。",
+  "New token": "新しいトークン",
+  "Running while this window is open.": "このウィンドウが開いている間、動作します。",
+  "Not running.": "動作していません。",
+  "Off.": "オフ。"
 }

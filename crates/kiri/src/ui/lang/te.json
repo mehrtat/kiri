@@ -2062,5 +2062,21 @@
   "Updates in place — no container or Piri restart needed.": "అక్కడికక్కడే అప్‌డేట్ అవుతుంది — కంటైనర్‌లు లేదా Piri రీస్టార్ట్ అవసరం లేదు.",
   "Newest first": "సరికొత్తవి ముందు",
   "Oldest first": "పాతవి ముందు",
-  "This distro runs the engine.": "ఈ డిస్ట్రో ఇంజిన్‌ను రన్ చేస్తుంది."
+  "This distro runs the engine.": "ఈ డిస్ట్రో ఇంజిన్‌ను రన్ చేస్తుంది.",
+  "MCP server": "MCP సర్వర్",
+  "Lets a coding agent list, run, inspect and stop containers here, and read their logs, over the Model Context Protocol.": "కోడింగ్ ఏజెంట్ ఇక్కడ కంటైనర్లను జాబితా చేయడానికి, నడపడానికి, తనిఖీ చేయడానికి, ఆపడానికి మరియు వాటి లాగ్‌లను Model Context Protocol ద్వారా చదవడానికి అనుమతిస్తుంది.",
+  "From another computer": "మరొక కంప్యూటర్ నుండి",
+  "Turn on": "ఆన్ చేయండి",
+  "Read-only": "చదవడానికి మాత్రమే",
+  "The agent can look (lists, inspect, logs) but not run, stop, remove or pull anything.": "ఏజెంట్ చూడగలదు (జాబితాలు, తనిఖీ, లాగ్‌లు) కానీ ఏదీ నడపలేదు, ఆపలేదు, తొలగించలేదు, లాగలేదు.",
+  "The server answers on {url}.": "సర్వర్ {url} వద్ద సమాధానం ఇస్తుంది.",
+  "Change port": "పోర్ట్ మార్చండి",
+  "Other computers": "ఇతర కంప్యూటర్లు",
+  "Listen on every network interface so an agent on another computer can connect. There is no encryption: the token and every answer cross the network in the clear. Prefer an SSH tunnel.": "మరొక కంప్యూటర్‌లోని ఏజెంట్ కనెక్ట్ కావడానికి అన్ని నెట్‌వర్క్ ఇంటర్‌ఫేస్‌లలో వింటుంది. ఎన్‌క్రిప్షన్ లేదు: టోకెన్ మరియు ప్రతి సమాధానం నెట్‌వర్క్‌లో సాదా వచనంగా వెళ్తాయి. SSH టన్నెల్ మంచిది.",
+  "Allow other computers": "ఇతర కంప్యూటర్లను అనుమతించండి",
+  "Every request must carry it as a bearer token. Anyone who has it can control your containers: keep it private.": "ప్రతి అభ్యర్థన దీనిని bearer టోకెన్‌గా మోయాలి. ఇది ఉన్నవారు మీ కంటైనర్లను నియంత్రించగలరు: రహస్యంగా ఉంచండి.",
+  "New token": "కొత్త టోకెన్",
+  "Running while this window is open.": "ఈ విండో తెరిచి ఉన్నంత వరకు నడుస్తుంది.",
+  "Not running.": "నడవడం లేదు.",
+  "Off.": "ఆఫ్."
 }

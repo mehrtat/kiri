@@ -2062,5 +2062,21 @@
   "Updates in place — no container or Piri restart needed.": "Թարմացվում է տեղում — կոնտեյներների կամ Piri-ի վերագործարկում պետք չէ։",
   "Newest first": "Նորերը՝ սկզբում",
   "Oldest first": "Հները՝ սկզբում",
-  "This distro runs the engine.": "Այս բաշխումն աշխատեցնում է շարժիչը։"
+  "This distro runs the engine.": "Այս բաշխումն աշխատեցնում է շարժիչը։",
+  "MCP server": "MCP սերվեր",
+  "Lets a coding agent list, run, inspect and stop containers here, and read their logs, over the Model Context Protocol.": "Թույլ է տալիս կոդավորման գործակալին այստեղ թվարկել, գործարկել, ստուգել և կանգնեցնել կոնտեյներներ և կարդալ դրանց մատյանները Model Context Protocol-ի միջոցով։",
+  "From another computer": "Այլ համակարգչից",
+  "Turn on": "Միացնել",
+  "Read-only": "Միայն կարդալու",
+  "The agent can look (lists, inspect, logs) but not run, stop, remove or pull anything.": "Գործակալը կարող է դիտել (ցուցակներ, ստուգում, մատյաններ), բայց ոչինչ չի կարող գործարկել, կանգնեցնել, հեռացնել կամ ներբեռնել։",
+  "The server answers on {url}.": "Սերվերը պատասխանում է {url} հասցեով։",
+  "Change port": "Փոխել պորտը",
+  "Other computers": "Այլ համակարգիչներ",
+  "Listen on every network interface so an agent on another computer can connect. There is no encryption: the token and every answer cross the network in the clear. Prefer an SSH tunnel.": "Լսում է բոլոր ցանցային ինտերֆեյսներով, որպեսզի այլ համակարգչի գործակալը կարողանա միանալ։ Գաղտնագրում չկա․ թոքենը և յուրաքանչյուր պատասխան անցնում են ցանցով բաց տեքստով։ Ավելի լավ է SSH թունելը։",
+  "Allow other computers": "Թույլատրել այլ համակարգիչներ",
+  "Every request must carry it as a bearer token. Anyone who has it can control your containers: keep it private.": "Յուրաքանչյուր հարցում պետք է այն կրի որպես bearer թոքեն։ Ով այն ունի, կարող է կառավարել ձեր կոնտեյներները․ պահեք գաղտնի։",
+  "New token": "Նոր թոքեն",
+  "Running while this window is open.": "Աշխատում է, քանի դեռ այս պատուհանը բաց է։",
+  "Not running.": "Չի աշխատում։",
+  "Off.": "Անջատված է։"
 }
