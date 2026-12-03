@@ -12,7 +12,7 @@ const EXACT: [&str; 14] = [
     "https://runkiri.com",
     "https://runkiri.com/releases/",
     // This fork's releases: where its window sends a Linux update.
-    "https://github.com/mehrtat/kiri/releases/latest",
+    "https://github.com/mehrtat/piri/releases/latest",
     "https://runkiri.com/share/notice",
     "https://canestack.com",
     "https://kiri.canestack.com",
@@ -122,7 +122,7 @@ mod tests {
             "https://docs.docker.com/go/dockerfile/rule/from-as-casing/",
             "https://runkiri.com",
             "https://runkiri.com/releases/",
-            "https://github.com/mehrtat/kiri/releases/latest",
+            "https://github.com/mehrtat/piri/releases/latest",
             "https://runkiri.com/share/notice",
             "https://canestack.com",
             "https://kiri.canestack.com",

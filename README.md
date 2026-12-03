@@ -130,7 +130,7 @@ Each release's notes are in [docs/releases](docs/releases).
 The fork ships Windows and Linux builds. macOS users get Piri from upstream
 (`brew install --cask libracoder/kiri/kiri`), without this fork's changes.
 
-Every file is on [the fork's releases page](https://github.com/mehrtat/kiri/releases/latest).
+Every file is on [the fork's releases page](https://github.com/mehrtat/piri/releases/latest).
 Take the newest release; `<version>` below is its number (for example `0.4.9`).
 
 ### Windows 10 or 11 (x86-64)
@@ -192,7 +192,7 @@ released `.deb`, checks its SHA-256, and replaces `kiri-bin` when pacman asks.
 
 ```sh
 mkdir -p ~/kiri-pkg && cd ~/kiri-pkg
-curl -fsSLO https://raw.githubusercontent.com/mehrtat/kiri/develop/contrib/linux/arch/PKGBUILD
+curl -fsSLO https://raw.githubusercontent.com/mehrtat/piri/develop/contrib/linux/arch/PKGBUILD
 makepkg -si
 sudo systemctl daemon-reload && sudo systemctl enable --now kiri && sudo systemctl restart kiri
 ```

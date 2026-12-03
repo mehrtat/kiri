@@ -7870,7 +7870,7 @@ function aboutUpdate(version) {
   } else if (s?.state === "available") {
     row = `<span>${tr("Version {version}", { version: v })}</span><span class="updpill new">${tr("{version} available", { version: esc(s.latest) })}</span>${btn(tr("Show"), "data-updcheck", "primary")}`;
   } else if (s?.state === "package") {
-    row = `<span>${tr("Version {version}", { version: v })}</span>${s.latest ? `<span class="updpill new">${tr("{version} available", { version: esc(s.latest) })}</span><button class="linkbtn" data-open-site="https://github.com/mehrtat/kiri/releases/latest">${tr("Download the new .deb or .rpm")}</button>` : `<span class="updpill">${tr("Up to date")}</span><span class="faint">${tr("checked {ago}", { ago: agoWords(s.checked) })}</span>${check}`}`;
+    row = `<span>${tr("Version {version}", { version: v })}</span>${s.latest ? `<span class="updpill new">${tr("{version} available", { version: esc(s.latest) })}</span><button class="linkbtn" data-open-site="https://github.com/mehrtat/piri/releases/latest">${tr("Download the new .deb or .rpm")}</button>` : `<span class="updpill">${tr("Up to date")}</span><span class="faint">${tr("checked {ago}", { ago: agoWords(s.checked) })}</span>${check}`}`;
   } else if (s?.state === "test" || s?.state === "dev") {
     row = `<span>${tr("Version {version}", { version: v })}</span><span class="updpill test">${s.state === "dev" ? tr("Built from source") : tr("Test build")}</span><span class="faint">${tr("doesn't update itself")}</span>`;
   } else if (s?.state === "uptodate") {

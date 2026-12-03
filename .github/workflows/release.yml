@@ -106,7 +106,10 @@ jobs:
       - name: Bundle and MSI
         env:
           KIRI_LINUX_PREBUILT: "1"
-          KIRI_RELEASE_BASE: https://github.com/${{ github.repository }}/releases/download/${{ env.TAG }}
+          # The repository is mehrtat/piri now, but the Piri/Kiri 0.6.1 and earlier on Windows only
+          # accept an MSI under mehrtat/kiri/releases/ (it redirects). Keep that path in the feed
+          # until those are updated; the clients from 0.6.2 accept both.
+          KIRI_RELEASE_BASE: https://github.com/mehrtat/kiri/releases/download/${{ env.TAG }}
         run: cargo xtask msi
       - name: Checksum
         run: |
