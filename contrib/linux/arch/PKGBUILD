@@ -6,7 +6,7 @@
 #   makepkg -si      # as yourself, not root: pacman asks for sudo itself
 #   sudo systemctl daemon-reload && sudo systemctl enable --now kiri && sudo systemctl restart kiri
 pkgname=kiri-fork-bin
-pkgver=0.6.2
+pkgver=0.6.3
 pkgrel=1
 pkgdesc="Tiny, fast container runtime with the Docker API (mehrtat/piri fork, now Piri: Docker Hub mirrors, self-healing, MCP server)"
 arch=('x86_64')
@@ -19,7 +19,7 @@ conflicts=('kiri' 'kiri-bin' 'kiri-lite-bin' 'kiri-git')
 replaces=('kiri-bin')
 options=('!strip' '!debug')
 source=("https://github.com/mehrtat/piri/releases/download/v${pkgver}/kiri_${pkgver}_amd64.deb")
-sha256sums=('7a41999c597d07d7a9309091cd9bc91bd64065dab5c72f0017749307e3c08258')
+sha256sums=('63a88dd46e180ca5ff154877882aaeca3f6c472d7efd781d834f1798b238d581')
 noextract=("kiri_${pkgver}_amd64.deb")
 
 package() {
