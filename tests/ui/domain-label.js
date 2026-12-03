@@ -20,7 +20,7 @@ const HOSTILE = {
   idn: "bücher",
 };
 ui.vm = "running";
-kiri.on({ type: "status", version: "0.1.4", dev: true, share: true, app: "Kiri", ours: "kiri", context: "kiri" });
+kiri.on({ type: "status", version: "0.1.4", dev: true, share: true, app: "Piri", ours: "kiri", context: "kiri" });
 kiri.on({ type: "lists", containers: [
   C("good", { "dev.kiri.domain": "api.myapp" }),
   C("upper", { "dev.kiri.domain": "Api.Shop.kiri.localhost" }),

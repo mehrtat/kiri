@@ -295,7 +295,7 @@ pub fn arch_mismatch() -> Option<String> {
 fn mismatch(build: &str, native: &str) -> Option<String> {
     (build != native).then(|| {
         let v = env!("CARGO_PKG_VERSION");
-        format!("This is Piri for {build} PCs, and this PC is {native}: its Linux cannot run Piri's {build} engine. Install Piri-{v}-{}.msi instead.", if native == "arm64" { "arm64" } else { "x86_64" })
+        format!("This is Piri for {build} PCs, and this PC is {native}: its Linux cannot run Piri's {build} engine. Install Kiri-{v}-{}.msi instead.", if native == "arm64" { "arm64" } else { "x86_64" })
     })
 }
 
@@ -346,7 +346,7 @@ mod tests {
         assert_eq!(super::mismatch("x64", "x64"), None);
         assert_eq!(super::mismatch("arm64", "arm64"), None);
         let m = super::mismatch("x64", "arm64").unwrap();
-        assert!(m.contains(&format!("Piri-{}-arm64.msi", env!("CARGO_PKG_VERSION"))), "{m}");
+        assert!(m.contains(&format!("Kiri-{}-arm64.msi", env!("CARGO_PKG_VERSION"))), "{m}");
         assert!(super::mismatch("arm64", "x64").unwrap().ends_with("-x86_64.msi instead."));
     }
 

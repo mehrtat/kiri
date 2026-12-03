@@ -32,7 +32,7 @@ For Intel Macs add `--arch x86_64` to `kernel`, `guest`, `host`, `app`,
 cross-compiled on Apple Silicon), the host for `x86_64-apple-darwin`
 (`rustup target add x86_64-apple-darwin x86_64-unknown-linux-musl`), and
 `target/intel/Kiri.app` with Intel builds of the docker CLI, Compose and
-buildx, released as `Piri-<version>-x86_64.dmg`/`.tar.gz` with its own feed,
+buildx, released as `Kiri-<version>-x86_64.dmg`/`.tar.gz` with its own feed,
 `latest-mac-x86_64.json`. Each Mac gets its own app rather than one universal
 app, which would carry both builds of the docker tools. On Intel there is
 no Rosetta for Linux: amd64 images run natively, and images with no amd64
@@ -44,7 +44,7 @@ and the engine with `[profile.fast]`.
 `cargo run -p kiri-win` uses that bundle automatically. Use `cargo xtask
 windows` for the release bundle and `cargo xtask msi` for the installer.
 Add `--arch arm64` to any of the three for Windows on Arm
-(`target/kiri-windows-aarch64`, `Piri-<version>-arm64.msi`); testing it in
+(`target/kiri-windows-aarch64`, `Kiri-<version>-arm64.msi`); testing it in
 a VM on a Mac is in [docs/testing-windows-arm.md](testing-windows-arm.md).
 
 ## Use

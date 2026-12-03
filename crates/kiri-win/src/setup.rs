@@ -1567,7 +1567,7 @@ mod tests {
             super::run_reg_args("Kiri", false, exe),
             vec!["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "Kiri", "/f"]
         );
-        let out = "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\r\n    Piri    REG_SZ    \"C:\\Users\\me\\AppData\\Local\\Kiri\\kiri-win.exe\" --background\r\n\r\n";
+        let out = "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\r\n    Kiri    REG_SZ    \"C:\\Users\\me\\AppData\\Local\\Kiri\\kiri-win.exe\" --background\r\n\r\n";
         assert!(super::parse_run_reg_query(true, out, "Kiri"));
         assert!(!super::parse_run_reg_query(false, out, "Kiri"));
         assert!(!super::parse_run_reg_query(true, "", "Kiri"));

@@ -56,7 +56,7 @@ Everything up to the point where WSL2 starts:
   restart, WSL2 fails to start, and that failure is expected in a VM
 - the architecture guard: the x64 MSI installs on the Arm VM and runs under
   emulation, and its setup stops with "This is Piri for x64 PCs, and this PC
-  is arm64 ... Install Piri-<version>-arm64.msi instead."
+  is arm64 ... Install Kiri-<version>-arm64.msi instead."
 - installing the arm64 MSI over the x64 one: it replaces it (shared
   UpgradeCode, major upgrade)
 - the updater reads `latest-windows-arm64.json`, and refuses an x64 MSI
@@ -182,7 +182,7 @@ emulation start-up, and it would be the bundle's only emulated binary.
 
 ## Testing on real Arm hardware (end to end)
 
-After installing `Piri-<version>-arm64.msi` and finishing setup with Piri
+After installing `Kiri-<version>-arm64.msi` and finishing setup with Piri
 Linux:
 
     docker version                       # Server: Os linux, Arch arm64

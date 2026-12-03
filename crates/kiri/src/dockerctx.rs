@@ -491,8 +491,8 @@ pub fn is_kiri_windows_plugin_dir(dir: &Path, our_plugins: Option<&Path>, local_
             "Kiri/cli-plugins",
             "Programs/Kiri/bin/cli-plugins",
             "Programs/Kiri/cli-plugins",
-            "Piri-Dev/bin/cli-plugins",
-            "Piri-Dev/cli-plugins",
+            "Kiri-Dev/bin/cli-plugins",
+            "Kiri-Dev/cli-plugins",
         ] {
             if normalize_windows_dir(&local.join(rel).to_string_lossy()) == norm {
                 return true;

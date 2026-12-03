@@ -1,8 +1,8 @@
-// Switching docker to Kiri: the strip, the dialog, choosing what to bring,
+// Switching docker to Piri: the strip, the dialog, choosing what to bring,
 // and Switch back. Run with scripts/ui-test.py.
 const inv=(big)=>({type:"inventory",source:"orbstack",images:[{name:"grafana/grafana:latest",size:big?"40GB":"712MB",have:false},{name:"redis:7",size:"138MB",have:false},{name:"nginx:alpine",size:"52MB",have:true}],volumes:[{name:"pgdata",anonymous:false,have:false}],containers:[]});
 const reset=(big=false)=>{sent.length=0;ctx.card=null;ctx.pending=null;document.querySelectorAll(".scrim").forEach(x=>x.remove());if(impModal)closeImportModal();ui.imp.running=false;for(const k of Object.keys(ui.imp.picked))ui.imp.picked[k].clear();
-  kiri.on({type:"status",version:"0.1.4",dev:true,app:"Kiri Dev",ours:"kiri-dev",context:"orbstack"});
+  kiri.on({type:"status",version:"0.1.4",dev:true,app:"Piri Dev",ours:"kiri-dev",context:"orbstack"});
   kiri.on({type:"importsources",sources:[{id:"orbstack",label:"OrbStack",running:true}]});kiri.on(inv(big));sent.length=0;};
 const click=(sel)=>{const el=document.querySelector(sel);if(!el)throw new Error("no "+sel);el.click();};
 const used=()=>sent.filter(x=>x.type==="usecontext");

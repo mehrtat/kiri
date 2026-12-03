@@ -8,9 +8,9 @@ directory (and `installer/windows`) does.
 | Linux (Debian, Ubuntu) | `kiri_<v>_amd64.deb`, `_arm64.deb` | `packaging/linux/build.sh` | engine + docker CLI, Compose, buildx; the window on x86-64 |
 | Linux (Debian, Ubuntu) | `kiri-lite_<v>_amd64.deb`, `_arm64.deb` | `packaging/linux/build.sh` | engine only |
 | Linux (Fedora, RHEL, openSUSE) | `kiri-<v>-1.x86_64.rpm`, `.aarch64.rpm`, `kiri-lite-…rpm` | `packaging/linux/build.sh` | same two flavours |
-| Windows | `Piri-<v>-x86_64.msi` | `cargo xtask msi` | engine for WSL2, `kiri-win.exe`, docker CLI, Compose, buildx |
-| Windows on Arm | `Piri-<v>-arm64.msi` | `cargo xtask msi --arch arm64` | the same, arm64 throughout (docker CLI built from source) |
-| macOS | `Kiri.app` in `Piri-<v>-arm64.dmg` (`-x86_64` for Intel), `Piri-<v>-<arch>.tar.gz`, Piri Lite | `cargo xtask release` | app + CLI tools (DMG for cask, `.tar.gz` for Homebrew formula); Lite downloads the tools |
+| Windows | `Kiri-<v>-x86_64.msi` | `cargo xtask msi` | engine for WSL2, `kiri-win.exe`, docker CLI, Compose, buildx |
+| Windows on Arm | `Kiri-<v>-arm64.msi` | `cargo xtask msi --arch arm64` | the same, arm64 throughout (docker CLI built from source) |
+| macOS | `Kiri.app` in `Kiri-<v>-arm64.dmg` (`-x86_64` for Intel), `Kiri-<v>-<arch>.tar.gz`, Piri Lite | `cargo xtask release` | app + CLI tools (DMG for cask, `.tar.gz` for Homebrew formula); Lite downloads the tools |
 | NixOS / Linux (Nix) | `kiri` and `kiri-lite` in `flake.nix` | `nix build .#kiri` | engine + Docker CLI, Compose, buildx (`kiri`), or engine only (`kiri-lite`), plus `nixosModules.default` |
 
 Two flavours everywhere, with the same meaning: **Piri** brings the docker
@@ -158,11 +158,11 @@ which offers both a cask (for the desktop app in `/Applications`) and a formula
 (for headless CLI and `brew services` workflows):
 
 - **Cask (`Casks/kiri.rb`)**: `brew install --cask libracoder/kiri/kiri`.
-  Installs `Kiri.app` from `Piri-<v>-<arch>.dmg` into `/Applications`, updates
+  Installs `Kiri.app` from `Kiri-<v>-<arch>.dmg` into `/Applications`, updates
   in place via Piri's signed updater, and cleans up setup state on
   `brew uninstall --zap --cask kiri`.
 - **Formula (`Formula/kiri.rb`)**: `brew install libracoder/kiri/kiri`.
-  Installs the signed, notarized `Kiri.app` from `Piri-<v>-<arch>.tar.gz`
+  Installs the signed, notarized `Kiri.app` from `Kiri-<v>-<arch>.tar.gz`
   (preserving its `com.apple.security.virtualization` entitlement) under
   `$(brew --prefix)/opt/kiri/libexec/Kiri.app`, symlinks `$(brew --prefix)/bin/kiri`,
   and defines a `brew services` LaunchAgent (`brew services start kiri`).

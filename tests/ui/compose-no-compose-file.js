@@ -7,10 +7,10 @@ const t = (name, fn) => { try { fn(); R.push("PASS " + name); } catch (e) { R.pu
 const eq = (a, b, m) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(m + ": got " + JSON.stringify(a) + " want " + JSON.stringify(b)); };
 const click = (el) => el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
 ui.vm = "running";
-const NO_FILE = "Kiri can't find this project's compose file";
+const NO_FILE = "Piri can't find this project's compose file";
 const NO_COMPOSE = "Made without a compose file";
 const PLAIN_LINE = "Made without a compose file. Logs, Start, Stop and Remove work.";
-const WARN_LINE = "Kiri can't find this project's compose file. Its logs, Start, Stop and Remove still work.";
+const WARN_LINE = "Piri can't find this project's compose file. Its logs, Start, Stop and Remove still work.";
 
 kiri.on({
   type: "lists",
@@ -61,7 +61,7 @@ t("label-only project page shows the plain line once, not as a warning or read e
   kiri.on({ type: "composefile", name: "demo", error: NO_COMPOSE, errkey: "noComposeFile", errargs: {} });
   const w = $("cmp-warn");
   eq([w.textContent, !!w.querySelector("p.warn"), !!w.querySelector("p.muted")], [PLAIN_LINE, false, true], "Structure tab note");
-  eq(w.textContent.includes("Kiri can't read the compose file"), false, "not wrapped in read error");
+  eq(w.textContent.includes("Piri can't read the compose file"), false, "not wrapped in read error");
 
   click(document.querySelector('[data-cmptab="file"]'));
   const content = $("content").textContent;

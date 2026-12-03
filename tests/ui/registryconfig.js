@@ -3,7 +3,7 @@
 // mirrors, the lists `kiri registry` edits. Adding, removing and saving send
 // setregistryconfig with only the list changed; the daemon's answer replaces
 // the page; what daemon.json had wrong is shown; a daemon that can't be
-// reached says to start Kiri.
+// reached says to start Piri.
 const R = [];
 const t = (name, fn) => { try { fn(); R.push("PASS " + name); } catch (e) { R.push("FAIL " + name + ": " + e.message); } };
 const cfg = (insecure, mirrors, problems = []) => ({ type: "registryconfig", "insecure-registries": insecure, "registry-mirrors": mirrors, path: "/home/me/.kiri/daemon.json", problems });
@@ -156,11 +156,11 @@ t("what daemon.json had wrong is shown", () => {
   open();
   if (!pane().textContent.includes("0.0.0.0/0 is every address")) throw new Error(pane().textContent);
 });
-t("with no daemon the page says to start Kiri", () => {
+t("with no daemon the page says to start Piri", () => {
   kiri.on({ type: "registryconfig", error: "connection refused" });
   open();
   if (document.getElementById("reg-insecure") || document.getElementById("reg-mirrors")) throw new Error("field shown");
-  if (!pane().textContent.includes("Start Kiri")) throw new Error("no hint");
+  if (!pane().textContent.includes("Start Piri")) throw new Error("no hint");
 });
 t("without sign-ins in the app, the tab still holds both lists", () => {
   const was = ui.loginsOn;

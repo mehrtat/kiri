@@ -1,6 +1,6 @@
 // The Mac (#250): a first-launch step that failed waits in the same setup
 // checklist, over a window that works: its error as the log has it, Try
-// again, Skip for what Kiri works without, Show log, and Continue anyway.
+// again, Skip for what Piri works without, Show log, and Continue anyway.
 const out = [];
 const ok = (cond, what) => out.push(`${cond ? "PASS" : "FAIL"} ${what}`);
 const row = (k) => document.querySelector(`#onb [data-check="${k}"]`);
@@ -39,10 +39,10 @@ ok(!obtn('[data-onbskip="context"]'), "docker's context can't be skipped");
 ok(obtn('[data-onbfix="all"]'), "Fix all with two left");
 ok(document.querySelector("#onb .onb-hd").textContent.includes("Some steps didn't work"), "says some steps didn't work");
 
-// Tried again and it worked: Kiri is set up.
+// Tried again and it worked: Piri is set up.
 kiri.on({ type: "onboarding", os: "mac", ready: true, complete: true, skipped: [], checks: { context: "ok", commands: "ok", login: "ok" }, errors: {} });
 ok(!obtn('[data-onb="log"]'), "no Show log once nothing failed");
-ok(obtn('[data-onb="open"]').textContent.includes("Open Kiri"), "Open Kiri when it's all done");
+ok(obtn('[data-onb="open"]').textContent.includes("Open Piri"), "Open Piri when it's all done");
 obtn('[data-onb="open"]').click();
 ok(!document.getElementById("onb") && sent.at(-1)?.type === "onbopen", "and it closes");
 

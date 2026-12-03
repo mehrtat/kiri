@@ -9,8 +9,8 @@ const click = (el) => el.dispatchEvent(new MouseEvent("click", { bubbles: true, 
 const q = (s) => document.querySelector(s);
 const PIC = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 const blocks = (extra = []) => [
-  { type: "image", data: PIC, alt: "Kiri Forge" },
-  { type: "title", label: "New in Kiri 0.3.0", text: "Kiri Forge, now inside Kiri" },
+  { type: "image", data: PIC, alt: "Piri Forge" },
+  { type: "title", label: "New in Piri 0.3.0", text: "Piri Forge, now inside Piri" },
   { type: "text", text: "Runs `kiri build` by default. <img src=x onerror=alert(1)>" },
   { type: "figures", items: [{ lead: "Up to", value: "23×", label: "First build" }, { lead: "Up to", value: "39×", label: "Nothing changed" }] },
   { type: "button", label: "View on GitHub", url: "https://github.com/libracoder/kiri-forge" },
@@ -18,16 +18,16 @@ const blocks = (extra = []) => [
   { type: "button", label: "Evil", url: "https://example.com/" },
   ...extra,
 ];
-const release = (style, extra) => ({ version: "0.3.0", url: "u", sha256: "s", notes: "## Featured: Kiri Forge\n- In the notes too\n## New\n- **Storage you control.**", notes_url: "https://github.com/libracoder/kiri/releases/tag/v0.3.0", announce: { style, blocks: blocks(extra) } });
+const release = (style, extra) => ({ version: "0.3.0", url: "u", sha256: "s", notes: "## Featured: Piri Forge\n- In the notes too\n## New\n- **Storage you control.**", notes_url: "https://github.com/libracoder/kiri/releases/tag/v0.3.0", announce: { style, blocks: blocks(extra) } });
 
-kiri.on({ type: "status", version: "0.3.0", app: "Kiri", ours: "kiri", context: "kiri" });
+kiri.on({ type: "status", version: "0.3.0", app: "Piri", ours: "kiri", context: "kiri" });
 
 t("after updating, a wide announcement opens as a sheet, and is remembered at once", () => {
   sent.length = 0;
   kiri.on({ type: "announce", release: release("wide") });
   eq(!!q(".wn-dialog.wn-wide"), true, "the sheet");
   eq(!!q(".wn-wide .wn-poster"), true, "its picture");
-  eq(q(".wn-ann-t").textContent, "Kiri Forge, now inside Kiri", "headline");
+  eq(q(".wn-ann-t").textContent, "Piri Forge, now inside Piri", "headline");
   eq(document.querySelectorAll(".wn-wide .wn-fig").length, 2, "figures");
   eq(sent.some((m) => m.cmd === "setpref" && m.name === "announceSeen" && m.value === "0.3.0"), true, "remembered");
   eq([...document.querySelectorAll(".wn-foot button")].map((b) => b.textContent.trim()), ["All changes", "View on GitHub ↗", "Got it"], "foot");
@@ -74,7 +74,7 @@ t("narrow is a poster on the card, with the parts above the list", () => {
   click(q('.wn-foot [data-wn="close"]'));
   prefs.announceSeen = null;
 });
-t("a part this Kiri does not know is skipped, whatever it is called", () => {
+t("a part this Piri does not know is skipped, whatever it is called", () => {
   kiri.on({ type: "announce", release: release("wide", [{ type: "toString" }, { type: "__proto__" }, { type: "hologram", text: "later" }, { type: "list", items: [] }, null, 7]) });
   eq(!!q(".wn-dialog.wn-wide"), true, "still drawn");
   eq(q(".wn-ann").textContent.includes("[object"), false, "nothing stray");

@@ -135,7 +135,7 @@ fn valid_sha256_hex(s: &str) -> bool {
 fn valid_msi_filename(name: &str) -> bool {
     name.len() > 4
         && name.len() <= 128
-        && name.starts_with("Piri-")
+        && name.starts_with("Kiri-")
         && name.ends_with(".msi")
         && !name.contains("..")
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
@@ -181,7 +181,7 @@ fn allowed_url(url: &str) -> io::Result<()> {
 
 /// Validates the MSI download URL from a feed: strict `https://github.com/mehrtat/kiri/releases/...`
 /// (unless `custom_feed` is active via `KIRI_UPDATE_URL`), no credentials or query/fragment
-/// tricks, and a clean `Piri-*.msi` filename.
+/// tricks, and a clean `Kiri-*.msi` filename.
 fn allowed_msi_url(url: &str, custom_feed: bool) -> io::Result<String> {
     if url.is_empty() || !url.bytes().all(|b| b.is_ascii_graphic()) || url.contains('\\') {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid update MSI URL"));
@@ -312,7 +312,7 @@ fn staged_in(dir: &Path) -> Option<String> {
         let version = rel.version.trim().strip_prefix('v').unwrap_or(rel.version.trim()).to_owned();
         if is_version(&version)
             && valid_sha256_hex(&rel.sha256)
-            && dir.join(format!("Piri-{version}.msi")).is_file()
+            && dir.join(format!("Kiri-{version}.msi")).is_file()
             && newer(&version, CURRENT)
         {
             return Some(version);
@@ -321,7 +321,7 @@ fn staged_in(dir: &Path) -> Option<String> {
     }
     let raw = std::fs::read_to_string(dir.join("version")).ok()?;
     let version = raw.trim().strip_prefix('v').unwrap_or(raw.trim()).to_owned();
-    (is_version(&version) && dir.join(format!("Piri-{version}.msi")).is_file() && newer(&version, CURRENT)).then_some(version)
+    (is_version(&version) && dir.join(format!("Kiri-{version}.msi")).is_file() && newer(&version, CURRENT)).then_some(version)
 }
 
 /// `%LOCALAPPDATA%\Kiri` — refuses to fall back to `.` or world-writable `%TEMP%`.
@@ -823,7 +823,7 @@ fn fetch_and_check(release: &Release, dir: &Path, progress: &mut dyn FnMut(u64, 
     }
 
     let clean_ver = release.version.trim().trim_start_matches('v');
-    let msi = dir.join(format!("Piri-{clean_ver}.msi"));
+    let msi = dir.join(format!("Kiri-{clean_ver}.msi"));
     std::fs::rename(&part, &msi)?;
     let mut stored = release.clone();
     stored.version = clean_ver.to_owned();
@@ -836,7 +836,7 @@ fn fetch_and_check(release: &Release, dir: &Path, progress: &mut dyn FnMut(u64, 
 
 #[cfg(windows)]
 fn staged_msi(dir: &Path, version: &str) -> PathBuf {
-    dir.join(format!("Piri-{version}.msi"))
+    dir.join(format!("Kiri-{version}.msi"))
 }
 
 /// The staged update's version, when there is one newer than this build.
@@ -1405,7 +1405,7 @@ mod tests {
 
         assert_eq!(
             super::allowed_msi_url("https://github.com/mehrtat/kiri/releases/download/v0.9.5/Kiri-0.9.5-x86_64.msi", false).unwrap(),
-            "Piri-0.9.5-x86_64.msi"
+            "Kiri-0.9.5-x86_64.msi"
         );
         for bad in [
             "http://github.com/mehrtat/kiri/releases/download/v0.9.5/Kiri-0.9.5-x86_64.msi",
@@ -1468,7 +1468,7 @@ mod tests {
     #[test]
     fn reads_this_installer_when_built() {
         let name = if cfg!(target_arch = "aarch64") { "arm64" } else { "x86_64" };
-        let msi = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("Piri-{}-{name}.msi", env!("CARGO_PKG_VERSION")));
+        let msi = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("Kiri-{}-{name}.msi", env!("CARGO_PKG_VERSION")));
         if msi.is_file() {
             assert_eq!(super::msi_property(&msi, "ProductVersion").unwrap(), env!("CARGO_PKG_VERSION"));
             assert!(super::msi_property(&msi, "UpgradeCode").unwrap().eq_ignore_ascii_case(super::UPGRADE_CODE));

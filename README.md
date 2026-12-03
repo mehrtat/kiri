@@ -135,9 +135,9 @@ Take the newest release; `<version>` below is its number (for example `0.4.9`).
 
 ### Windows 10 or 11 (x86-64)
 
-1. Download `Piri-<version>-x86_64.msi`.
+1. Download `Kiri-<version>-x86_64.msi`.
 2. Optional: check the download. In PowerShell, in the download folder, run
-   `Get-FileHash Piri-<version>-x86_64.msi`, and compare the hash with the
+   `Get-FileHash Kiri-<version>-x86_64.msi`, and compare the hash with the
    line for that file in `SHA256SUMS-windows`.
 3. Run the `.msi`. It needs no administrator rights. The installer is not
    signed, so SmartScreen can ask first: click **More info**, then

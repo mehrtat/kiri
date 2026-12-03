@@ -212,11 +212,11 @@ Kubernetes LoadBalancer services are published on `localhost`, and
 
 The app and DMGs are signed with a Developer ID and notarized. Releases and
 the update feeds are at `https://download.runkiri.com`, and every file and
-feed names its architecture: `Piri-<version>-arm64.dmg`, `Piri-<version>-arm64.tar.gz`
+feed names its architecture: `Kiri-<version>-arm64.dmg`, `Kiri-<version>-arm64.tar.gz`
 and `latest-mac-arm64.json` for Apple silicon (`-x86_64` for Intel Macs),
-`Piri-<version>-x86_64.msi` / `-arm64.msi` with `latest-windows-x86_64.json` /
+`Kiri-<version>-x86_64.msi` / `-arm64.msi` with `latest-windows-x86_64.json` /
 `latest-windows-arm64.json` for Windows. Each app reads only its own feed, and
-each platform is published on its own. Two DMGs: `Piri-<version>-arm64.dmg`
+each platform is published on its own. Two DMGs: `Kiri-<version>-arm64.dmg`
 bundles the docker CLI, Compose and buildx; `Piri-Lite-<version>-arm64.dmg`
 (`cargo xtask app-lite`) leaves them out and downloads the same pinned
 versions on first launch (`crates/kiri/src/cli_pins.rs`, checked by SHA-256)

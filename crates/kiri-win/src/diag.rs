@@ -388,7 +388,7 @@ mod tests {
         std::fs::create_dir_all(&redirected).unwrap();
 
         let stamp_path = report_path_in(&redirected, UNIX_EPOCH + Duration::from_secs(1_793_282_688));
-        assert_eq!(stamp_path, redirected.join("Kiri report 2026-10-29 140448.txt"));
+        assert_eq!(stamp_path, redirected.join("Piri report 2026-10-29 140448.txt"));
 
         let payload = "Piri for Windows diagnostic sample\nStorage: ok\n";
         let saved = save_report_in(&redirected, payload).unwrap();

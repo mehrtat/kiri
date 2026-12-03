@@ -22,7 +22,7 @@ t("renders Off state with its label and one line under it", () => {
   const p = pref();
   if (p.querySelector(".t").textContent !== "Build with Forge") throw new Error("label: " + p.querySelector(".t").textContent);
   const d = p.querySelector(".d").textContent;
-  if (!/^kiri build makes images with Forge, Kiri's own build engine/.test(d) || !/BuildKit stays available/.test(d)) throw new Error("line: " + d);
+  if (!/^kiri build makes images with Forge, Piri's own build engine/.test(d) || !/BuildKit stays available/.test(d)) throw new Error("line: " + d);
   if (!pressed(0) || pressed(1)) throw new Error("not Off");
   if (p.querySelector('[data-nb="1"]').disabled) throw new Error("disabled");
   if (p.querySelector(".seg")?.getAttribute("aria-label") !== "Build with Forge") throw new Error("the switch has no name");
@@ -46,7 +46,7 @@ t("Off sends native: false", () => {
   if (!pressed(0)) throw new Error("not Off");
 });
 t("no engine: shown, not switchable", () => {
-  kiri.on({ type: "nativebuild", error: "Kiri isn't running" });
+  kiri.on({ type: "nativebuild", error: "Piri isn't running" });
   if (!pref().querySelector('[data-nb="0"]').disabled) throw new Error("clickable");
   const n = sent.length;
   pref().querySelector('[data-nb="1"]').click();
