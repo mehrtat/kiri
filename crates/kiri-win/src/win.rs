@@ -436,12 +436,8 @@ pub fn free_bytes(path: &Path) -> Option<(String, u64)> {
     Some((root, free))
 }
 
-<<<<<<< HEAD
-/// The drives Piri Linux's disk may go on, each root (`D:\`) with its free
-=======
 #[cfg(windows)]
-/// The drives Kiri Linux's disk may go on, each root (`D:\`) with its free
->>>>>>> develop
+/// The drives Piri Linux's disk may go on, each root (`D:\`) with its free
 /// bytes: fixed and NTFS or ReFS (what WSL keeps a disk on), and not on USB
 /// or an SD card, which Windows also calls fixed when it is a disk drive
 /// and which can be unplugged. Never a network or removable drive.
